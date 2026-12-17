@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { X, Sparkles, Plus, Shield } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { X, Sparkles, Plus, Shield, CornerDownRight } from 'lucide-react';
+import { Note, WordSuggestion } from '../types';
+import { applyWordSuggestion, getWordSuggestions } from '../core/wordSuggest';
 
 interface CaptureModalProps {
   open: boolean;
@@ -11,6 +13,8 @@ interface CaptureModalProps {
     sealImmediately: boolean;
   }) => void;
   sessionKeyActive: boolean;
+  aiEnabled: boolean;
+  allNotes: Note[];
 }
 
 export const CaptureModal: React.FC<CaptureModalProps> = ({
@@ -18,13 +22,20 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
   onClose,
   onSubmit,
   sessionKeyActive,
+  aiEnabled,
+  allNotes,
 }) => {
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [queueForAi, setQueueForAi] = useState(true);
+  const [cursorPos, setCursorPos] = useState(0);
+  const [queueForAi, setQueueForAi] = useState(aiEnabled);
   const [sealImmediately, setSealImmediately] = useState(true);
   const [validationError, setValidationError] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    setQueueForAi(aiEnabled);
+  }, [aiEnabled]);
 
   useEffect(() => {
     if (open) {
@@ -33,7 +44,24 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
     }
   }, [open]);
 
+  const wordSuggestions = useMemo<WordSuggestion[]>(() => {
+    if (!open) return [];
+    return getWordSuggestions(content, cursorPos, allNotes, 4);
+  }, [open, content, cursorPos, allNotes]);
+
   if (!open) return null;
+
+  const handleAcceptSuggestion = (sug: WordSuggestion) => {
+    const { nextText, nextCursorPos } = applyWordSuggestion(content, cursorPos, sug);
+    setContent(nextText);
+    setCursorPos(nextCursorPos);
+    window.requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCursorPos, nextCursorPos);
+      }
+    });
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,12 +76,13 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
     onSubmit({
       title: trimmedTitle,
       content: trimmedContent,
-      queueForAi,
+      queueForAi: aiEnabled && queueForAi,
       sealImmediately,
     });
 
     setTitle('');
     setContent('');
+    setCursorPos(0);
     setValidationError('');
     onClose();
   };
@@ -79,7 +108,9 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
               Quick Brain-Dump Capture
             </h2>
             <p className="text-xs text-[var(--content-tertiary)] mt-0.5">
-              Type raw thoughts freely—Lattis prepares grammar, structure, and summaries for your approval.
+              {aiEnabled
+                ? 'Type raw thoughts freely—Lattis prepares grammar, structure, and summaries for your approval.'
+                : 'Local offline capture mode—instant word suggestions & post-quantum sealing active.'}
             </p>
           </div>
           <button
@@ -105,12 +136,16 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
                 setTitle(e.target.value);
                 if (validationError) setValidationError('');
               }}
-              placeholder="Optional title (or leave blank for AI to name it)…"
+              placeholder={
+                aiEnabled
+                  ? 'Optional title (or leave blank for AI to name it)…'
+                  : 'Optional title…'
+              }
               className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--surface-base)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-sm font-display font-medium text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)]"
             />
           </div>
 
-          <div>
+          <div className="space-y-2">
             <label htmlFor="capture-content-input" className="sr-only">
               Raw thought content
             </label>
@@ -120,12 +155,51 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
               value={content}
               onChange={(e) => {
                 setContent(e.target.value);
+                setCursorPos(e.target.selectionStart ?? e.target.value.length);
                 if (validationError) setValidationError('');
               }}
+              onClick={(e) =>
+                setCursorPos(e.currentTarget.selectionStart ?? content.length)
+              }
+              onKeyUp={(e) =>
+                setCursorPos(e.currentTarget.selectionStart ?? content.length)
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Tab' && wordSuggestions.length > 0) {
+                  e.preventDefault();
+                  handleAcceptSuggestion(wordSuggestions[0]);
+                }
+              }}
               rows={6}
-              placeholder="Dump whatever you remember—rough notes, meeting points, tasks, or snippets…"
+              placeholder="Dump whatever you remember—press Tab to accept instant word suggestions…"
               className="w-full px-3.5 py-3 rounded-lg bg-[var(--surface-base)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-sm leading-relaxed text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] resize-none"
             />
+
+            {wordSuggestions.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-[var(--content-tertiary)] inline-flex items-center gap-1">
+                  <CornerDownRight className="w-3 h-3 text-[var(--accent)]" />
+                  Suggest:
+                </span>
+                {wordSuggestions.map((sug, idx) => (
+                  <button
+                    key={`${sug.kind}-${sug.word}`}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleAcceptSuggestion(sug);
+                    }}
+                    className={`h-6 px-2 rounded text-xs font-mono cursor-pointer ${
+                      idx === 0
+                        ? 'bg-[var(--accent-muted)] text-[var(--accent)]'
+                        : 'bg-[var(--surface-raised)] text-[var(--content-secondary)] hover:text-[var(--content-primary)]'
+                    }`}
+                  >
+                    {sug.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {validationError && (
@@ -136,22 +210,24 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
 
           {/* Post-Capture Pipeline Toggles */}
           <div className="space-y-2.5 pt-1">
-            <label className="flex items-start gap-2.5 text-xs text-[var(--content-secondary)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={queueForAi}
-                onChange={(e) => setQueueForAi(e.target.checked)}
-                className="mt-0.5 rounded accent-[var(--accent)] cursor-pointer"
-              />
-              <span>
-                <span className="font-medium text-[var(--content-primary)] inline-flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  Queue in AI Review Inbox
-                </span>{' '}
-                — fixes grammar, organizes category/tags, and summarizes (~0.0035 STRK via{' '}
-                {sessionKeyActive ? 'Session Key' : 'manual auth'})
-              </span>
-            </label>
+            {aiEnabled && (
+              <label className="flex items-start gap-2.5 text-xs text-[var(--content-secondary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={queueForAi}
+                  onChange={(e) => setQueueForAi(e.target.checked)}
+                  className="mt-0.5 rounded accent-[var(--accent)] cursor-pointer"
+                />
+                <span>
+                  <span className="font-medium text-[var(--content-primary)] inline-flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    Queue in AI Review Inbox
+                  </span>{' '}
+                  — fixes grammar, organizes category/tags, and summarizes (~0.0035 STRK via{' '}
+                  {sessionKeyActive ? 'Session Key' : 'manual auth'})
+                </span>
+              </label>
+            )}
 
             <label className="flex items-start gap-2.5 text-xs text-[var(--content-secondary)] cursor-pointer">
               <input
@@ -183,7 +259,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 stroke-[2.25]" />
-              {queueForAi ? 'Save & Queue AI Review' : 'Save Raw Draft'}
+              {aiEnabled && queueForAi ? 'Save & Queue AI Review' : 'Save Draft'}
             </button>
           </div>
         </form>

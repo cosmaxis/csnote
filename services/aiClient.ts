@@ -1,4 +1,4 @@
-import { AiAskResponse, GrammarFix, Note, NoteCategory } from '../types';
+import { AiAskResponse, AiEngineConfig, GrammarFix, Note, NoteCategory } from '../types';
 import { normalizeCategory } from '../core/lattisSearch';
 
 export interface AnalyzeNoteApiResult {
@@ -12,14 +12,38 @@ export interface AnalyzeNoteApiResult {
   tokensUsed: number;
 }
 
+function buildAiHeaders(config: AiEngineConfig): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-ai-provider': config.provider,
+  };
+  if (config.model) {
+    headers['x-ai-model'] = config.model;
+  }
+  if (config.provider !== 'cosmaxis_gemini' && config.byokKey?.trim()) {
+    headers['x-ai-key'] = config.byokKey.trim();
+  }
+  return headers;
+}
+
 export async function analyzeNoteViaApi(
   title: string,
-  content: string
+  content: string,
+  config: AiEngineConfig,
+  instruction?: string
 ): Promise<AnalyzeNoteApiResult> {
+  if (!config.enabled) {
+    throw new Error('AI features are currently disabled. Enable AI in Engine Settings to run analysis.');
+  }
+
   const response = await fetch('/api/ai/analyze', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title, content }),
+    headers: buildAiHeaders(config),
+    body: JSON.stringify({
+      title,
+      content,
+      instruction: instruction?.trim() || undefined,
+    }),
   });
 
   const payload = await response.json().catch(() => ({}));
@@ -65,11 +89,16 @@ export async function analyzeNoteViaApi(
 
 export async function askWorkspaceAiViaApi(
   query: string,
-  notes: Note[]
+  notes: Note[],
+  config: AiEngineConfig
 ): Promise<AiAskResponse> {
+  if (!config.enabled) {
+    throw new Error('AI features are currently disabled. Enable AI in Engine Settings to ask AI.');
+  }
+
   const response = await fetch('/api/ai/ask', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAiHeaders(config),
     body: JSON.stringify({
       query,
       notes: notes.map((n) => ({
@@ -100,3 +129,39 @@ export async function askWorkspaceAiViaApi(
     tokensUsed: typeof payload.tokensUsed === 'number' ? payload.tokensUsed : 460,
   };
 }
+
+export interface AiConnectionTestResult {
+  ok: boolean;
+  provider: string;
+  resolvedModel: string;
+  latencyMs: number;
+  preview: string;
+}
+
+export async function testAiConnectionViaApi(
+  config: AiEngineConfig
+): Promise<AiConnectionTestResult> {
+  const response = await fetch('/api/ai/test', {
+    method: 'POST',
+    headers: buildAiHeaders(config),
+    body: JSON.stringify({}),
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof payload.error === 'string'
+        ? payload.error
+        : `Connection test failed (${response.status}).`
+    );
+  }
+
+  return {
+    ok: Boolean(payload.ok),
+    provider: String(payload.provider || config.provider),
+    resolvedModel: String(payload.resolvedModel || config.model),
+    latencyMs: typeof payload.latencyMs === 'number' ? payload.latencyMs : 0,
+    preview: String(payload.preview || 'Connected'),
+  };
+}
+

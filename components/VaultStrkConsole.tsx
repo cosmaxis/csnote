@@ -11,46 +11,85 @@ import {
   Layers,
   Loader2,
   Plus,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
+  FileCheck2,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Wallet,
+  ExternalLink,
+  Search,
 } from 'lucide-react';
 import {
   Note,
   PqKeyPairMeta,
   StarknetIntegrityBatch,
+  StarknetPqSignatureScheme,
   StrkWalletState,
 } from '../types';
 import { ProofVerificationResult } from '../core/pqVault';
+import { SepoliaLiveStatus } from '../services/starknetSepolia';
 import { formatRelativeTime } from './NoteStream';
+import { StarknetLogo } from './BrandIcons';
 
 interface VaultStrkConsoleProps {
   notes: Note[];
   keyPair: PqKeyPairMeta | null;
   batches: StarknetIntegrityBatch[];
   wallet: StrkWalletState;
+  sepoliaStatus: SepoliaLiveStatus | null;
+  sepoliaLoading: boolean;
   isSealingAll: boolean;
   isAnchoring: boolean;
+  onRefreshSepolia: () => void;
+  onConnectSepoliaWallet: () => void;
+  onLookupSepoliaAddress: (address: string) => void;
   onSealAllNotes: () => void;
   onRotateKeyPair: () => void;
   onAnchorStarknetBatch: () => void;
-  onVerifyNoteProof: (note: Note, batch: StarknetIntegrityBatch, tamper: boolean) => Promise<ProofVerificationResult>;
+  onVerifyNoteProof: (
+    note: Note,
+    batch: StarknetIntegrityBatch,
+    tamper: boolean
+  ) => Promise<ProofVerificationResult>;
   onTopUpStrk: (amount: number) => void;
   onStakeStrk: (amount: number) => void;
+  onShieldStrk: (amount: number) => void;
+  onUnshieldStrk: (amount: number) => void;
+  onChangePqScheme: (scheme: StarknetPqSignatureScheme) => void;
   onToggleSessionKey: () => void;
   onUpdateWeeklyCap: (cap: number) => void;
 }
+
+const PQ_SCHEMES: StarknetPqSignatureScheme[] = [
+  'ECDSA + SLH-DSA (Additive PQ)',
+  'Falcon-512 Lattice (NIST PQ)',
+  'Standard ECDSA (Stark Curve)',
+];
 
 export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
   notes,
   keyPair,
   batches,
   wallet,
+  sepoliaStatus,
+  sepoliaLoading,
   isSealingAll,
   isAnchoring,
+  onRefreshSepolia,
+  onConnectSepoliaWallet,
+  onLookupSepoliaAddress,
   onSealAllNotes,
   onRotateKeyPair,
   onAnchorStarknetBatch,
   onVerifyNoteProof,
   onTopUpStrk,
   onStakeStrk,
+  onShieldStrk,
+  onUnshieldStrk,
+  onChangePqScheme,
   onToggleSessionKey,
   onUpdateWeeklyCap,
 }) => {
@@ -60,10 +99,19 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
     tamperSimulated: boolean;
     result: ProofVerificationResult;
   } | null>(null);
+  const [hideShielded, setHideShielded] = useState(true);
+  const [showViewingKey, setShowViewingKey] = useState(false);
+  const [copiedVk, setCopiedVk] = useState(false);
+  const [plainWordsReviewOpen, setPlainWordsReviewOpen] = useState(false);
+  const [sepoliaAddrInput, setSepoliaAddrInput] = useState('');
 
   const sealedNotes = notes.filter((n) => n.security.sealed);
   const unsealedCount = notes.length - sealedNotes.length;
   const latestBatch = batches[0] ?? null;
+  const shieldedBalance = wallet.shieldedBalanceStrk ?? 15.0;
+  const viewingKey = wallet.shieldedViewingKey ?? 'vk_strk20_8d4f9a21c6e03b71a5590f12e8b4d7c2';
+  const activePqScheme: StarknetPqSignatureScheme =
+    wallet.pqSignatureScheme ?? 'ECDSA + SLH-DSA (Additive PQ)';
 
   const verifiableNotes = latestBatch
     ? notes.filter((n) => Boolean(latestBatch.proofs[n.id]))
@@ -74,7 +122,10 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
 
   const capProgressPct = Math.min(
     100,
-    Math.round((wallet.sessionKey.spentThisWeekStrk / Math.max(0.01, wallet.sessionKey.weeklyCapStrk)) * 100)
+    Math.round(
+      (wallet.sessionKey.spentThisWeekStrk / Math.max(0.01, wallet.sessionKey.weeklyCapStrk)) *
+        100
+    )
   );
 
   const handleRunVerify = async (tamper: boolean) => {
@@ -87,20 +138,45 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
     });
   };
 
+  const handleCopyViewingKey = () => {
+    void navigator.clipboard?.writeText(viewingKey);
+    setCopiedVk(true);
+    setTimeout(() => setCopiedVk(false), 1600);
+  };
+
+  const handleConfirmPlainWordsAnchor = () => {
+    setPlainWordsReviewOpen(false);
+    onAnchorStarknetBatch();
+  };
+
   return (
     <div className="flex flex-col h-full bg-[var(--surface-base)] overflow-y-auto">
       {/* Header */}
       <header className="px-5 md:px-8 py-5 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-4 shrink-0">
         <div>
-          <h1 className="font-display text-lg font-semibold tracking-tight text-[var(--content-primary)]">
-            Post-Quantum Vault & Starknet (STRK)
-          </h1>
+          <div className="flex items-center gap-2">
+            <StarknetLogo size={18} className="text-[var(--accent)]" />
+            <h1 className="font-display text-lg font-semibold tracking-tight text-[var(--content-primary)]">
+              Post-Quantum Vault &amp; Starknet (STRK)
+            </h1>
+          </div>
           <p className="text-xs text-[var(--content-secondary)] mt-0.5">
-            Local ML-KEM-768 + AES-256-GCM note encryption, hash-based ZK-STARK Merkle proofs, and STRK AI compute metering.
+            Real NIST FIPS 203 ML-KEM-768 + FIPS 205 SLH-DSA local vault, live Starknet Sepolia RPC, and Plain Words TX clarity.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onConnectSepoliaWallet}
+            className="h-9 px-3.5 rounded-lg bg-[var(--surface-default)] hover:bg-[var(--surface-raised)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-primary)] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Wallet className="w-3.5 h-3.5 text-[var(--accent)]" />
+            {wallet.walletConnected
+              ? `${wallet.walletProviderName || 'Wallet'} Connected`
+              : 'Connect Sepolia Wallet'}
+          </button>
+
           <button
             type="button"
             onClick={onSealAllNotes}
@@ -117,7 +193,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
 
           <button
             type="button"
-            onClick={onAnchorStarknetBatch}
+            onClick={() => setPlainWordsReviewOpen((prev) => !prev)}
             disabled={isAnchoring || sealedNotes.length === 0}
             className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
           >
@@ -131,16 +207,163 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
         </div>
       </header>
 
-      <div className="px-5 md:px-8 py-6 max-w-5xl space-y-8">
+      <div className="px-5 md:px-8 py-6 max-w-5xl space-y-6">
+        {/* Live Starknet Sepolia Testnet RPC & Balance Lookup Strip */}
+        <section
+          aria-label="Live Starknet Sepolia Testnet Connection"
+          className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--content-primary)]">
+              <StarknetLogo size={14} className="text-[var(--accent)]" />
+              Starknet Sepolia Testnet
+            </span>
+            <span className="font-mono text-[11px] text-[var(--status-success)]">
+              {sepoliaStatus?.online && sepoliaStatus.blockNumber !== null
+                ? `Live Block #${sepoliaStatus.blockNumber.toLocaleString()}`
+                : sepoliaLoading
+                  ? 'Connecting to Sepolia RPC…'
+                  : 'Sepolia RPC Standby'}
+            </span>
+            {typeof wallet.liveSepoliaBalanceStrk === 'number' && (
+              <span className="font-mono text-[11px] text-[var(--accent)]">
+                · On-Chain STRK: {wallet.liveSepoliaBalanceStrk.toFixed(4)}
+              </span>
+            )}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const trimmed = sepoliaAddrInput.trim();
+              if (trimmed) onLookupSepoliaAddress(trimmed);
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <label htmlFor="sepolia-addr-lookup" className="sr-only">
+              Starknet Sepolia address to check on-chain STRK balance
+            </label>
+            <input
+              id="sepolia-addr-lookup"
+              type="text"
+              value={sepoliaAddrInput}
+              onChange={(e) => setSepoliaAddrInput(e.target.value)}
+              placeholder="0x… Sepolia address (live STRK)"
+              className="h-8 w-52 sm:w-64 px-2.5 rounded-lg bg-[var(--surface-base)] border border-[var(--border-default)] text-xs font-mono text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] focus:outline-none focus:border-[var(--accent)]"
+            />
+            <button
+              type="submit"
+              disabled={!sepoliaAddrInput.trim()}
+              className="h-8 px-2.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-primary)] inline-flex items-center gap-1 disabled:opacity-45 cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5" />
+              Check
+            </button>
+            <button
+              type="button"
+              onClick={onRefreshSepolia}
+              aria-label="Refresh Starknet Sepolia block height"
+              className="h-8 w-8 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--content-secondary)] hover:text-[var(--content-primary)] cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${sepoliaLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </form>
+        </section>
+        {/* Bramble-Inspired "Plain Words" Clear Signing Review Drawer */}
+        {plainWordsReviewOpen && sealedNotes.length > 0 && (
+          <section
+            aria-label="Plain Words Starknet Transaction Review"
+            className="p-5 rounded-xl bg-[var(--accent-muted)]/45 border border-[var(--accent)]/40 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FileCheck2 className="w-4 h-4 text-[var(--accent)]" />
+                <h2 className="font-display text-sm font-semibold text-[var(--content-primary)]">
+                  Plain Words Transaction Review (No Blind Signing)
+                </h2>
+              </div>
+              <span className="font-mono text-[11px] text-[var(--accent)]">
+                Starknet Sepolia · Cairo Registry
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 rounded-lg bg-[var(--surface-base)] border border-[var(--border-subtle)]">
+                <div className="text-[11px] text-[var(--content-tertiary)]">What You Are Approving</div>
+                <p className="mt-1 text-[var(--content-primary)] leading-relaxed">
+                  Anchor <strong>{sealedNotes.length} sealed note hashes</strong> into a single ZK-STARK Merkle root. Zero plaintext leaves this device.
+                </p>
+              </div>
+              <div className="p-3 rounded-lg bg-[var(--surface-base)] border border-[var(--border-subtle)]">
+                <div className="text-[11px] text-[var(--content-tertiary)]">Exact Fee &amp; Paymaster</div>
+                <p className="mt-1 font-mono text-[var(--status-success)] font-semibold">
+                  {wallet.stakedStrk >= 100
+                    ? '0.0000 STRK (SNIP-29 Sponsored)'
+                    : '0.0018 STRK (Direct Gas)'}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[var(--content-tertiary)]">
+                  No token transfer or allowance changes.
+                </p>
+              </div>
+              <div className="p-3 rounded-lg bg-[var(--surface-base)] border border-[var(--border-subtle)]">
+                <div className="text-[11px] text-[var(--content-tertiary)]">Post-Quantum Signer</div>
+                <p className="mt-1 font-medium text-[var(--content-primary)]">{activePqScheme}</p>
+                <p className="mt-0.5 font-mono text-[11px] text-[var(--content-tertiary)] truncate">
+                  {wallet.accountAddress.slice(0, 14)}…{wallet.accountAddress.slice(-6)}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPlainWordsReviewOpen(false)}
+                className="h-9 px-3.5 rounded-lg bg-[var(--surface-base)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-secondary)] hover:text-[var(--content-primary)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPlainWordsAnchor}
+                className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Approve &amp; Sign Anchor
+              </button>
+            </div>
+          </section>
+        )}
+
         {/* Top KPI Strip (Flat Single-Elevation Grid) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] cosmaxis-edge">
-            <div className="text-[11px] text-[var(--content-tertiary)]">STRK AI Compute Balance</div>
+            <div className="text-[11px] text-[var(--content-tertiary)]">Public STRK Compute</div>
             <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-[var(--content-primary)]">
               {wallet.balanceStrk.toFixed(4)} <span className="text-xs text-[var(--accent)]">STRK</span>
             </div>
             <div className="mt-1 text-[11px] text-[var(--content-secondary)]">
               ~{Math.floor(wallet.balanceStrk / 0.0035).toLocaleString()} AI note reviews
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] cosmaxis-edge">
+            <div className="flex items-center justify-between text-[11px] text-[var(--content-tertiary)]">
+              <span>STRK20 Shielded Pool</span>
+              <button
+                type="button"
+                onClick={() => setHideShielded((h) => !h)}
+                aria-label={hideShielded ? 'Reveal shielded STRK balance' : 'Mask shielded STRK balance'}
+                className="text-[var(--content-tertiary)] hover:text-[var(--content-primary)] cursor-pointer"
+              >
+                {hideShielded ? <Eye size={13} /> : <EyeOff size={13} />}
+              </button>
+            </div>
+            <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-[var(--content-primary)]">
+              {hideShielded ? '••••' : shieldedBalance.toFixed(2)}{' '}
+              <span className="text-xs text-[#a78bfa]">sSTRK</span>
+            </div>
+            <div className="mt-1 text-[11px] text-[var(--content-secondary)]">
+              Private balances · Viewing key ready
             </div>
           </div>
 
@@ -162,32 +385,20 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
               {sealedNotes.length} / {notes.length}
             </div>
             <div className="mt-1 text-[11px] text-[var(--content-secondary)]">
-              ML-KEM-768 + AES-256-GCM
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] cosmaxis-edge">
-            <div className="text-[11px] text-[var(--content-tertiary)]">Starknet Anchored Batches</div>
-            <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-[var(--content-primary)]">
-              {batches.length}
-            </div>
-            <div className="mt-1 text-[11px] text-[var(--content-secondary)]">
-              {latestBatch
-                ? `${latestBatch.leafCount} notes in latest root`
-                : 'Anchor sealed notes below'}
+              {batches.length} Starknet {batches.length === 1 ? 'batch' : 'batches'} anchored
             </div>
           </div>
         </div>
 
-        {/* Two-Column Control Plane: Session Keys + Local ML-KEM Keypair */}
+        {/* Two-Column Control Plane: Session Keys + STRK20 Shield & Additive PQ Upgrade */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* STRK Account Abstraction & Scoped Session Key */}
+          {/* STRK Account Abstraction, Additive PQ Signature & Session Key */}
           <section className="p-5 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Coins className="w-4 h-4 text-[var(--accent)]" />
                 <h2 className="font-display text-sm font-semibold text-[var(--content-primary)]">
-                  STRK Compute Vault & Session Key
+                  Starknet Smart Account &amp; Session Key
                 </h2>
               </div>
               <button
@@ -205,19 +416,45 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
 
             <div className="space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[var(--content-tertiary)]">Starknet Smart Account</span>
+                <span className="text-[var(--content-tertiary)]">Account Address (Unchanged)</span>
                 <span className="font-mono text-[11px] text-[var(--content-secondary)]">
                   {wallet.accountAddress.slice(0, 12)}…{wallet.accountAddress.slice(-8)}
                 </span>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[var(--content-tertiary)]">PQ Signature Track</span>
-                <span className="text-[var(--content-secondary)]">{wallet.sessionKey.pqScheme}</span>
+
+              {/* Additive Post-Quantum Signature Upgrade Selector (Bramble Pattern) */}
+              <div className="space-y-1.5 pt-1">
+                <label
+                  htmlFor="pq-scheme-select"
+                  className="text-[11px] text-[var(--content-tertiary)] block"
+                >
+                  Additive Post-Quantum Account Signature (Upgrade In-Place)
+                </label>
+                <select
+                  id="pq-scheme-select"
+                  value={activePqScheme}
+                  onChange={(e) =>
+                    onChangePqScheme(e.target.value as StarknetPqSignatureScheme)
+                  }
+                  className="w-full h-9 px-3 rounded-lg bg-[var(--surface-base)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-primary)] outline-none cursor-pointer"
+                >
+                  {PQ_SCHEMES.map((scheme) => (
+                    <option
+                      key={scheme}
+                      value={scheme}
+                      className="bg-[var(--surface-raised)] text-[var(--content-primary)]"
+                    >
+                      {scheme}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <div className="flex items-center justify-between gap-2">
+
+              <div className="flex items-center justify-between gap-2 pt-1">
                 <span className="text-[var(--content-tertiary)]">Weekly Spend Meter</span>
                 <span className="font-mono tabular-nums text-[var(--content-primary)]">
-                  {wallet.sessionKey.spentThisWeekStrk.toFixed(4)} / {wallet.sessionKey.weeklyCapStrk.toFixed(2)} STRK
+                  {wallet.sessionKey.spentThisWeekStrk.toFixed(4)} /{' '}
+                  {wallet.sessionKey.weeklyCapStrk.toFixed(2)} STRK
                 </span>
               </div>
               <div className="h-1.5 rounded-full bg-[var(--surface-overlay)] overflow-hidden">
@@ -269,13 +506,13 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
             </div>
           </section>
 
-          {/* Local ML-KEM-768 Keypair Panel */}
+          {/* STRK20 Shielded Credits & Local ML-KEM-768 Keypair Panel */}
           <section className="p-5 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-[var(--status-success)]" />
                 <h2 className="font-display text-sm font-semibold text-[var(--content-primary)]">
-                  Local Post-Quantum Keypair
+                  STRK20 Shielded Privacy &amp; ML-KEM Vault
                 </h2>
               </div>
               <button
@@ -288,12 +525,77 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
               </button>
             </div>
 
+            {/* STRK20 Shield / Unshield Controls */}
+            <div className="p-3.5 rounded-lg bg-[var(--surface-base)] border border-[var(--border-subtle)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] text-[var(--content-tertiary)]">
+                    STRK20 Private Compute Pool
+                  </div>
+                  <div className="font-mono text-sm font-semibold text-[var(--content-primary)] tabular-nums">
+                    {hideShielded ? '•••• sSTRK (Hidden)' : `${shieldedBalance.toFixed(2)} sSTRK`}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onShieldStrk(5)}
+                    disabled={wallet.balanceStrk < 5}
+                    className="h-8 px-2.5 rounded-lg bg-[#a78bfa]/15 hover:bg-[#a78bfa]/25 border border-[#a78bfa]/35 text-xs font-medium text-[#c4b5fd] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                  >
+                    <ArrowDownLeft className="w-3.5 h-3.5" />
+                    Shield 5
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUnshieldStrk(5)}
+                    disabled={shieldedBalance < 5}
+                    className="h-8 px-2.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-secondary)] hover:text-[var(--content-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                    Unshield 5
+                  </button>
+                </div>
+              </div>
+
+              {/* Opt-In Compliance Viewing Key */}
+              <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-[var(--content-tertiary)] truncate font-mono">
+                  Viewing Key:{' '}
+                  {showViewingKey ? viewingKey : `${viewingKey.slice(0, 14)}••••••••`}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowViewingKey((v) => !v)}
+                    className="h-6 px-2 rounded bg-[var(--surface-default)] border border-[var(--border-subtle)] text-[var(--content-secondary)] hover:text-[var(--content-primary)] cursor-pointer"
+                  >
+                    {showViewingKey ? 'Hide' : 'Reveal'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyViewingKey}
+                    className="h-6 px-2 rounded bg-[var(--surface-default)] border border-[var(--border-subtle)] text-[var(--content-secondary)] hover:text-[var(--content-primary)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedVk ? <Check size={10} /> : <Copy size={10} />}
+                    <span>{copiedVk ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
             {keyPair ? (
-              <div className="space-y-2.5 text-xs">
+              <div className="space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[var(--content-tertiary)]">Algorithm</span>
-                  <span className="font-mono text-[11.5px] text-[var(--content-primary)]">
-                    {keyPair.algorithm}
+                  <span className="text-[var(--content-tertiary)]">Local KEM (NIST FIPS 203)</span>
+                  <span className="font-mono text-[11.5px] text-[var(--status-success)]">
+                    {keyPair.fips203Verified ? 'ML-KEM-768 · Real 1088B CT' : keyPair.algorithm}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--content-tertiary)]">PQ Signer (NIST FIPS 205)</span>
+                  <span className="font-mono text-[11px] text-[var(--content-primary)]">
+                    {keyPair.signingAlgorithm || 'SLH-DSA-SHAKE-128f'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -303,23 +605,16 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[var(--content-tertiary)]">Public Key Fingerprint</span>
+                  <span className="text-[var(--content-tertiary)]">Public Fingerprint</span>
                   <span className="font-mono text-[11px] text-[var(--content-secondary)]">
                     {keyPair.publicKeyFingerprint}
                   </span>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[var(--content-tertiary)]">Symmetric Cipher</span>
-                  <span className="font-mono text-[11.5px] text-[var(--content-secondary)]">
-                    AES-256-GCM (Web Crypto Native)
-                  </span>
-                </div>
-                <p className="pt-2 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--content-tertiary)] leading-relaxed">
-                  Private key material remains exclusively inside local device storage. Rotating the ML-KEM key automatically re-wraps every sealed note DEK locally.
-                </p>
               </div>
             ) : (
-              <p className="text-xs text-[var(--content-tertiary)]">Initializing ML-KEM-768 keypair…</p>
+              <p className="text-xs text-[var(--content-tertiary)]">
+                Initializing NIST FIPS 203 ML-KEM-768 keypair…
+              </p>
             )}
           </section>
         </div>
@@ -343,7 +638,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
           {!latestBatch ? (
             <div className="py-5 text-xs text-[var(--content-secondary)] space-y-2">
               <p>
-                No Starknet Merkle batch has been anchored yet. First seal your notes with ML-KEM-768 + AES-256-GCM, then anchor a hash-based Merkle root to verify zero-tamper cryptographic integrity.
+                No Starknet Merkle batch has been anchored yet. First seal your notes with ML-KEM-768 + AES-256-GCM, then click <strong>Anchor Starknet Merkle Batch</strong> to inspect the Plain Words review and commit your root.
               </p>
             </div>
           ) : (
@@ -356,11 +651,38 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-[var(--content-tertiary)]">Starknet Commitment TX</div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--content-tertiary)]">
+                    <span>
+                      {latestBatch.anchorMode === 'sepolia_wallet_tx'
+                        ? 'Starknet Sepolia On-Chain TX'
+                        : `Sepolia Block-Bound Receipt${latestBatch.sepoliaBlockNumber ? ` · #${latestBatch.sepoliaBlockNumber.toLocaleString()}` : ''}`}
+                    </span>
+                    {latestBatch.explorerUrl && (
+                      <a
+                        href={latestBatch.explorerUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+                      >
+                        Voyager <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
                   <div className="mt-0.5 font-mono text-[11.5px] text-[var(--content-secondary)] break-all">
                     {latestBatch.txHash}
                   </div>
                 </div>
+                {latestBatch.pqSignatureAlg && (
+                  <div className="md:col-span-2 pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--status-success)] font-medium">
+                      Signed with {latestBatch.pqSignatureAlg}
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--content-tertiary)]">
+                      PK: {latestBatch.pqPublicKeyHex?.slice(0, 20)}… · Sig:{' '}
+                      {latestBatch.pqSignatureHex ? `${Math.round(latestBatch.pqSignatureHex.length / 2).toLocaleString()}B` : ''}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Interactive Proof Verifier Controls */}
@@ -442,7 +764,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
         <section className="rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold text-[var(--content-primary)]">
-              STRK Compute & Integrity Ledger
+              STRK Compute &amp; Integrity Ledger
             </h2>
             <span className="font-mono text-[11px] tabular-nums text-[var(--content-tertiary)]">
               {wallet.ledger.length} entries
@@ -459,7 +781,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
-                {wallet.ledger.slice(0, 12).map((entry) => (
+                {wallet.ledger.slice(0, 14).map((entry) => (
                   <tr key={entry.id} className="hover:bg-[var(--surface-raised)]/50">
                     <td className="py-2.5 px-5 text-[var(--content-primary)]">
                       {entry.description}

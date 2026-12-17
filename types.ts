@@ -41,6 +41,7 @@ export interface Note {
   pinned: boolean;
   createdAt: number;
   updatedAt: number;
+  sortRank?: number;
   aiStatus: AiNoteStatus;
   security: NoteSecurityMeta;
 }
@@ -81,6 +82,7 @@ export interface AiReviewProposal {
   selectedFields: ProposalFieldSelection;
   strkCost: number;
   tokensUsed: number;
+  lastInstruction?: string;
 }
 
 export interface UndoBatchSnapshot {
@@ -97,6 +99,16 @@ export interface PqKeyPairMeta {
   publicKeyFingerprint: string;
   createdAt: number;
   secretSeedHex: string;
+  /** Real NIST FIPS 203 ML-KEM-768 public key (1,184 bytes, base64) */
+  kemPublicKeyBase64?: string;
+  /** Real NIST FIPS 203 ML-KEM-768 secret key (2,400 bytes, base64, stays strictly local) */
+  kemSecretKeyBase64?: string;
+  /** Real NIST FIPS 205 SLH-DSA-SHAKE-128f public key (32 bytes, hex) */
+  slhPublicKeyHex?: string;
+  /** Real NIST FIPS 205 SLH-DSA-SHAKE-128f secret key (64 bytes, hex, stays strictly local) */
+  slhSecretKeyHex?: string;
+  signingAlgorithm?: string;
+  fips203Verified?: boolean;
 }
 
 export interface MerkleSibling {
@@ -121,12 +133,20 @@ export interface StarknetIntegrityBatch {
   strkFee: number;
   sponsoredByPaymaster: boolean;
   proofs: Record<string, StarknetMerkleProof>;
+  sepoliaBlockNumber?: number;
+  sepoliaBlockHash?: string;
+  anchorMode?: 'sepolia_wallet_tx' | 'sepolia_block_bound';
+  explorerUrl?: string;
+  pqSignatureAlg?: string;
+  pqSignatureHex?: string;
+  pqPublicKeyHex?: string;
+  signerAddress?: string;
 }
 
 export interface StrkLedgerEntry {
   id: string;
   timestamp: number;
-  type: 'ai_analyze' | 'ai_ask' | 'merkle_anchor' | 'top_up' | 'stake';
+  type: 'ai_analyze' | 'ai_ask' | 'merkle_anchor' | 'top_up' | 'stake' | 'shield' | 'unshield';
   description: string;
   amountStrk: number; // negative for spend, positive for credit
   txRef: string;
@@ -142,20 +162,31 @@ export interface StrkSessionKey {
   active: boolean;
 }
 
+export type StarknetPqSignatureScheme =
+  | 'ECDSA + SLH-DSA (Additive PQ)'
+  | 'Falcon-512 Lattice (NIST PQ)'
+  | 'Standard ECDSA (Stark Curve)';
+
 export interface StrkWalletState {
   accountAddress: string;
   balanceStrk: number;
   stakedStrk: number;
+  shieldedBalanceStrk?: number;
+  shieldedViewingKey?: string;
+  pqSignatureScheme?: StarknetPqSignatureScheme;
   paymasterMode: 'sponsored' | 'strk_direct';
   sessionKey: StrkSessionKey;
   ledger: StrkLedgerEntry[];
+  walletConnected?: boolean;
+  walletProviderName?: string;
+  liveSepoliaBalanceStrk?: number | null;
 }
 
-export type WorkspaceSection = 'workspace' | 'inbox' | 'vault';
+export type WorkspaceSection = 'dashboard' | 'workspace' | 'inbox' | 'vault';
 
 export type NoteFilterView = 'all' | 'pinned' | 'raw' | NoteCategory;
 
-export type SortOrder = 'updated' | 'created' | 'title';
+export type SortOrder = 'manual' | 'updated' | 'created' | 'title';
 
 export interface SearchSegment {
   text: string;
@@ -184,4 +215,67 @@ export interface AiAskResponse {
   citedNoteIds: string[];
   strkCost: number;
   tokensUsed: number;
+}
+
+export type AiProviderId =
+  | 'cosmaxis_gemini'
+  | 'cosmaxis_omniroute'
+  | 'openai'
+  | 'anthropic'
+  | 'openrouter';
+
+export interface AiEngineConfig {
+  enabled: boolean;
+  provider: AiProviderId;
+  model: string;
+  /** External BYOK key (OmniRoute/OpenAI/Anthropic/OpenRouter). Held in memory/session only, never localStorage. */
+  byokKey?: string;
+}
+
+export interface SharedNotePayload {
+  title: string;
+  content: string;
+  summary: string;
+  category: NoteCategory;
+  tags: string[];
+  sharedBy: string;
+  sharedAtMs: number;
+}
+
+export interface OtpShareRecord {
+  shareId: string;
+  ownerId: string;
+  ownerName: string;
+  titleHint: string;
+  otpHash: string;
+  saltHex: string;
+  ivBase64: string;
+  encryptedPayload: string;
+  expiresAtMs: number;
+  createdAtMs: number;
+  storageMode?: 'postgres' | 'firestore' | 'local';
+}
+
+export interface UserAccountState {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  emailVerified: boolean;
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
+  lastSyncedAt?: number;
+}
+
+export interface WordSuggestion {
+  word: string;
+  label: string;
+  kind: 'completion' | 'next' | 'tag';
+}
+
+export interface OpenChecklistItem {
+  noteId: string;
+  noteTitle: string;
+  category: NoteCategory;
+  lineIndex: number;
+  text: string;
 }

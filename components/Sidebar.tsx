@@ -1,25 +1,35 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Inbox,
   Layers,
+  LayoutDashboard,
   Pin,
   Sparkles,
-  Shield,
   Plus,
   Sun,
   Moon,
   Search,
   Hash,
-  FileText,
   X,
+  SlidersHorizontal,
+  PowerOff,
 } from 'lucide-react';
 import {
   ALL_CATEGORIES,
+  AiEngineConfig,
   NoteCategory,
   NoteFilterView,
   StrkWalletState,
+  UserAccountState,
   WorkspaceSection,
 } from '../types';
+import {
+  CategoryIcon,
+  CosmaxisLogo,
+  GoogleLogo,
+  ProviderLogo,
+  StarknetLogo,
+} from './BrandIcons';
 
 interface SidebarProps {
   section: WorkspaceSection;
@@ -38,46 +48,24 @@ interface SidebarProps {
   };
   topTags: Array<{ tag: string; count: number }>;
   wallet: StrkWalletState;
+  aiConfig: AiEngineConfig;
+  account: UserAccountState;
   isDark: boolean;
   onToggleTheme: () => void;
   onOpenCapture: () => void;
   onOpenCommandSearch: () => void;
+  onOpenAiSettings: (tab?: 'engine' | 'cli') => void;
+  onOpenAccountModal: () => void;
+  onDropNoteToCategory: (noteId: string, category: NoteCategory) => void;
+  onDropNoteToPin: (noteId: string) => void;
+  onDropNoteToSeal: (noteId: string) => void;
+  onDropNoteToAiInbox: (noteId: string) => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
 
 export const CosmaxisMark: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
-  <svg
-    viewBox="0 0 28 28"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className={className}
-    aria-hidden="true"
-  >
-    <rect
-      x="1.5"
-      y="1.5"
-      width="25"
-      height="25"
-      rx="7"
-      stroke="currentColor"
-      strokeOpacity="0.22"
-      strokeWidth="1.25"
-    />
-    <path
-      d="M7.5 14C7.5 10.6 10.1 8.5 12.6 11L15.4 13.8C17.9 16.3 20.5 14.2 20.5 10.8"
-      stroke="var(--accent)"
-      strokeWidth="2"
-      strokeLinecap="round"
-    />
-    <path
-      d="M7.5 17.2C7.5 13.8 10.1 11.7 12.6 14.2L15.4 17C17.9 19.5 20.5 17.4 20.5 14"
-      stroke="currentColor"
-      strokeOpacity="0.88"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-    />
-  </svg>
+  <CosmaxisLogo className={className} size={22} />
 );
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -90,13 +78,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
   counts,
   topTags,
   wallet,
+  aiConfig,
+  account,
   isDark,
   onToggleTheme,
   onOpenCapture,
   onOpenCommandSearch,
+  onOpenAiSettings,
+  onOpenAccountModal,
+  onDropNoteToCategory,
+  onDropNoteToPin,
+  onDropNoteToSeal,
+  onDropNoteToAiInbox,
   mobileOpen,
   onCloseMobile,
 }) => {
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+
   const handlePickView = (filter: NoteFilterView) => {
     onSelectSection('workspace');
     onSelectFilter(filter);
@@ -116,23 +114,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onCloseMobile();
   };
 
+  const makeDropHandlers = (targetKey: string, action: (noteId: string) => void) => ({
+    onDragOver: (e: React.DragEvent) => {
+      if (e.dataTransfer.types.includes('text/lattis-note-id')) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        if (dropTarget !== targetKey) setDropTarget(targetKey);
+      }
+    },
+    onDragLeave: () => {
+      if (dropTarget === targetKey) setDropTarget(null);
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      const noteId = e.dataTransfer.getData('text/lattis-note-id');
+      setDropTarget(null);
+      if (noteId) action(noteId);
+    },
+  });
+
   const navContent = (
     <div className="flex h-full flex-col bg-[var(--surface-default)] text-[var(--content-primary)] border-r border-[var(--border-subtle)] select-none">
       {/* Brand Header */}
       <div className="flex items-center justify-between px-4 h-14 border-b border-[var(--border-subtle)] shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <CosmaxisMark className="w-6 h-6 shrink-0 text-[var(--content-primary)]" />
+        <button
+          type="button"
+          onClick={() => handlePickSection('dashboard')}
+          className="flex items-center gap-2.5 min-w-0 cursor-pointer"
+        >
+          <CosmaxisLogo className="shrink-0 text-[var(--accent)]" size={22} />
           <span className="font-display font-semibold text-[15px] tracking-tight whitespace-nowrap truncate">
             Cosmaxis <span className="cosmaxis-metal-text">Lattis</span>
           </span>
-        </div>
+        </button>
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={onToggleTheme}
             aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
             title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-overlay)] transition-colors"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-overlay)] transition-colors cursor-pointer"
           >
             {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
@@ -140,7 +161,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onCloseMobile}
             aria-label="Close navigation menu"
-            className="lg:hidden w-8 h-8 rounded-lg flex items-center justify-center text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-overlay)] transition-colors"
+            className="lg:hidden w-8 h-8 rounded-lg flex items-center justify-center text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-overlay)] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -173,7 +194,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="w-full h-9 px-3 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] text-[var(--content-secondary)] hover:text-[var(--content-primary)] text-xs flex items-center justify-between transition-colors cursor-pointer whitespace-nowrap"
         >
           <span className="flex items-center gap-2">
-            <Search className="w-3.5 h-3.5" />
+            <Search className="w-3.5 h-3.5 text-[var(--accent)]" />
             Lattis Search
           </span>
           <kbd className="font-mono text-[11px] text-[var(--content-tertiary)]">⌘K</kbd>
@@ -181,9 +202,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Scrollable Navigation */}
-      <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto px-2.5 py-2 space-y-5">
+      <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto px-2.5 py-2 space-y-4">
         {/* Core Views */}
         <div className="space-y-0.5">
+          <button
+            type="button"
+            onClick={() => handlePickSection('dashboard')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+              section === 'dashboard'
+                ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium cosmaxis-edge'
+                : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 whitespace-nowrap">
+              <LayoutDashboard className="w-4 h-4 shrink-0 text-[var(--accent)]" />
+              Dashboard
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => handlePickView('all')}
@@ -205,11 +241,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => handlePickSection('inbox')}
-            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
-              section === 'inbox'
+            {...makeDropHandlers('inbox', (noteId) => onDropNoteToAiInbox(noteId))}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-all cursor-pointer ${
+              dropTarget === 'inbox'
+                ? 'bg-[var(--accent-muted)] text-[var(--accent)] ring-1 ring-[var(--accent)]'
+                : section === 'inbox'
                 ? 'bg-[var(--accent-muted)] text-[var(--accent)] font-medium'
                 : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
             }`}
+            title="Drop any note here to queue AI grammar & organization review"
           >
             <span className="flex items-center gap-2.5 whitespace-nowrap">
               <Inbox className="w-4 h-4 shrink-0" />
@@ -217,10 +257,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
             <span
               className={`font-mono text-xs tabular-nums ${
-                counts.pendingInbox > 0 ? 'text-[var(--accent)] font-semibold' : 'text-[var(--content-tertiary)]'
+                !aiConfig.enabled
+                  ? 'text-[var(--content-tertiary)]'
+                  : counts.pendingInbox > 0
+                  ? 'text-[var(--accent)] font-semibold'
+                  : 'text-[var(--content-tertiary)]'
               }`}
             >
-              {counts.pendingInbox}
+              {aiConfig.enabled ? counts.pendingInbox : 'OFF'}
             </span>
           </button>
 
@@ -245,14 +289,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => handlePickView('pinned')}
-            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
-              section === 'workspace' && activeFilter === 'pinned'
+            {...makeDropHandlers('pinned', (noteId) => onDropNoteToPin(noteId))}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-all cursor-pointer ${
+              dropTarget === 'pinned'
+                ? 'bg-[var(--accent-muted)] text-[var(--accent)] ring-1 ring-[var(--accent)]'
+                : section === 'workspace' && activeFilter === 'pinned'
                 ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium cosmaxis-edge'
                 : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
             }`}
+            title="Drop any note here to pin it"
           >
             <span className="flex items-center gap-2.5 whitespace-nowrap">
-              <Pin className="w-4 h-4 shrink-0" />
+              <Pin className="w-4 h-4 shrink-0 text-[var(--accent)]" />
               Pinned
             </span>
             <span className="font-mono text-xs tabular-nums text-[var(--content-tertiary)]">
@@ -263,15 +311,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => handlePickSection('vault')}
-            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
-              section === 'vault'
+            {...makeDropHandlers('vault', (noteId) => onDropNoteToSeal(noteId))}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-all cursor-pointer ${
+              dropTarget === 'vault'
+                ? 'bg-[var(--status-success-muted)] text-[var(--status-success)] ring-1 ring-[var(--status-success)]'
+                : section === 'vault'
                 ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium cosmaxis-edge'
                 : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
             }`}
+            title="Drop any note here to seal it with ML-KEM-768"
           >
             <span className="flex items-center gap-2.5 whitespace-nowrap">
-              <Shield className="w-4 h-4 shrink-0 text-[var(--status-success)]" />
-              PQ Vault & STRK
+              <StarknetLogo size={16} className="shrink-0 text-[var(--status-success)]" />
+              PQ Vault &amp; STRK
             </span>
             <span className="font-mono text-xs tabular-nums text-[var(--content-tertiary)]">
               {counts.sealed}/{counts.all}
@@ -279,38 +331,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        {/* Categories */}
+        {/* Categories (Interactive Drag-and-Drop Targets with Official Icons) */}
         <div>
-          <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[var(--content-tertiary)]">
-            Categories
+          <div className="px-2.5 mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--content-tertiary)]">
+            <span>Categories</span>
+            <span className="text-[10px] opacity-75">Drop to file</span>
           </div>
           <div className="space-y-0.5">
-            {ALL_CATEGORIES.filter((c) => c !== NoteCategory.UNCATEGORIZED || counts.byCategory[c] > 0).map(
-              (cat) => {
-                const count = counts.byCategory[cat] ?? 0;
-                const active = section === 'workspace' && activeFilter === cat && !activeTag;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => handlePickView(cat)}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium'
-                        : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      <FileText className="w-3.5 h-3.5 shrink-0 opacity-65" />
-                      <span className="truncate">{cat}</span>
-                    </span>
-                    <span className="font-mono text-xs tabular-nums text-[var(--content-tertiary)]">
-                      {count}
-                    </span>
-                  </button>
-                );
-              }
-            )}
+            {ALL_CATEGORIES.map((cat) => {
+              const count = counts.byCategory[cat] ?? 0;
+              if (cat === NoteCategory.UNCATEGORIZED && count === 0 && !dropTarget) return null;
+              const active = section === 'workspace' && activeFilter === cat && !activeTag;
+              const isDrop = dropTarget === `cat:${cat}`;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => handlePickView(cat)}
+                  {...makeDropHandlers(`cat:${cat}`, (noteId) =>
+                    onDropNoteToCategory(noteId, cat)
+                  )}
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-all cursor-pointer ${
+                    isDrop
+                      ? 'bg-[var(--accent-muted)] text-[var(--accent)] ring-1 ring-[var(--accent)] font-medium'
+                      : active
+                      ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium'
+                      : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <CategoryIcon category={cat} size={14} />
+                    <span className="truncate">{cat}</span>
+                  </span>
+                  <span className="font-mono text-xs tabular-nums text-[var(--content-tertiary)]">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -321,7 +379,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               Tags
             </div>
             <div className="space-y-0.5">
-              {topTags.slice(0, 10).map(({ tag, count }) => {
+              {topTags.slice(0, 8).map(({ tag, count }) => {
                 const active = section === 'workspace' && activeTag === tag;
                 return (
                   <button
@@ -349,25 +407,64 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </nav>
 
-      {/* Compact STRK Compute Meter Footer */}
-      <div className="p-3 border-t border-[var(--border-subtle)] shrink-0">
+      {/* Compact Footer: AI Engine/BYOK + Google Account + STRK Meter */}
+      <div className="p-2.5 border-t border-[var(--border-subtle)] space-y-1.5 shrink-0">
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              onOpenAiSettings('engine');
+              onCloseMobile();
+            }}
+            className="h-9 px-2.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--content-primary)] flex items-center gap-1.5 truncate transition-colors cursor-pointer"
+            title="AI Engine, BYOK Provider & CLI/API Settings"
+          >
+            {aiConfig.enabled ? (
+              <ProviderLogo provider={aiConfig.provider} size={14} className="shrink-0" />
+            ) : (
+              <PowerOff size={13} className="shrink-0 text-[var(--content-tertiary)]" />
+            )}
+            <span className="truncate">
+              {aiConfig.enabled ? 'AI Engine' : 'AI Off'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onOpenAccountModal();
+              onCloseMobile();
+            }}
+            className="h-9 px-2.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--content-primary)] flex items-center gap-1.5 truncate transition-colors cursor-pointer"
+            title="Google Account, Cloud Sync & OTP Shares"
+          >
+            {account?.photoURL ? (
+              <img
+                src={account.photoURL}
+                alt={account.displayName}
+                className="w-4 h-4 rounded-full object-cover shrink-0"
+              />
+            ) : (
+              <GoogleLogo size={14} className="shrink-0" />
+            )}
+            <span className="truncate">
+              {account ? account.displayName.split(' ')[0] : 'Sign in'}
+            </span>
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={() => handlePickSection('vault')}
-          className="w-full text-left p-2.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
+          className="w-full text-left px-2.5 py-2 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] text-[var(--content-tertiary)]">
-            <span>STRK AI Credits</span>
-            <span className="text-[var(--status-success)]">
-              {wallet.sessionKey.active ? 'Session Active' : 'Session Paused'}
+            <span className="inline-flex items-center gap-1">
+              <StarknetLogo size={12} className="text-[var(--accent)]" />
+              <span>STRK Credits</span>
             </span>
-          </div>
-          <div className="mt-1 flex items-baseline justify-between">
-            <span className="font-mono text-sm font-semibold tabular-nums text-[var(--content-primary)]">
-              {wallet.balanceStrk.toFixed(4)} <span className="text-[11px] text-[var(--accent)]">STRK</span>
-            </span>
-            <span className="font-mono text-[11px] tabular-nums text-[var(--content-tertiary)]">
-              ML-KEM-768
+            <span className="font-mono text-[11px] tabular-nums text-[var(--content-primary)] font-semibold">
+              {wallet.balanceStrk.toFixed(3)} STRK
             </span>
           </div>
         </button>
@@ -377,10 +474,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      {/* Desktop Permanent Rail */}
-      <aside className="hidden lg:block w-[256px] shrink-0 h-full">{navContent}</aside>
+      <aside className="hidden lg:block w-[260px] shrink-0 h-full">{navContent}</aside>
 
-      {/* Mobile/Tablet Slide-Over Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
@@ -388,7 +483,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <aside className="relative z-10 w-[272px] max-w-[85vw] h-full shadow-2xl">
+          <aside className="relative z-10 w-[276px] max-w-[85vw] h-full shadow-2xl">
             {navContent}
           </aside>
         </div>

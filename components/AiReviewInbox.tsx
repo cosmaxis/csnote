@@ -9,6 +9,9 @@ import {
   ArrowRight,
   AlertCircle,
   ExternalLink,
+  RefreshCw,
+  PowerOff,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   AiReviewProposal,
@@ -17,18 +20,23 @@ import {
   UndoBatchSnapshot,
 } from '../types';
 import { computeWordDiff } from '../core/diffUtils';
+import { CategoryIcon } from './BrandIcons';
 
 interface AiReviewInboxProps {
   proposals: AiReviewProposal[];
   notes: Note[];
   rawNotesCount: number;
+  aiEnabled: boolean;
   selectedProposalId: string | null;
+  refiningProposalId: string | null;
   onSelectProposal: (id: string) => void;
   onToggleField: (proposalId: string, field: keyof ProposalFieldSelection) => void;
   onApproveProposal: (proposalId: string) => void;
   onRejectProposal: (proposalId: string) => void;
+  onRefineProposal: (proposal: AiReviewProposal, instruction: string) => void;
   onApproveAllPending: () => void;
   onScanRawNotes: () => void;
+  onOpenAiSettings: () => void;
   isBatchScanning: boolean;
   scanError: string | null;
   onDismissError: () => void;
@@ -39,17 +47,28 @@ interface AiReviewInboxProps {
 
 type DiffViewMode = 'unified' | 'split' | 'polished';
 
+const QUICK_REFINEMENTS = [
+  'More concise',
+  'Extract - [ ] tasks',
+  'Executive tone',
+  'Clean headings & bullets',
+];
+
 export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
   proposals,
   notes,
   rawNotesCount,
+  aiEnabled,
   selectedProposalId,
+  refiningProposalId,
   onSelectProposal,
   onToggleField,
   onApproveProposal,
   onRejectProposal,
+  onRefineProposal,
   onApproveAllPending,
   onScanRawNotes,
+  onOpenAiSettings,
   isBatchScanning,
   scanError,
   onDismissError,
@@ -58,6 +77,7 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
   onOpenNoteInEditor,
 }) => {
   const [diffMode, setDiffMode] = useState<DiffViewMode>('split');
+  const [instructionInput, setInstructionInput] = useState('');
 
   const pendingProposals = useMemo(
     () => proposals.filter((p) => p.status === 'pending'),
@@ -90,6 +110,34 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
     return m;
   }, [notes]);
 
+  if (!aiEnabled) {
+    return (
+      <div className="flex flex-col h-full bg-[var(--surface-base)] items-center justify-center px-6 text-center">
+        <div className="max-w-md space-y-4 p-6 rounded-2xl bg-[var(--surface-default)] border border-[var(--border-default)]">
+          <div className="w-11 h-11 rounded-xl bg-[var(--surface-raised)] mx-auto flex items-center justify-center text-[var(--content-tertiary)]">
+            <PowerOff className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="font-display text-lg font-semibold text-[var(--content-primary)]">
+              AI Review Inbox is Disabled
+            </h1>
+            <p className="text-xs text-[var(--content-secondary)] mt-1.5 leading-relaxed">
+              You turned off AI across the workspace for strict offline local mode. Zero AI network requests are permitted until you re-enable an AI engine or BYOK provider.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAiSettings}
+            className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Open AI Engine Settings
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col h-full bg-[var(--surface-base)] overflow-hidden">
       {/* Top Inbox Header */}
@@ -99,7 +147,7 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
             AI Review Inbox
           </h1>
           <p className="text-xs text-[var(--content-secondary)] mt-0.5">
-            Approve grammar fixes, formatting, categories, and summaries before they touch your notes.
+            Approve, retry, or refine grammar fixes, formatting, categories, and summaries before they touch your notes.
             {pendingProposals.length > 0 && (
               <span className="font-mono tabular-nums text-[var(--content-tertiary)]">
                 {' '}
@@ -235,6 +283,7 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
                     Was: {proposal.originalSnapshot.title || 'Untitled draft'}
                   </div>
                   <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[var(--content-tertiary)] font-mono tabular-nums">
+                    <CategoryIcon category={proposal.proposedCategory} size={11} />
                     <span className="text-[var(--accent)]">{proposal.proposedCategory}</span>
                     <span aria-hidden="true">·</span>
                     <span>{proposal.grammarFixes.length} fixes</span>
@@ -303,6 +352,62 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
                   </div>
                 </div>
 
+                {/* Retry / Refine with Custom Instruction Box */}
+                <div className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-default)] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--content-primary)] inline-flex items-center gap-1.5">
+                      <RefreshCw className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      Retry / Refine Proposal with Instruction
+                    </span>
+                    {activeProposal.lastInstruction && (
+                      <span className="text-[11px] text-[var(--content-tertiary)] truncate max-w-[260px]">
+                        Last: &ldquo;{activeProposal.lastInstruction}&rdquo;
+                      </span>
+                    )}
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      onRefineProposal(activeProposal, instructionInput);
+                      setInstructionInput('');
+                    }}
+                    className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={instructionInput}
+                      onChange={(e) => setInstructionInput(e.target.value)}
+                      placeholder="e.g. Make shorter, keep technical terms, convert action items to - [ ] checkboxes…"
+                      className="flex-1 h-9 px-3 rounded-lg bg-[var(--surface-base)] border border-[var(--border-default)] focus:border-[var(--accent)] text-xs text-[var(--content-primary)] outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={refiningProposalId === activeProposal.id}
+                      className="h-9 px-3.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--accent)] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      {refiningProposalId === activeProposal.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      {refiningProposalId === activeProposal.id ? 'Refining…' : 'Retry / Refine'}
+                    </button>
+                  </form>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {QUICK_REFINEMENTS.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        disabled={refiningProposalId === activeProposal.id}
+                        onClick={() => onRefineProposal(activeProposal, chip)}
+                        className="px-2 py-1 rounded-md bg-[var(--surface-base)] hover:bg-[var(--surface-raised)] border border-[var(--border-subtle)] text-[11px] text-[var(--content-secondary)] hover:text-[var(--content-primary)] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 {/* Granular Approval Field Checkboxes */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <label className="p-3.5 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] flex items-start gap-2.5 cursor-pointer hover:border-[var(--border-default)] transition-colors">
@@ -314,7 +419,7 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
                     />
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-[var(--content-primary)]">
-                        Grammar & Formatting
+                        Grammar &amp; Formatting
                       </div>
                       <div className="text-[11px] text-[var(--content-tertiary)] mt-0.5">
                         Title polish + {activeProposal.grammarFixes.length} fixes
@@ -331,7 +436,7 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
                     />
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-[var(--content-primary)]">
-                        Category & Tags
+                        Category &amp; Tags
                       </div>
                       <div className="text-[11px] text-[var(--content-tertiary)] mt-0.5 truncate">
                         {activeProposal.proposedCategory} · {activeProposal.proposedTags.length} tags
@@ -361,13 +466,13 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
                 <div className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-medium text-[var(--content-primary)]">
-                      Proposed Summary & Filing
+                      Proposed Summary &amp; Filing
                     </span>
-                    <span className="text-[var(--content-secondary)]">
-                      {activeProposal.proposedCategory}
+                    <span className="inline-flex items-center gap-1.5 text-[var(--content-secondary)]">
+                      <CategoryIcon category={activeProposal.proposedCategory} size={13} />
+                      <span>{activeProposal.proposedCategory}</span>
                       {activeProposal.proposedTags.length > 0 && (
                         <span className="font-mono text-[var(--content-tertiary)]">
-                          {' '}
                           · {activeProposal.proposedTags.map((t) => `#${t}`).join(' ')}
                         </span>
                       )}
@@ -382,7 +487,7 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <h3 className="font-display text-sm font-medium text-[var(--content-primary)]">
-                      Grammar & Structure Comparison
+                      Grammar &amp; Structure Comparison
                     </h3>
                     <div
                       role="tablist"

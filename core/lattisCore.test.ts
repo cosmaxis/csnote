@@ -14,6 +14,13 @@ import {
 } from './pqVault';
 import { computeWordDiff } from './diffUtils';
 import { createSeedNotes } from './seedWorkspace';
+import { decryptOtpShare, encryptNoteForOtpShare, generateOtpCode } from './otpShare';
+import { applyWordSuggestion, getWordSuggestions } from './wordSuggest';
+import {
+  detectCodeLanguage,
+  parseNoteBlocksAuto,
+  tokenizeCode,
+} from './codeAutoDetect';
 import { Note, NoteCategory } from '../types';
 
 test('damerauLevenshtein handles transpositions and edits accurately', () => {
@@ -114,3 +121,204 @@ test('computeWordDiff accurately detects grammar edits', () => {
   assert.ok(tokens.some((t) => t.type === 'removed' && t.value.includes('gotta')));
   assert.ok(tokens.some((t) => t.type === 'added' && t.value.includes('every')));
 });
+
+test('OTP Share encrypts with 6-digit OTP, decrypts with valid code, rejects wrong OTP and expiry', async () => {
+  const sampleNote = createSeedNotes()[0];
+  const otp = generateOtpCode();
+  assert.match(otp, /^\d{6}$/);
+
+  const now = 1_750_000_000_000;
+  const { record } = await encryptNoteForOtpShare({
+    note: sampleNote,
+    ownerId: 'uid_alice',
+    ownerName: 'Alice Cosmaxis',
+    ttlMs: 3600_000,
+    nowMs: now,
+    overrideOtp: '482913',
+  });
+
+  // Plaintext must not appear in ciphertext
+  assert.ok(!record.encryptedPayload.includes(sampleNote.title));
+
+  // Correct OTP decrypts
+  const unlocked = await decryptOtpShare(record, '482913', now + 1000);
+  assert.equal(unlocked.title, sampleNote.title);
+  assert.equal(unlocked.content, sampleNote.content);
+
+  // Wrong OTP fails
+  await assert.rejects(
+    () => decryptOtpShare(record, '000000', now + 1000),
+    /Invalid 6-digit OTP code/
+  );
+
+  // Expired share fails
+  await assert.rejects(
+    () => decryptOtpShare(record, '482913', now + 3600_001),
+    /expired/
+  );
+});
+
+test('wordSuggest provides prefix completions, next-word predictions, and #tag completions', () => {
+  const notes = createSeedNotes();
+
+  const prefixSuggestions = getWordSuggestions('Reviewing post-quan', 19, notes);
+  assert.ok(prefixSuggestions.some((s) => s.word === 'post-quantum'));
+
+  const applied = applyWordSuggestion('Reviewing post-quan', 19, prefixSuggestions[0]);
+  assert.equal(applied.nextText, 'Reviewing post-quantum ');
+
+  const nextSuggestions = getWordSuggestions('Prepare next ', 13, notes);
+  assert.ok(nextSuggestions.some((s) => s.word === 'steps'));
+
+  const tagSuggestions = getWordSuggestions('Tagged #st', 10, notes);
+  assert.ok(tagSuggestions.some((s) => s.kind === 'tag' && s.word.startsWith('#st')));
+});
+
+test('codeAutoDetect identifies raw fence-free code in Rust, Cairo, SQL, Python, JSON and ignores checklists', () => {
+  const mixedNote = `Engineering notes from today's sync.
+
+pub fn seal_payload(buf: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    out.extend_from_slice(buf);
+    Ok(out)
+}
+
+Also review this Starknet contract:
+
+#[starknet::contract]
+mod VaultRegistry {
+    #[storage]
+    struct Storage {
+        root: felt252,
+    }
+}
+
+And run our retention query:
+
+SELECT user_id, COUNT(*) FROM notes WHERE sealed = true GROUP BY user_id;
+
+- [ ] Finish ML-KEM audit before Friday`;
+
+  const blocks = parseNoteBlocksAuto(mixedNote);
+  const codeBlocks = blocks.filter((b) => b.kind === 'code');
+
+  assert.equal(codeBlocks.length, 3);
+  assert.equal(codeBlocks[0].language, 'rust');
+  assert.equal(codeBlocks[0].fenced, false);
+  assert.equal(codeBlocks[1].language, 'cairo');
+  assert.equal(codeBlocks[2].language, 'sql');
+
+  // Checklists stay prose, not code
+  const checklistBlock = blocks.find((b) => b.content.includes('Finish ML-KEM audit'));
+  assert.equal(checklistBlock?.kind, 'prose');
+
+  // Python & JSON direct detection
+  const py = detectCodeLanguage('def hash_note(data: str) -> str:\n    return data.strip()');
+  assert.equal(py.isCode, true);
+  assert.equal(py.language, 'python');
+
+  const json = detectCodeLanguage('{"engine": "lattis", "pq": true}');
+  assert.equal(json.isCode, true);
+  assert.equal(json.language, 'json');
+
+  // Tokenizer reconstructs original code losslessly
+  const rawRust = codeBlocks[0].content;
+  const tokens = tokenizeCode(rawRust, 'rust');
+  assert.equal(tokens.map((t) => t.value).join(''), rawRust);
+});
+
+test('Real NIST FIPS 203 ML-KEM-768 + FIPS 205 SLH-DSA signs, verifies, and rejects wrong keys/tampering', async () => {
+  const {
+    base64ToBytes,
+    isFips203KeyPair,
+    signMerkleRootWithSlhDsa,
+    verifyMerkleRootSlhDsaSignature,
+  } = await import('./pqVault');
+
+  const kp1 = await generatePqWorkspaceKeyPair();
+  const kp2 = await generatePqWorkspaceKeyPair();
+  assert.equal(isFips203KeyPair(kp1), true);
+  assert.equal(base64ToBytes(kp1.kemPublicKeyBase64!).length, 1184);
+  assert.equal(base64ToBytes(kp1.kemSecretKeyBase64!).length, 2400);
+
+  const note = createSeedNotes()[0];
+  const sealed = await sealNoteWithPqVault(note, kp1);
+  assert.ok(sealed.kemCiphertext?.startsWith('mlkem768.fips203.'));
+  const rawCt = base64ToBytes(sealed.kemCiphertext!.slice('mlkem768.fips203.'.length));
+  assert.equal(rawCt.length, 1088, 'ML-KEM-768 ciphertext must be exactly 1,088 bytes');
+
+  // Correct key decapsulates & decrypts
+  const plain = await unsealNoteWithPqVault(sealed, kp1);
+  assert.equal(plain.title, note.title);
+
+  // Wrong ML-KEM-768 secret key MUST fail decryption
+  await assert.rejects(() => unsealNoteWithPqVault(sealed, kp2));
+
+  // SLH-DSA FIPS 205 signature verification over Starknet Merkle root + Sepolia block hash
+  const blockHash = '0x04a9f234567890abcdef1234567890abcdef1234567890abcdef1234567890ab';
+  const batch = await buildStarknetMerkleBatch([{ ...note, security: sealed }], true, {
+    keyPair: kp1,
+    sepoliaBlockNumber: 712345,
+    sepoliaBlockHash: blockHash,
+  });
+
+  assert.ok(batch.pqSignatureHex && batch.pqPublicKeyHex);
+  assert.equal(
+    verifyMerkleRootSlhDsaSignature(batch.merkleRoot, batch.pqSignatureHex, batch.pqPublicKeyHex, blockHash),
+    true
+  );
+  // Tampering with block hash or root MUST fail SLH-DSA verification
+  assert.equal(
+    verifyMerkleRootSlhDsaSignature(batch.merkleRoot, batch.pqSignatureHex, batch.pqPublicKeyHex, '0xdeadbeef'),
+    false
+  );
+
+  // Direct SLH-DSA sign/verify check
+  const direct = signMerkleRootWithSlhDsa('0xabc123', kp1, blockHash);
+  assert.equal(verifyMerkleRootSlhDsaSignature('0xabc123', direct.signatureHex, direct.publicKeyHex, blockHash), true);
+  assert.equal(verifyMerkleRootSlhDsaSignature('0xabc124', direct.signatureHex, direct.publicKeyHex, blockHash), false);
+});
+
+test('SlidingWindowRateLimiter enforces limits and recovers after window expiry', async () => {
+  const { SlidingWindowRateLimiter } = await import('../src/middleware/security');
+  const limiter = new SlidingWindowRateLimiter({ windowMs: 1000, maxRequests: 3 });
+
+  assert.equal(limiter.check('ip1', 100).allowed, true);
+  assert.equal(limiter.check('ip1', 200).allowed, true);
+  assert.equal(limiter.check('ip1', 300).allowed, true);
+  const blocked = limiter.check('ip1', 400);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSec >= 1);
+
+  // Separate client key is unaffected
+  assert.equal(limiter.check('ip2', 400).allowed, true);
+
+  // Window expiry allows requests again
+  assert.equal(limiter.check('ip1', 1200).allowed, true);
+});
+
+test('mergeRemoteNoteIdempotent prevents duplicates and keeps newer local edits', async () => {
+  const { mergeRemoteNoteIdempotent } = await import('../services/realtimeSync');
+  const base = createSeedNotes()[0];
+  const newerRemote: Note = { ...base, title: 'Updated Remote', updatedAt: base.updatedAt + 5000 };
+  const olderRemote: Note = { ...base, title: 'Stale Remote', updatedAt: base.updatedAt - 5000 };
+
+  // Applies newer remote update without duplicating
+  const afterNewer = mergeRemoteNoteIdempotent([base], newerRemote);
+  assert.equal(afterNewer.length, 1);
+  assert.equal(afterNewer[0].title, 'Updated Remote');
+
+  // Ignores stale remote update
+  const afterStale = mergeRemoteNoteIdempotent([base], olderRemote);
+  assert.equal(afterStale.length, 1);
+  assert.equal(afterStale[0].title, base.title);
+
+  // Inserts brand new remote note idempotently
+  const brandNew: Note = { ...base, id: 'remote-new-1', title: 'From Phone' };
+  const afterInsert = mergeRemoteNoteIdempotent([base], brandNew);
+  assert.equal(afterInsert.length, 2);
+  const afterDuplicate = mergeRemoteNoteIdempotent(afterInsert, brandNew);
+  assert.equal(afterDuplicate.length, 2);
+});
+
+

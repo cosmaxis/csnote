@@ -12,6 +12,7 @@ import {
 import { AiAskResponse, Note, SearchQueryResult } from '../types';
 import { getSuggestedSearchOperators } from '../core/lattisSearch';
 import { HighlightedSegments, formatRelativeTime } from './NoteStream';
+import { CategoryIcon } from './BrandIcons';
 
 interface CommandSearchModalProps {
   open: boolean;
@@ -19,6 +20,7 @@ interface CommandSearchModalProps {
   searchResult: (query: string) => SearchQueryResult;
   onSelectNote: (noteId: string) => void;
   notes: Note[];
+  aiEnabled: boolean;
   onAskWorkspaceAi: (question: string) => Promise<AiAskResponse>;
 }
 
@@ -28,6 +30,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
   searchResult,
   onSelectNote,
   notes,
+  aiEnabled,
   onAskWorkspaceAi,
 }) => {
   const [mode, setMode] = useState<'search' | 'ask'>('search');
@@ -37,6 +40,12 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiAnswer, setAiAnswer] = useState<AiAskResponse | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!aiEnabled && mode === 'ask') {
+      setMode('search');
+    }
+  }, [aiEnabled, mode]);
 
   const operators = getSuggestedSearchOperators();
   const result = open && mode === 'search' ? searchResult(query) : null;
@@ -82,7 +91,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
   const handleAskSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
-    if (!trimmed) return;
+    if (!trimmed || !aiEnabled) return;
     setAiLoading(true);
     setAiError(null);
     try {
@@ -130,20 +139,22 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
                 <Search className="w-3.5 h-3.5 text-[var(--accent)]" />
                 Lattis Instant Search
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'ask'}
-                onClick={() => setMode('ask')}
-                className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  mode === 'ask'
-                    ? 'bg-[var(--surface-raised)] text-[var(--content-primary)]'
-                    : 'text-[var(--content-tertiary)] hover:text-[var(--content-primary)]'
-                }`}
-              >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
-                Ask Workspace AI
-              </button>
+              {aiEnabled && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'ask'}
+                  onClick={() => setMode('ask')}
+                  className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    mode === 'ask'
+                      ? 'bg-[var(--surface-raised)] text-[var(--content-primary)]'
+                      : 'text-[var(--content-tertiary)] hover:text-[var(--content-primary)]'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  Ask Workspace AI
+                </button>
+              )}
             </div>
 
             <button
@@ -245,6 +256,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center gap-2">
+                          <CategoryIcon category={hit.note.category} size={13} />
                           <span className="font-display text-sm font-medium text-[var(--content-primary)] truncate">
                             <HighlightedSegments segments={hit.titleSegments} />
                           </span>

@@ -38,6 +38,20 @@
 
   --brand-metal: linear-gradient(104deg, #0c0e12 0%, #26364d 48%, #1d5bbf 100%);
   --edge-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  /* Semantic aliases synced with Cosmaxis Light tokens */
+  --bg-canvas: var(--surface-base);
+  --bg-surface: var(--surface-default);
+  --bg-raised: var(--surface-raised);
+  --bg-overlay: var(--surface-overlay);
+  --text-primary: var(--content-primary);
+  --text-secondary: var(--content-secondary);
+  --text-tertiary: var(--content-tertiary);
+  --accent-primary: var(--accent);
+  --accent-on: var(--content-on-accent);
+  --semantic-success: var(--status-success);
+  --semantic-warning: var(--status-warning);
+  --semantic-danger: var(--status-danger);
 }
 
 /* Official Cosmaxis Signature Dark Theme (cosmaxis.com tokens) */
@@ -71,6 +85,20 @@ html.dark {
 
   --brand-metal: linear-gradient(104deg, #eef0f4 0%, #c3cad6 46%, #8ebff6 100%);
   --edge-highlight: inset 0 1px 0 rgba(238, 240, 244, 0.09);
+
+  /* Semantic aliases synced with Cosmaxis Dark tokens */
+  --bg-canvas: var(--surface-base);
+  --bg-surface: var(--surface-default);
+  --bg-raised: var(--surface-raised);
+  --bg-overlay: var(--surface-overlay);
+  --text-primary: var(--content-primary);
+  --text-secondary: var(--content-secondary);
+  --text-tertiary: var(--content-tertiary);
+  --accent-primary: var(--accent);
+  --accent-on: var(--content-on-accent);
+  --semantic-success: var(--status-success);
+  --semantic-warning: var(--status-warning);
+  --semantic-danger: var(--status-danger);
 }
 
 html, body {

@@ -1,0 +1,202 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private Google-authenticated user profile and workspace registration metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "pqPublicKeyFingerprint": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "SyncedNote": {
+      "title": "SyncedNote",
+      "description": "User-owned workspace note synchronized across devices under their private user subcollection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Architecture", "Tasks", "Ideas", "Code", "Meetings", "Reference", "Uncategorized"]
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 short tags."
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "aiStatus": {
+          "type": "string",
+          "enum": ["raw", "pending_review", "organized"]
+        },
+        "sortRank": {
+          "type": "number"
+        },
+        "sealed": {
+          "type": "boolean"
+        },
+        "contentDigest": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "content",
+        "summary",
+        "category",
+        "tags",
+        "pinned",
+        "aiStatus",
+        "sealed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedOtpNote": {
+      "title": "SharedOtpNote",
+      "description": "OTP-encrypted shared note envelope. Plaintext is AES-256-GCM encrypted using a key derived from the 6-digit OTP.",
+      "type": "object",
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "titleHint": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "otpHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "saltHex": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 64
+        },
+        "ivBase64": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 64
+        },
+        "encryptedPayload": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 80000
+        },
+        "expiresAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "shareId",
+        "ownerId",
+        "ownerName",
+        "titleHint",
+        "otpHash",
+        "saltHex",
+        "ivBase64",
+        "encryptedPayload",
+        "expiresAtMs",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private Google-authenticated user profile isolated strictly to the account owner."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/SyncedNote" },
+      "description": "Private synced notes belonging to the authenticated user."
+    },
+    "/shared_notes/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedOtpNote" },
+      "description": "OTP-encrypted shared note envelopes addressable by direct shareId (list restricted to ownerId)."
+    }
+  }
+}

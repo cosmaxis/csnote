@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Search,
   X,
@@ -8,13 +8,11 @@ import {
   Clock,
   SlidersHorizontal,
   Plus,
+  GripVertical,
 } from 'lucide-react';
-import {
-  SearchHit,
-  SearchSegment,
-  SortOrder,
-} from '../types';
+import { SearchHit, SearchSegment, SortOrder } from '../types';
 import { getSuggestedSearchOperators } from '../core/lattisSearch';
+import { CategoryIcon } from './BrandIcons';
 
 interface NoteStreamProps {
   heading: string;
@@ -26,6 +24,8 @@ interface NoteStreamProps {
   elapsedMs: number;
   selectedNoteId: string | null;
   onSelectNote: (id: string) => void;
+  onReorderNote: (draggedId: string, targetId: string) => void;
+  aiEnabled: boolean;
   onOpenCommandSearch: () => void;
   onOpenCapture: () => void;
   activeTag: string | null;
@@ -68,12 +68,16 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
   elapsedMs,
   selectedNoteId,
   onSelectNote,
+  onReorderNote,
+  aiEnabled,
   onOpenCommandSearch,
   onOpenCapture,
   activeTag,
   onClearTag,
 }) => {
   const operators = getSuggestedSearchOperators();
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
 
   return (
     <section
@@ -101,7 +105,10 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--content-tertiary)]" aria-hidden="true" />
+            <SlidersHorizontal
+              className="w-3.5 h-3.5 text-[var(--content-tertiary)]"
+              aria-hidden="true"
+            />
             <label htmlFor="note-sort-select" className="sr-only">
               Sort notes
             </label>
@@ -113,6 +120,9 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
             >
               <option value="updated" className="bg-[var(--surface-raised)] text-[var(--content-primary)]">
                 Recent
+              </option>
+              <option value="manual" className="bg-[var(--surface-raised)] text-[var(--content-primary)]">
+                Custom Order
               </option>
               <option value="created" className="bg-[var(--surface-raised)] text-[var(--content-primary)]">
                 Newest
@@ -165,7 +175,7 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
         <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--content-tertiary)]">
           <span className="font-mono tabular-nums whitespace-nowrap">
             {hits.length} {hits.length === 1 ? 'note' : 'notes'}
-            {query.trim() ? ` · ${elapsedMs.toFixed(2)}ms` : ''}
+            {query.trim() ? ` · ${elapsedMs.toFixed(2)}ms` : ' · Drag to reorder or file'}
           </span>
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {operators.slice(0, 3).map((op) => {
@@ -195,7 +205,7 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
         </div>
       </div>
 
-      {/* Note List Stream */}
+      {/* Note List Stream (Draggable for Reordering & Sidebar Filing) */}
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
         {hits.length === 0 ? (
           <div className="px-6 py-14 text-center space-y-3">
@@ -205,7 +215,7 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
             <p className="text-xs text-[var(--content-secondary)] leading-relaxed max-w-[260px] mx-auto">
               {query.trim()
                 ? 'Try removing an operator filter or search with a shorter phrase.'
-                : 'Capture a raw thought and let Lattis organize, polish, and summarize it for your review.'}
+                : 'Capture a raw thought or drag any note into this category from the sidebar.'}
             </p>
             <div className="pt-1 flex items-center justify-center gap-2">
               {query.trim() ? (
@@ -232,96 +242,125 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
           hits.map((hit) => {
             const { note } = hit;
             const isSelected = note.id === selectedNoteId;
+            const isDropOver = dragOverId === note.id && draggingId !== note.id;
+
             return (
-              <button
+              <div
                 key={note.id}
-                type="button"
-                onClick={() => onSelectNote(note.id)}
-                className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer block ${
-                  isSelected
-                    ? 'bg-[var(--surface-raised)]'
-                    : 'hover:bg-[var(--surface-default)]'
-                }`}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/lattis-note-id', note.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                  setDraggingId(note.id);
+                }}
+                onDragEnd={() => {
+                  setDraggingId(null);
+                  setDragOverId(null);
+                }}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('text/lattis-note-id')) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverId !== note.id) setDragOverId(note.id);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverId === note.id) setDragOverId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const sourceId = e.dataTransfer.getData('text/lattis-note-id');
+                  setDragOverId(null);
+                  setDraggingId(null);
+                  if (sourceId && sourceId !== note.id) {
+                    onReorderNote(sourceId, note.id);
+                  }
+                }}
+                className={`relative group transition-all ${
+                  draggingId === note.id ? 'opacity-45' : ''
+                } ${isDropOver ? 'ring-2 ring-inset ring-[var(--accent)] bg-[var(--accent-muted)]/30' : ''}`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <h2
-                    className={`font-display text-[13.5px] leading-snug line-clamp-1 ${
-                      isSelected
-                        ? 'font-semibold text-[var(--content-primary)]'
-                        : 'font-medium text-[var(--content-primary)]'
-                    }`}
-                  >
-                    <HighlightedSegments segments={hit.titleSegments} />
-                  </h2>
-                  <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
-                    {note.pinned && (
-                      <Pin
-                        className="w-3 h-3 text-[var(--accent)]"
-                        aria-label="Pinned"
-                      />
-                    )}
-                    {note.security.sealed && (
-                      <ShieldCheck
-                        className="w-3.5 h-3.5 text-[var(--status-success)]"
-                        aria-label="PQ Sealed"
-                      />
-                    )}
-                    {note.aiStatus === 'pending_review' && (
-                      <Sparkles
-                        className="w-3.5 h-3.5 text-[var(--accent)]"
-                        aria-label="Pending AI Review"
-                      />
-                    )}
+                <button
+                  type="button"
+                  onClick={() => onSelectNote(note.id)}
+                  className={`w-full text-left px-3.5 py-3.5 transition-colors cursor-pointer flex items-start gap-2 ${
+                    isSelected
+                      ? 'bg-[var(--surface-raised)]'
+                      : 'hover:bg-[var(--surface-default)]'
+                  }`}
+                >
+                  <GripVertical
+                    size={14}
+                    className="mt-0.5 shrink-0 text-[var(--content-tertiary)] opacity-40 group-hover:opacity-100 cursor-grab transition-opacity"
+                    aria-hidden="true"
+                  />
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <h2
+                        className={`font-display text-[13.5px] leading-snug line-clamp-1 ${
+                          isSelected
+                            ? 'font-semibold text-[var(--content-primary)]'
+                            : 'font-medium text-[var(--content-primary)]'
+                        }`}
+                      >
+                        <HighlightedSegments segments={hit.titleSegments} />
+                      </h2>
+                      <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                        {note.pinned && (
+                          <Pin className="w-3 h-3 text-[var(--accent)]" aria-label="Pinned" />
+                        )}
+                        {note.security.sealed && (
+                          <ShieldCheck
+                            className="w-3.5 h-3.5 text-[var(--status-success)]"
+                            aria-label="PQ Sealed"
+                          />
+                        )}
+                        {aiEnabled && note.aiStatus === 'pending_review' && (
+                          <Sparkles
+                            className="w-3.5 h-3.5 text-[var(--accent)]"
+                            aria-label="Pending AI Review"
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--content-secondary)] line-clamp-2">
+                      <HighlightedSegments segments={hit.snippetSegments} />
+                    </p>
+
+                    <div className="mt-2 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--content-tertiary)]">
+                      <span className="inline-flex items-center gap-1 text-[var(--content-secondary)]">
+                        <CategoryIcon category={note.category} size={11} />
+                        <span>{note.category}</span>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                        <Clock className="w-2.5 h-2.5" aria-hidden="true" />
+                        {formatRelativeTime(note.updatedAt)}
+                      </span>
+                      {aiEnabled && note.aiStatus === 'pending_review' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[var(--accent)]">Review ready</span>
+                        </>
+                      )}
+                      {note.aiStatus === 'raw' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[var(--status-warning)]">Raw draft</span>
+                        </>
+                      )}
+                      {hit.fuzzyMatched && query.trim() && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-[var(--accent)]">fuzzy</span>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-
-                {/* Preview snippet */}
-                <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--content-secondary)] line-clamp-2">
-                  <HighlightedSegments segments={hit.snippetSegments} />
-                </p>
-
-                {/* Quiet Unboxed Inline Metadata (Zero-Pill Discipline) */}
-                <div className="mt-2 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--content-tertiary)]">
-                  <span
-                    className={
-                      note.category === 'Uncategorized'
-                        ? 'text-[var(--status-warning)]'
-                        : 'text-[var(--content-secondary)]'
-                    }
-                  >
-                    {note.category}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                    <Clock className="w-2.5 h-2.5" aria-hidden="true" />
-                    {formatRelativeTime(note.updatedAt)}
-                  </span>
-                  {note.aiStatus === 'pending_review' && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[var(--accent)]">Review ready</span>
-                    </>
-                  )}
-                  {note.aiStatus === 'raw' && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[var(--status-warning)]">Raw draft</span>
-                    </>
-                  )}
-                  {note.security.sealed && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[var(--status-success)]">PQ Sealed</span>
-                    </>
-                  )}
-                  {hit.fuzzyMatched && query.trim() && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono text-[var(--accent)]">fuzzy</span>
-                    </>
-                  )}
-                </div>
-              </button>
+                </button>
+              </div>
             );
           })
         )}

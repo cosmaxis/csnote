@@ -1,0 +1,242 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat in [
+        'Architecture',
+        'Tasks',
+        'Ideas',
+        'Code',
+        'Meetings',
+        'Reference',
+        'Uncategorized'
+      ];
+    }
+
+    function isValidAiStatus(status) {
+      return status is string && status in ['raw', 'pending_review', 'organized'];
+    }
+
+    function isValidTagsList(tags) {
+      return tags is list &&
+        tags.size() <= 10 &&
+        (tags.size() == 0 || (tags[0] is string && tags[0].size() <= 48));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'pqPublicKeyFingerprint',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.email is string && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512)) &&
+        (!('pqPublicKeyFingerprint' in data) || (data.pqPublicKeyFingerprint is string && data.pqPublicKeyFingerprint.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSyncedNote(data, userId, noteId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'title',
+          'content',
+          'summary',
+          'category',
+          'tags',
+          'pinned',
+          'aiStatus',
+          'sealed',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'title',
+          'content',
+          'summary',
+          'category',
+          'tags',
+          'pinned',
+          'aiStatus',
+          'sortRank',
+          'sealed',
+          'contentDigest',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.id == noteId &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() <= 240 &&
+        data.content is string && data.content.size() <= 50000 &&
+        data.summary is string && data.summary.size() <= 1200 &&
+        isValidCategory(data.category) &&
+        isValidTagsList(data.tags) &&
+        data.pinned is bool &&
+        isValidAiStatus(data.aiStatus) &&
+        (!('sortRank' in data) || data.sortRank is number) &&
+        data.sealed is bool &&
+        (!('contentDigest' in data) || (data.contentDigest is string && data.contentDigest.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSharedOtpNote(data, shareId) {
+      return data.keys().hasAll([
+          'shareId',
+          'ownerId',
+          'ownerName',
+          'titleHint',
+          'otpHash',
+          'saltHex',
+          'ivBase64',
+          'encryptedPayload',
+          'expiresAtMs',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shareId',
+          'ownerId',
+          'ownerName',
+          'titleHint',
+          'otpHash',
+          'saltHex',
+          'ivBase64',
+          'encryptedPayload',
+          'expiresAtMs',
+          'createdAt'
+        ]) &&
+        data.shareId == shareId &&
+        data.shareId is string && data.shareId.size() >= 6 && data.shareId.size() <= 64 &&
+        data.ownerId == request.auth.uid &&
+        data.ownerName is string && data.ownerName.size() <= 120 &&
+        data.titleHint is string && data.titleHint.size() <= 160 &&
+        data.otpHash is string && data.otpHash.size() == 64 &&
+        data.saltHex is string && data.saltHex.size() >= 32 && data.saltHex.size() <= 64 &&
+        data.ivBase64 is string && data.ivBase64.size() >= 12 && data.ivBase64.size() <= 64 &&
+        data.encryptedPayload is string && data.encryptedPayload.size() >= 16 && data.encryptedPayload.size() <= 80000 &&
+        data.expiresAtMs is number &&
+        data.createdAt is timestamp;
+    }
+
+    // 1. Private User Profile (Strict Owner-Only PII Isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'photoURL',
+          'pqPublicKeyFingerprint',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // 2. User-Owned Synced Notes Subcollection (Master Gate checks parent profile)
+      match /notes/{noteId} {
+        allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(noteId) &&
+          isOwner(userId) &&
+          isValidSyncedNote(incoming(), userId, noteId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(noteId) &&
+          isOwner(userId) &&
+          isValidSyncedNote(incoming(), userId, noteId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'content',
+            'summary',
+            'category',
+            'tags',
+            'pinned',
+            'aiStatus',
+            'sortRank',
+            'sealed',
+            'contentDigest',
+            'updatedAt'
+          ]) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(noteId) && isOwner(userId);
+      }
+    }
+
+    // 3. OTP-Encrypted Shared Notes (Direct get returns AES-256-GCM ciphertext only; list owner-only)
+    match /shared_notes/{shareId} {
+      allow get: if isValidId(shareId);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(shareId) &&
+        isValidSharedOtpNote(incoming(), shareId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() &&
+        isValidId(shareId) &&
+        existing().ownerId == request.auth.uid;
+    }
+  }
+}

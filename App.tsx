@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Menu,
   Search,
@@ -6,27 +6,34 @@ import {
   Inbox,
   Shield,
   Layers,
+  LayoutDashboard,
   X,
 } from 'lucide-react';
 import {
   ALL_CATEGORIES,
   AiAskResponse,
+  AiEngineConfig,
   AiReviewProposal,
   Note,
   NoteCategory,
   NoteFilterView,
+  OtpShareRecord,
   PqKeyPairMeta,
   ProposalFieldSelection,
+  SharedNotePayload,
   SortOrder,
   StarknetIntegrityBatch,
+  StarknetPqSignatureScheme,
   StrkWalletState,
   UndoBatchSnapshot,
+  UserAccountState,
   WorkspaceSection,
 } from './types';
 import { LattisSearchEngine } from './core/lattisSearch';
 import {
   buildStarknetMerkleBatch,
   generatePqWorkspaceKeyPair,
+  isFips203KeyPair,
   sealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
 } from './core/pqVault';
@@ -36,13 +43,46 @@ import {
   createSeedStrkWallet,
 } from './core/seedWorkspace';
 import { analyzeNoteViaApi, askWorkspaceAiViaApi } from './services/aiClient';
+import {
+  deleteNoteFromFirestore,
+  listUserOtpShares,
+  loadLocalOtpShares,
+  loadUserSyncedNotes,
+  registerOrUpdateUserProfile,
+  revokeOtpShare,
+  signInWithGoogleAccount,
+  signOutAccount,
+  subscribeAuthState,
+  syncNoteToFirestore,
+} from './services/firebase';
+import {
+  connectSepoliaBrowserWallet,
+  ConnectedStarknetWallet,
+  fetchSepoliaNetworkStatus,
+  fetchSepoliaStrkBalance,
+  loadPersistedStarknetBatches,
+  persistStarknetBatchToCloud,
+  SepoliaLiveStatus,
+} from './services/starknetSepolia';
+import {
+  getClientDeviceId,
+  mergeRemoteNoteIdempotent,
+  RealtimeSyncClient,
+} from './services/realtimeSync';
 import { Sidebar, CosmaxisMark } from './components/Sidebar';
+import { DashboardView } from './components/DashboardView';
 import { NoteStream } from './components/NoteStream';
 import { NoteEditor } from './components/NoteEditor';
 import { AiReviewInbox } from './components/AiReviewInbox';
 import { VaultStrkConsole } from './components/VaultStrkConsole';
 import { CommandSearchModal } from './components/CommandSearchModal';
 import { CaptureModal } from './components/CaptureModal';
+import {
+  AccountModal,
+  OtpShareModal,
+  OtpUnlockModal,
+} from './components/AccountShareModals';
+import { AiSettingsModal } from './components/AiSettingsModal';
 
 const STORAGE_KEYS = {
   notes: 'cosmaxis-lattis-notes-v1',
@@ -51,6 +91,7 @@ const STORAGE_KEYS = {
   batches: 'cosmaxis-lattis-starknet-batches-v1',
   wallet: 'cosmaxis-lattis-strk-wallet-v1',
   theme: 'cosmaxis-lattis-theme-v1',
+  aiConfig: 'cosmaxis-lattis-ai-config-v1',
 } as const;
 
 function loadJson<T>(key: string, fallback: () => T): T {
@@ -63,7 +104,53 @@ function loadJson<T>(key: string, fallback: () => T): T {
   return fallback();
 }
 
-export default function App() {
+const DEFAULT_AI_CONFIG: AiEngineConfig = {
+  enabled: true,
+  provider: 'cosmaxis_gemini',
+  model: 'gemini-4-hydrogen',
+};
+
+interface ErrorBoundaryProps {
+  children: React.ReactNode;
+}
+
+interface ErrorBoundaryState {
+  error: Error | null;
+}
+
+class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  declare props: ErrorBoundaryProps;
+  state: ErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-[var(--surface-base)] text-[var(--content-primary)] p-6">
+          <div className="max-w-md w-full rounded-2xl bg-[var(--surface-default)] border border-[var(--border-strong)] p-6 space-y-3">
+            <h1 className="font-display text-lg font-semibold">Workspace Recovery</h1>
+            <p className="text-xs text-[var(--content-secondary)] leading-relaxed">
+              An unexpected error occurred in the interface. Your local notes remain safely stored.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="h-9 px-4 rounded-lg bg-[var(--accent)] text-[var(--content-on-accent)] text-xs font-semibold cursor-pointer"
+            >
+              Reload Workspace
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function LattisWorkspaceApp() {
   const [notes, setNotes] = useState<Note[]>(() =>
     loadJson(STORAGE_KEYS.notes, createSeedNotes)
   );
@@ -82,14 +169,33 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.theme);
-      return saved ? saved === 'dark' : true; // Cosmaxis signature dark default
+      return saved ? saved === 'dark' : true;
     } catch {
       return true;
     }
   });
 
-  // Navigation & workspace state
-  const [section, setSection] = useState<WorkspaceSection>('workspace');
+  // AI Engine Config (BYOK key kept in memory only, never persisted to localStorage)
+  const [aiConfig, setAiConfig] = useState<AiEngineConfig>(() => {
+    const saved = loadJson<Partial<AiEngineConfig>>(STORAGE_KEYS.aiConfig, () => ({}));
+    return {
+      enabled: typeof saved.enabled === 'boolean' ? saved.enabled : DEFAULT_AI_CONFIG.enabled,
+      provider:
+        saved.provider === 'cosmaxis_omniroute' ||
+        saved.provider === 'openai' ||
+        saved.provider === 'anthropic' ||
+        saved.provider === 'openrouter' ||
+        saved.provider === 'cosmaxis_gemini'
+          ? saved.provider
+          : DEFAULT_AI_CONFIG.provider,
+      model: typeof saved.model === 'string' && saved.model ? saved.model : DEFAULT_AI_CONFIG.model,
+    };
+  });
+  const [serverGeminiConfigured, setServerGeminiConfigured] = useState(false);
+  const [serverOmnirouteConfigured, setServerOmnirouteConfigured] = useState(false);
+
+  // Navigation & workspace state (Default to flagship Dashboard!)
+  const [section, setSection] = useState<WorkspaceSection>('dashboard');
   const [activeFilter, setActiveFilter] = useState<NoteFilterView>('all');
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [sortOrder, setSortOrder] = useState<SortOrder>('updated');
@@ -102,11 +208,35 @@ export default function App() {
   );
   const [mobileShowEditor, setMobileShowEditor] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+
+  // Modals
   const [captureOpen, setCaptureOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [aiSettingsTab, setAiSettingsTab] = useState<'engine' | 'cli'>('engine');
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [shareTargetNote, setShareTargetNote] = useState<Note | null>(null);
+  const [unlockShareId, setUnlockShareId] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('share');
+    } catch {
+      return null;
+    }
+  });
+
+  // Firebase Account & OTP Shares
+  const [account, setAccount] = useState<UserAccountState>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [activeShares, setActiveShares] = useState<OtpShareRecord[]>(() =>
+    loadLocalOtpShares()
+  );
+  const syncTimerRef = useRef<number | null>(null);
 
   // Async action states
   const [analyzingNoteIds, setAnalyzingNoteIds] = useState<Set<string>>(new Set());
+  const [refiningProposalId, setRefiningProposalId] = useState<string | null>(null);
   const [isBatchScanning, setIsBatchScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [isSealingNoteId, setIsSealingNoteId] = useState<string | null>(null);
@@ -114,6 +244,13 @@ export default function App() {
   const [isAnchoring, setIsAnchoring] = useState(false);
   const [lastUndoBatch, setLastUndoBatch] = useState<UndoBatchSnapshot | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Live Starknet Sepolia Testnet + Real-Time WebSocket Sync State
+  const [sepoliaStatus, setSepoliaStatus] = useState<SepoliaLiveStatus | null>(null);
+  const [sepoliaLoading, setSepoliaLoading] = useState(false);
+  const connectedStarknetWalletRef = useRef<ConnectedStarknetWallet | null>(null);
+  const deviceIdRef = useRef<string>(getClientDeviceId());
+  const realtimeClientRef = useRef<RealtimeSyncClient | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -125,27 +262,176 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toastMessage]);
 
+  // Check server health for configured AI providers
+  useEffect(() => {
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((data) => {
+        if (typeof data?.aiConfigured === 'boolean') {
+          setServerGeminiConfigured(data.aiConfigured);
+        }
+        if (typeof data?.omnirouteConfigured === 'boolean') {
+          setServerOmnirouteConfigured(data.omnirouteConfigured);
+        }
+      })
+      .catch(() => {
+        // ignore offline check
+      });
+  }, []);
+
   // Sync theme to document root
   useEffect(() => {
     const root = document.documentElement;
-    if (isDark) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
+    if (isDark) root.classList.add('dark');
+    else root.classList.remove('dark');
     try {
       localStorage.setItem(STORAGE_KEYS.theme, isDark ? 'dark' : 'light');
     } catch {
-      // Ignore storage quota issues
+      // ignore
     }
   }, [isDark]);
 
-  // Initialize ML-KEM-768 keypair on first run
+  // Persist non-secret AI settings only (exclude byokKey)
   useEffect(() => {
-    if (!keyPair) {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.aiConfig,
+        JSON.stringify({
+          enabled: aiConfig.enabled,
+          provider: aiConfig.provider,
+          model: aiConfig.model,
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }, [aiConfig.enabled, aiConfig.provider, aiConfig.model]);
+
+  // Initialize or auto-upgrade to REAL NIST FIPS 203 ML-KEM-768 + FIPS 205 SLH-DSA keypair
+  useEffect(() => {
+    if (!isFips203KeyPair(keyPair)) {
       generatePqWorkspaceKeyPair().then((kp) => setKeyPair(kp));
     }
   }, [keyPair]);
+
+  // Fetch live Starknet Sepolia Testnet block height when visiting PQ Vault
+  const refreshSepoliaStatus = useCallback(async (force = false) => {
+    setSepoliaLoading(true);
+    try {
+      const status = await fetchSepoliaNetworkStatus(force);
+      setSepoliaStatus(status);
+    } catch {
+      // Keep last known state
+    } finally {
+      setSepoliaLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section === 'vault' && !sepoliaStatus) {
+      void refreshSepoliaStatus(false);
+    }
+  }, [section, sepoliaStatus, refreshSepoliaStatus]);
+
+  // Firebase Auth listener + PostgreSQL hydration + Real-Time WebSocket Sync
+  useEffect(() => {
+    const unsub = subscribeAuthState(async (user) => {
+      if (!user) {
+        realtimeClientRef.current?.stop();
+        realtimeClientRef.current = null;
+        setAccount(null);
+        setActiveShares(loadLocalOtpShares());
+        return;
+      }
+
+      const nextAccount: NonNullable<UserAccountState> = {
+        uid: user.uid,
+        email: user.email || '',
+        displayName: user.displayName || user.email?.split('@')[0] || 'Cosmaxis User',
+        photoURL: user.photoURL || undefined,
+        emailVerified: Boolean(user.emailVerified),
+        syncStatus: 'syncing',
+      };
+      setAccount(nextAccount);
+
+      // Start authenticated multi-device WebSocket sync (/ws/sync)
+      realtimeClientRef.current?.stop();
+      const wsClient = new RealtimeSyncClient({
+        onStatusChange: (status) => {
+          if (status === 'connected') {
+            setAccount((prev) =>
+              prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
+            );
+          }
+        },
+        onRemoteNoteUpserted: (remoteNote) => {
+          setNotes((prev) => mergeRemoteNoteIdempotent(prev, remoteNote));
+        },
+        onRemoteNoteDeleted: (deletedId) => {
+          setNotes((prev) => prev.filter((n) => n.id !== deletedId));
+        },
+        onRemoteBatchAnchored: (remoteBatch) => {
+          setBatches((prev) =>
+            prev.some((b) => b.batchId === remoteBatch.batchId) ? prev : [remoteBatch, ...prev]
+          );
+        },
+      });
+      realtimeClientRef.current = wsClient;
+      wsClient.start();
+
+      try {
+        await registerOrUpdateUserProfile(
+          user,
+          keyPair?.publicKeyFingerprint || 'pending-pq-key'
+        );
+        const [cloudNotes, cloudShares, cloudBatches] = await Promise.all([
+          loadUserSyncedNotes(user.uid),
+          listUserOtpShares(user.uid),
+          loadPersistedStarknetBatches().catch(() => [] as StarknetIntegrityBatch[]),
+        ]);
+
+        if (cloudNotes.length > 0) {
+          setNotes((localNotes) => {
+            const merged = new Map<string, Note>();
+            localNotes.forEach((n) => merged.set(n.id, n));
+            cloudNotes.forEach((cn) => {
+              const existing = merged.get(cn.id);
+              if (!existing || cn.updatedAt > existing.updatedAt) {
+                merged.set(cn.id, cn);
+              }
+            });
+            return Array.from(merged.values());
+          });
+        }
+
+        if (cloudBatches.length > 0) {
+          setBatches((localBatches) => {
+            const merged = new Map<string, StarknetIntegrityBatch>();
+            localBatches.forEach((b) => merged.set(b.batchId, b));
+            cloudBatches.forEach((cb) => merged.set(cb.batchId, cb));
+            return Array.from(merged.values()).sort((a, b) => b.anchoredAt - a.anchoredAt);
+          });
+        }
+
+        const localShares = loadLocalOtpShares();
+        const combinedShares = new Map<string, OtpShareRecord>();
+        localShares.forEach((s) => combinedShares.set(s.shareId, s));
+        cloudShares.forEach((s) => combinedShares.set(s.shareId, s));
+        setActiveShares(Array.from(combinedShares.values()));
+
+        setAccount((prev) =>
+          prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
+        );
+      } catch {
+        setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
+      }
+    });
+
+    return () => {
+      unsub();
+      realtimeClientRef.current?.stop();
+    };
+  }, [keyPair?.publicKeyFingerprint]);
 
   // Persist workspace state locally
   useEffect(() => {
@@ -189,6 +475,64 @@ export default function App() {
     }
   }, [keyPair]);
 
+  // Debounced cloud sync helper for signed-in Google users (>= 1.2s debounce)
+  const scheduleCloudNoteSync = useCallback(
+    (note: Note) => {
+      if (!account?.emailVerified) return;
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = window.setTimeout(() => {
+        setAccount((prev) => (prev ? { ...prev, syncStatus: 'syncing' } : null));
+        syncNoteToFirestore(account.uid, note, deviceIdRef.current)
+          .then(() => {
+            setAccount((prev) =>
+              prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
+            );
+          })
+          .catch(() => {
+            setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
+          });
+      }, 1200);
+    },
+    [account]
+  );
+
+  const handleSyncAllToCloud = async () => {
+    if (!account?.emailVerified) return;
+    setAccount((prev) => (prev ? { ...prev, syncStatus: 'syncing' } : null));
+    try {
+      for (const note of notes.slice(0, 50)) {
+        await syncNoteToFirestore(account.uid, note);
+      }
+      setAccount((prev) =>
+        prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
+      );
+      showToast(`Synced ${Math.min(notes.length, 50)} notes to cloud workspace`);
+    } catch {
+      setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
+      showToast('Cloud sync failed. Please check your connection and try again.');
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogleAccount();
+      showToast('Signed in with Google — Cloud Sync active');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in was cancelled.';
+      setAuthError(msg);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOutAccount();
+    setAccount(null);
+    showToast('Signed out — local workspace preserved');
+  };
+
   // Global keyboard shortcuts (Cmd/Ctrl+K for search, N for quick capture)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -205,14 +549,23 @@ export default function App() {
           target.tagName === 'SELECT' ||
           target.isContentEditable);
 
-      if (!isEditing && !commandOpen && !captureOpen && e.key.toLowerCase() === 'n') {
+      if (
+        !isEditing &&
+        !commandOpen &&
+        !captureOpen &&
+        !aiSettingsOpen &&
+        !accountModalOpen &&
+        !shareTargetNote &&
+        !unlockShareId &&
+        e.key.toLowerCase() === 'n'
+      ) {
         e.preventDefault();
         setCaptureOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandOpen, captureOpen]);
+  }, [commandOpen, captureOpen, aiSettingsOpen, accountModalOpen, shareTargetNote, unlockShareId]);
 
   // Build in-memory Lattis Search Engine over current notes
   const searchEngine = useMemo(() => new LattisSearchEngine(notes), [notes]);
@@ -227,14 +580,21 @@ export default function App() {
     } else if (activeFilter === 'pinned') {
       filtered = filtered.filter((h) => h.note.pinned);
     } else if (activeFilter === 'raw') {
-      filtered = filtered.filter((h) => h.note.aiStatus === 'raw');
+      filtered = filtered.filter(
+        (h) => h.note.aiStatus === 'raw' || h.note.category === NoteCategory.UNCATEGORIZED
+      );
     } else if (activeFilter !== 'all') {
       filtered = filtered.filter((h) => h.note.category === activeFilter);
     }
 
-    // Apply user sort order when no free-text query is ranking by BM25F score
     if (!searchQuery.trim()) {
       filtered = [...filtered].sort((a, b) => {
+        if (sortOrder === 'manual') {
+          const rankA = a.note.sortRank ?? Number.MAX_SAFE_INTEGER;
+          const rankB = b.note.sortRank ?? Number.MAX_SAFE_INTEGER;
+          if (rankA !== rankB) return rankA - rankB;
+          return b.note.updatedAt - a.note.updatedAt;
+        }
         if (a.note.pinned !== b.note.pinned) return a.note.pinned ? -1 : 1;
         if (sortOrder === 'title') {
           return (a.note.title || '').localeCompare(b.note.title || '');
@@ -267,7 +627,7 @@ export default function App() {
     for (const n of notes) {
       byCategory[n.category] = (byCategory[n.category] ?? 0) + 1;
       if (n.pinned) pinned++;
-      if (n.aiStatus === 'raw') raw++;
+      if (n.aiStatus === 'raw' || n.category === NoteCategory.UNCATEGORIZED) raw++;
       if (n.security.sealed) sealed++;
       for (const t of n.tags) {
         tagMap.set(t, (tagMap.get(t) ?? 0) + 1);
@@ -338,6 +698,9 @@ export default function App() {
 
   const checkSessionCanSpend = useCallback(
     (estimatedCost = 0.004): string | null => {
+      if (!aiConfig.enabled) {
+        return 'AI is currently disabled. Enable AI in Engine Settings to run analysis.';
+      }
       if (!wallet.sessionKey.active) {
         return 'STRK Session Key is paused. Re-enable it in PQ Vault & STRK to authorize AI compute.';
       }
@@ -349,11 +712,11 @@ export default function App() {
       }
       return null;
     },
-    [wallet]
+    [wallet, aiConfig.enabled]
   );
 
   const handleAnalyzeSingleNote = useCallback(
-    async (note: Note, quiet = false): Promise<boolean> => {
+    async (note: Note, quiet = false, instruction?: string): Promise<boolean> => {
       const guardErr = checkSessionCanSpend(0.004);
       if (guardErr) {
         setScanError(guardErr);
@@ -365,7 +728,7 @@ export default function App() {
       setScanError(null);
 
       try {
-        const res = await analyzeNoteViaApi(note.title, note.content);
+        const res = await analyzeNoteViaApi(note.title, note.content, aiConfig, instruction);
         const proposal: AiReviewProposal = {
           id: `prop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           noteId: note.id,
@@ -392,6 +755,7 @@ export default function App() {
           },
           strkCost: res.strkCost,
           tokensUsed: res.tokensUsed,
+          lastInstruction: instruction?.trim() || undefined,
         };
 
         setProposals((prev) => [
@@ -410,7 +774,11 @@ export default function App() {
         );
 
         if (!quiet) {
-          showToast(`Proposal ready in AI Review Inbox (${res.strkCost.toFixed(4)} STRK)`);
+          showToast(
+            instruction
+              ? `Refined proposal ready in AI Review Inbox`
+              : `Proposal ready in AI Review Inbox (${res.strkCost.toFixed(4)} STRK)`
+          );
         }
         return true;
       } catch (err: unknown) {
@@ -426,11 +794,65 @@ export default function App() {
         });
       }
     },
-    [checkSessionCanSpend, debitStrkCompute, showToast]
+    [aiConfig, checkSessionCanSpend, debitStrkCompute, showToast]
   );
 
+  const handleRefineProposal = async (proposal: AiReviewProposal, instruction: string) => {
+    const guardErr = checkSessionCanSpend(0.004);
+    if (guardErr) {
+      setScanError(guardErr);
+      showToast(guardErr);
+      return;
+    }
+
+    setRefiningProposalId(proposal.id);
+    setScanError(null);
+    try {
+      const res = await analyzeNoteViaApi(
+        proposal.originalSnapshot.title,
+        proposal.originalSnapshot.content,
+        aiConfig,
+        instruction.trim() || 'Refine clarity, grammar, and organization cleanly.'
+      );
+
+      setProposals((prev) =>
+        prev.map((p) =>
+          p.id === proposal.id
+            ? {
+                ...p,
+                proposedTitle: res.proposedTitle,
+                proposedContent: res.proposedContent,
+                proposedSummary: res.proposedSummary,
+                proposedCategory: res.proposedCategory,
+                proposedTags: res.proposedTags,
+                grammarFixes: res.grammarFixes,
+                strkCost: res.strkCost,
+                tokensUsed: res.tokensUsed,
+                lastInstruction: instruction.trim() || 'Retried polish',
+              }
+            : p
+        )
+      );
+
+      debitStrkCompute(
+        'ai_analyze',
+        res.strkCost,
+        `AI Refine · ${res.proposedTitle.slice(0, 26)}`
+      );
+      showToast('Proposal refined with your instruction');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Refinement failed.';
+      setScanError(message);
+      showToast(message);
+    } finally {
+      setRefiningProposalId(null);
+    }
+  };
+
   const handleScanRawNotes = async () => {
-    const rawList = notes.filter((n) => n.aiStatus === 'raw');
+    const rawList = notes.filter(
+      (n) => n.aiStatus === 'raw' || n.category === NoteCategory.UNCATEGORIZED
+    );
     if (rawList.length === 0) return;
 
     setIsBatchScanning(true);
@@ -485,37 +907,42 @@ export default function App() {
     }
 
     setNotes((prev) => [newNote, ...prev]);
+    scheduleCloudNoteSync(newNote);
     setSelectedNoteId(newNote.id);
     setSection('workspace');
     setActiveFilter('all');
     setActiveTag(null);
     setMobileShowEditor(true);
 
-    if (queueForAi) {
+    if (queueForAi && aiConfig.enabled) {
       showToast('Saved locally — queuing AI Review proposal…');
       void handleAnalyzeSingleNote(newNote, false);
     } else {
       showToast(
         newNote.security.sealed
           ? 'Saved & sealed locally with ML-KEM-768'
-          : 'Saved raw draft locally'
+          : 'Saved draft locally'
       );
     }
   };
 
-  const handleUpdateNote = useCallback((id: string, patch: Partial<Note>) => {
-    setNotes((prev) =>
-      prev.map((n) =>
-        n.id === id
-          ? {
-              ...n,
-              ...patch,
-              updatedAt: Date.now(),
-            }
-          : n
-      )
-    );
-  }, []);
+  const handleUpdateNote = useCallback(
+    (id: string, patch: Partial<Note>) => {
+      setNotes((prev) =>
+        prev.map((n) => {
+          if (n.id !== id) return n;
+          const updated: Note = {
+            ...n,
+            ...patch,
+            updatedAt: Date.now(),
+          };
+          scheduleCloudNoteSync(updated);
+          return updated;
+        })
+      );
+    },
+    [scheduleCloudNoteSync]
+  );
 
   const handleDeleteNote = useCallback(
     (id: string) => {
@@ -527,11 +954,124 @@ export default function App() {
         return remaining;
       });
       setProposals((prev) => prev.filter((p) => p.noteId !== id));
+      if (account?.emailVerified) {
+        void deleteNoteFromFirestore(account.uid, id).catch(() => undefined);
+      }
       setMobileShowEditor(false);
       showToast('Note deleted');
     },
-    [selectedNoteId, showToast]
+    [selectedNoteId, account, showToast]
   );
+
+  // Interactive Drag & Drop + Action-First Dashboard Handlers
+  const handleQuickCategorizeNote = useCallback(
+    (noteId: string, category: NoteCategory) => {
+      const target = notes.find((n) => n.id === noteId);
+      if (!target) return;
+      handleUpdateNote(noteId, {
+        category,
+        aiStatus:
+          category !== NoteCategory.UNCATEGORIZED && target.aiStatus === 'raw'
+            ? 'organized'
+            : target.aiStatus,
+      });
+      showToast(`Moved "${target.title || 'Note'}" to ${category}`);
+    },
+    [notes, handleUpdateNote, showToast]
+  );
+
+  const handleDropNoteToPin = useCallback(
+    (noteId: string) => {
+      const target = notes.find((n) => n.id === noteId);
+      if (!target) return;
+      handleUpdateNote(noteId, { pinned: true });
+      showToast(`Pinned "${target.title || 'Note'}"`);
+    },
+    [notes, handleUpdateNote, showToast]
+  );
+
+  const handleDropNoteToSeal = useCallback(
+    async (noteId: string) => {
+      const target = notes.find((n) => n.id === noteId);
+      if (!target || !keyPair) return;
+      const security = await sealNoteWithPqVault(target, keyPair);
+      handleUpdateNote(noteId, { security });
+      showToast(`Sealed "${target.title || 'Note'}" with ML-KEM-768`);
+    },
+    [notes, keyPair, handleUpdateNote, showToast]
+  );
+
+  const handleDropNoteToAiInbox = useCallback(
+    (noteId: string) => {
+      if (!aiConfig.enabled) {
+        showToast('AI is currently disabled. Enable AI in Engine Settings first.');
+        return;
+      }
+      const target = notes.find((n) => n.id === noteId);
+      if (!target) return;
+      showToast(`Queuing "${target.title || 'Note'}" for AI Review…`);
+      void handleAnalyzeSingleNote(target, false);
+    },
+    [aiConfig.enabled, notes, handleAnalyzeSingleNote, showToast]
+  );
+
+  const handleReorderNote = useCallback(
+    (draggedId: string, targetId: string) => {
+      setSortOrder('manual');
+      setNotes((prev) => {
+        const list = [...prev].sort((a, b) => {
+          const rA = a.sortRank ?? Number.MAX_SAFE_INTEGER;
+          const rB = b.sortRank ?? Number.MAX_SAFE_INTEGER;
+          if (rA !== rB) return rA - rB;
+          return b.updatedAt - a.updatedAt;
+        });
+        const fromIdx = list.findIndex((n) => n.id === draggedId);
+        const toIdx = list.findIndex((n) => n.id === targetId);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+        const [moved] = list.splice(fromIdx, 1);
+        list.splice(toIdx, 0, moved);
+        return list.map((n, idx) => ({ ...n, sortRank: idx }));
+      });
+      showToast('Reordered notes (Custom Order)');
+    },
+    [showToast]
+  );
+
+  const handleToggleChecklistDone = useCallback(
+    (noteId: string, lineIndex: number) => {
+      const target = notes.find((n) => n.id === noteId);
+      if (!target) return;
+      const lines = target.content.split('\n');
+      if (!lines[lineIndex]) return;
+      lines[lineIndex] = lines[lineIndex].replace(/-\s*\[\s\]/, '- [x]');
+      handleUpdateNote(noteId, { content: lines.join('\n') });
+      showToast('Task marked done');
+    },
+    [notes, handleUpdateNote, showToast]
+  );
+
+  const handleImportSharedNote = (payload: SharedNotePayload) => {
+    const now = Date.now();
+    const imported: Note = {
+      id: `note-shared-${now}-${Math.random().toString(36).slice(2, 5)}`,
+      title: payload.title,
+      content: payload.content,
+      summary: payload.summary,
+      category: payload.category,
+      tags: payload.tags,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      aiStatus: 'organized',
+      security: { sealed: false },
+    };
+    setNotes((prev) => [imported, ...prev]);
+    scheduleCloudNoteSync(imported);
+    setSelectedNoteId(imported.id);
+    setSection('workspace');
+    setMobileShowEditor(true);
+    showToast(`Saved shared note "${imported.title}" to your workspace`);
+  };
 
   // Dedicated AI Review Inbox Handlers
   const handleToggleProposalField = (
@@ -579,7 +1119,7 @@ export default function App() {
           };
 
           const { grammarAndFormat, organization, summary } = prop.selectedFields;
-          return {
+          const updated: Note = {
             ...n,
             title: grammarAndFormat ? prop.proposedTitle : n.title,
             content: grammarAndFormat ? prop.proposedContent : n.content,
@@ -589,6 +1129,8 @@ export default function App() {
             aiStatus: 'organized',
             updatedAt: Date.now(),
           };
+          scheduleCloudNoteSync(updated);
+          return updated;
         })
       );
 
@@ -607,7 +1149,7 @@ export default function App() {
 
       showToast(`Approved ${label}`);
     },
-    [showToast]
+    [scheduleCloudNoteSync, showToast]
   );
 
   const handleApproveProposal = (proposalId: string) => {
@@ -710,11 +1252,81 @@ export default function App() {
     showToast(`Rotated ML-KEM-768 keypair to ${freshKey.keyId}`);
   };
 
+  const handleConnectSepoliaWallet = async () => {
+    try {
+      const connected = await connectSepoliaBrowserWallet();
+      connectedStarknetWalletRef.current = connected;
+      const balanceRes = await fetchSepoliaStrkBalance(connected.address).catch(() => null);
+      setWallet((prev) => ({
+        ...prev,
+        accountAddress: connected.address,
+        walletConnected: true,
+        walletProviderName: connected.providerName,
+        liveSepoliaBalanceStrk: balanceRes ? balanceRes.balanceStrk : prev.liveSepoliaBalanceStrk,
+      }));
+      showToast(
+        `Connected ${connected.providerName} on Starknet Sepolia (${connected.address.slice(0, 10)}…)`
+      );
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Unable to connect Starknet Sepolia wallet.');
+    }
+  };
+
+  const handleLookupSepoliaAddress = async (address: string) => {
+    try {
+      const res = await fetchSepoliaStrkBalance(address);
+      setWallet((prev) => ({
+        ...prev,
+        accountAddress: res.address,
+        liveSepoliaBalanceStrk: res.balanceStrk,
+      }));
+      showToast(`Live Sepolia balance: ${res.balanceStrk.toFixed(4)} STRK (${res.rpcHost})`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Unable to read Starknet Sepolia balance.');
+    }
+  };
+
   const handleAnchorStarknetBatch = async () => {
     setIsAnchoring(true);
     try {
       const sponsored = wallet.stakedStrk >= 100;
-      const batch = await buildStarknetMerkleBatch(notes, sponsored);
+      const liveTip = await fetchSepoliaNetworkStatus(true).catch(() => sepoliaStatus);
+      if (liveTip) setSepoliaStatus(liveTip);
+
+      // Build Merkle batch + real NIST FIPS 205 SLH-DSA signature bound to live Sepolia block hash
+      let onChainTxHash: string | undefined;
+      const prelimBatch = await buildStarknetMerkleBatch(notes, sponsored, {
+        keyPair,
+        sepoliaBlockNumber: liveTip?.blockNumber ?? undefined,
+        sepoliaBlockHash: liveTip?.blockHash ?? undefined,
+        signerAddress: wallet.accountAddress,
+      });
+
+      // If a real browser Starknet Sepolia wallet is connected, request SNIP-12 typed-data signature
+      if (connectedStarknetWalletRef.current?.signAnchorRoot && liveTip?.blockNumber) {
+        try {
+          const signed = await connectedStarknetWalletRef.current.signAnchorRoot(
+            prelimBatch.merkleRoot,
+            liveTip.blockNumber
+          );
+          if (signed.txHash) {
+            onChainTxHash = signed.txHash;
+          }
+        } catch {
+          showToast('Wallet signature canceled — fell back to local SLH-DSA Sepolia block proof.');
+        }
+      }
+
+      const batch = onChainTxHash
+        ? await buildStarknetMerkleBatch(notes, sponsored, {
+            keyPair,
+            sepoliaBlockNumber: liveTip?.blockNumber ?? undefined,
+            sepoliaBlockHash: liveTip?.blockHash ?? undefined,
+            onChainTxHash,
+            signerAddress: wallet.accountAddress,
+          })
+        : prelimBatch;
+
       setBatches((prev) => [batch, ...prev]);
       setNotes((prev) =>
         prev.map((n) =>
@@ -723,14 +1335,21 @@ export default function App() {
             : n
         )
       );
+
+      if (account?.emailVerified) {
+        persistStarknetBatchToCloud(batch, deviceIdRef.current).catch(() => {
+          // Local copy remains intact if offline
+        });
+      }
+
       debitStrkCompute(
         'merkle_anchor',
         batch.strkFee,
-        `Starknet Merkle Anchor (${batch.leafCount} sealed notes)`,
+        `Starknet Sepolia Merkle Anchor (${batch.leafCount} notes${batch.sepoliaBlockNumber ? ` · #${batch.sepoliaBlockNumber}` : ''})`,
         sponsored
       );
       showToast(
-        `Anchored ${batch.leafCount} notes to Starknet root ${batch.merkleRoot.slice(0, 12)}…`
+        `Signed with SLH-DSA & anchored ${batch.leafCount} notes (Sepolia${batch.sepoliaBlockNumber ? ` #${batch.sepoliaBlockNumber}` : ''})`
       );
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Unable to anchor Merkle batch.');
@@ -792,16 +1411,82 @@ export default function App() {
     showToast(`Staked ${amount} STRK`);
   };
 
+  const handleShieldStrk = (amount: number) => {
+    if (wallet.balanceStrk < amount) return;
+    setWallet((prev) => ({
+      ...prev,
+      balanceStrk: Number((prev.balanceStrk - amount).toFixed(4)),
+      shieldedBalanceStrk: Number(((prev.shieldedBalanceStrk ?? 15.0) + amount).toFixed(4)),
+      ledger: [
+        {
+          id: `tx-shield-${Date.now()}`,
+          timestamp: Date.now(),
+          type: 'shield',
+          description: `STRK20 Shielded ${amount} STRK into Private Pool`,
+          amountStrk: -amount,
+          txRef: `0x0${Math.random().toString(16).slice(2, 8)}…strk20`,
+        },
+        ...prev.ledger,
+      ],
+    }));
+    showToast(`Shielded ${amount} STRK into STRK20 private pool`);
+  };
+
+  const handleUnshieldStrk = (amount: number) => {
+    const currentShielded = wallet.shieldedBalanceStrk ?? 15.0;
+    if (currentShielded < amount) return;
+    setWallet((prev) => ({
+      ...prev,
+      balanceStrk: Number((prev.balanceStrk + amount).toFixed(4)),
+      shieldedBalanceStrk: Number(((prev.shieldedBalanceStrk ?? 15.0) - amount).toFixed(4)),
+      ledger: [
+        {
+          id: `tx-unshield-${Date.now()}`,
+          timestamp: Date.now(),
+          type: 'unshield',
+          description: `STRK20 Unshielded ${amount} STRK to Compute Vault`,
+          amountStrk: amount,
+          txRef: `0x0${Math.random().toString(16).slice(2, 8)}…unshld`,
+        },
+        ...prev.ledger,
+      ],
+    }));
+    showToast(`Unshielded ${amount} STRK back to public compute balance`);
+  };
+
+  const handleChangePqScheme = (scheme: StarknetPqSignatureScheme) => {
+    setWallet((prev) => ({
+      ...prev,
+      pqSignatureScheme: scheme,
+      sessionKey: {
+        ...prev.sessionKey,
+        pqScheme: `Starknet AA · ${scheme}`,
+      },
+    }));
+    showToast(`Updated Starknet signer to ${scheme} (same account address)`);
+  };
+
   const handleAskWorkspaceAi = async (question: string): Promise<AiAskResponse> => {
     const guardErr = checkSessionCanSpend(0.004);
     if (guardErr) throw new Error(guardErr);
-    const res = await askWorkspaceAiViaApi(question, notes);
+    const res = await askWorkspaceAiViaApi(question, notes, aiConfig);
     debitStrkCompute(
       'ai_ask',
       res.strkCost,
       `Workspace AI Query (${res.tokensUsed} tok)`
     );
     return res;
+  };
+
+  const handleRevokeShare = async (share: OtpShareRecord) => {
+    try {
+      await revokeOtpShare(share.shareId, share.storageMode);
+      setActiveShares((prev) => prev.filter((s) => s.shareId !== share.shareId));
+      showToast('OTP share link revoked');
+    } catch {
+      setActiveShares((prev) => prev.filter((s) => s.shareId !== share.shareId));
+      showToast('Removed share from local list');
+    }
   };
 
   const streamHeading = activeTag
@@ -818,9 +1503,14 @@ export default function App() {
     ? proposals.some((p) => p.noteId === selectedNote.id && p.status === 'pending')
     : false;
 
+  const activeAnalyzingId = useMemo(
+    () => (analyzingNoteIds.size > 0 ? Array.from(analyzingNoteIds)[0] : null),
+    [analyzingNoteIds]
+  );
+
   return (
     <div className="h-[100dvh] w-full flex flex-col bg-[var(--surface-base)] text-[var(--content-primary)] overflow-hidden">
-      {/* Compact Mobile Top Bar (52px — strictly within 15% mobile sticky cap with bottom tabs) */}
+      {/* Compact Mobile Top Bar (52px) */}
       <header className="lg:hidden h-[52px] px-3.5 border-b border-[var(--border-subtle)] bg-[var(--surface-default)] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -831,7 +1521,7 @@ export default function App() {
           >
             <Menu className="w-5 h-5" />
           </button>
-          <CosmaxisMark className="w-5 h-5 shrink-0" />
+          <CosmaxisMark className="w-5 h-5 shrink-0 text-[var(--accent)]" />
           <span className="font-display font-semibold text-sm tracking-tight truncate">
             Cosmaxis <span className="cosmaxis-metal-text">Lattis</span>
           </span>
@@ -869,19 +1559,66 @@ export default function App() {
           counts={sidebarStats.counts}
           topTags={sidebarStats.topTags}
           wallet={wallet}
+          aiConfig={aiConfig}
+          account={account}
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
           onOpenCapture={() => setCaptureOpen(true)}
           onOpenCommandSearch={() => setCommandOpen(true)}
+          onOpenAiSettings={(tab = 'engine') => {
+            setAiSettingsTab(tab);
+            setAiSettingsOpen(true);
+          }}
+          onOpenAccountModal={() => setAccountModalOpen(true)}
+          onDropNoteToCategory={handleQuickCategorizeNote}
+          onDropNoteToPin={handleDropNoteToPin}
+          onDropNoteToSeal={(id) => void handleDropNoteToSeal(id)}
+          onDropNoteToAiInbox={handleDropNoteToAiInbox}
           mobileOpen={mobileDrawerOpen}
           onCloseMobile={() => setMobileDrawerOpen(false)}
         />
 
         {/* Workspace Main Content Area */}
         <main className="flex-1 min-w-0 min-h-0 flex overflow-hidden pb-[58px] lg:pb-0">
+          {section === 'dashboard' && (
+            <DashboardView
+              notes={notes}
+              proposals={proposals}
+              aiConfig={aiConfig}
+              account={account}
+              analyzingNoteId={activeAnalyzingId}
+              onOpenCommandSearch={() => setCommandOpen(true)}
+              onOpenCapture={() => setCaptureOpen(true)}
+              onOpenNote={(noteId) => {
+                setSelectedNoteId(noteId);
+                setSection('workspace');
+                setMobileShowEditor(true);
+              }}
+              onSelectCategory={(cat) => {
+                setActiveFilter(cat);
+                setActiveTag(null);
+                setSection('workspace');
+                setMobileShowEditor(false);
+              }}
+              onOpenInbox={() => setSection('inbox')}
+              onOpenVault={() => setSection('vault')}
+              onOpenAiSettings={(tab = 'engine') => {
+                setAiSettingsTab(tab);
+                setAiSettingsOpen(true);
+              }}
+              onOpenAccountModal={() => setAccountModalOpen(true)}
+              onOpenShareNote={(n) => setShareTargetNote(n)}
+              onApproveAllProposals={handleApproveAllPending}
+              onSuggestNote={(n, instr) => void handleAnalyzeSingleNote(n, false, instr)}
+              onSuggestAllUncategorized={() => void handleScanRawNotes()}
+              onQuickCategorizeNote={handleQuickCategorizeNote}
+              onToggleChecklistDone={handleToggleChecklistDone}
+              onSealAllNotes={() => void handleSealAllNotes()}
+            />
+          )}
+
           {section === 'workspace' && (
             <>
-              {/* Center Note Stream (hidden on mobile only when viewing a selected note) */}
               <div
                 className={`${
                   mobileShowEditor ? 'hidden md:block' : 'block'
@@ -900,6 +1637,8 @@ export default function App() {
                     setSelectedNoteId(id);
                     setMobileShowEditor(true);
                   }}
+                  onReorderNote={handleReorderNote}
+                  aiEnabled={aiConfig.enabled}
                   onOpenCommandSearch={() => setCommandOpen(true)}
                   onOpenCapture={() => setCaptureOpen(true)}
                   activeTag={activeTag}
@@ -907,7 +1646,6 @@ export default function App() {
                 />
               </div>
 
-              {/* Right Focus Editor */}
               <div
                 className={`${
                   mobileShowEditor ? 'flex' : 'hidden md:flex'
@@ -915,18 +1653,25 @@ export default function App() {
               >
                 <NoteEditor
                   note={selectedNote}
+                  allNotes={notes}
+                  aiEnabled={aiConfig.enabled}
                   hasPendingProposal={selectedNoteHasPending}
                   isAnalyzing={selectedNote ? analyzingNoteIds.has(selectedNote.id) : false}
                   isSealing={selectedNote ? isSealingNoteId === selectedNote.id : false}
                   onUpdateNote={handleUpdateNote}
                   onDeleteNote={handleDeleteNote}
-                  onAnalyzeNote={(n) => void handleAnalyzeSingleNote(n, false)}
+                  onAnalyzeNote={(n, instr) => void handleAnalyzeSingleNote(n, false, instr)}
                   onOpenInboxForNote={(noteId) => {
                     const match = proposals.find(
                       (p) => p.noteId === noteId && p.status === 'pending'
                     );
                     if (match) setSelectedProposalId(match.id);
                     setSection('inbox');
+                  }}
+                  onOpenShareNote={(n) => setShareTargetNote(n)}
+                  onOpenAiSettings={() => {
+                    setAiSettingsTab('engine');
+                    setAiSettingsOpen(true);
                   }}
                   onSealNote={(n) => void handleSealSingleNote(n)}
                   onBackMobile={() => setMobileShowEditor(false)}
@@ -942,13 +1687,20 @@ export default function App() {
                 proposals={proposals}
                 notes={notes}
                 rawNotesCount={sidebarStats.counts.raw}
+                aiEnabled={aiConfig.enabled}
                 selectedProposalId={selectedProposalId}
+                refiningProposalId={refiningProposalId}
                 onSelectProposal={setSelectedProposalId}
                 onToggleField={handleToggleProposalField}
                 onApproveProposal={handleApproveProposal}
                 onRejectProposal={handleRejectProposal}
+                onRefineProposal={(prop, instr) => void handleRefineProposal(prop, instr)}
                 onApproveAllPending={handleApproveAllPending}
                 onScanRawNotes={() => void handleScanRawNotes()}
+                onOpenAiSettings={() => {
+                  setAiSettingsTab('engine');
+                  setAiSettingsOpen(true);
+                }}
                 isBatchScanning={isBatchScanning}
                 scanError={scanError}
                 onDismissError={() => setScanError(null)}
@@ -970,14 +1722,22 @@ export default function App() {
                 keyPair={keyPair}
                 batches={batches}
                 wallet={wallet}
+                sepoliaStatus={sepoliaStatus}
+                sepoliaLoading={sepoliaLoading}
                 isSealingAll={isSealingAll}
                 isAnchoring={isAnchoring}
+                onRefreshSepolia={() => void refreshSepoliaStatus(true)}
+                onConnectSepoliaWallet={() => void handleConnectSepoliaWallet()}
+                onLookupSepoliaAddress={(addr) => void handleLookupSepoliaAddress(addr)}
                 onSealAllNotes={() => void handleSealAllNotes()}
                 onRotateKeyPair={() => void handleRotateKeyPair()}
                 onAnchorStarknetBatch={() => void handleAnchorStarknetBatch()}
                 onVerifyNoteProof={handleVerifyNoteProof}
                 onTopUpStrk={handleTopUpStrk}
                 onStakeStrk={handleStakeStrk}
+                onShieldStrk={handleShieldStrk}
+                onUnshieldStrk={handleUnshieldStrk}
+                onChangePqScheme={handleChangePqScheme}
                 onToggleSessionKey={() =>
                   setWallet((prev) => ({
                     ...prev,
@@ -1004,6 +1764,22 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
+            setSection('dashboard');
+            setMobileShowEditor(false);
+          }}
+          className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
+            section === 'dashboard'
+              ? 'text-[var(--accent)]'
+              : 'text-[var(--content-tertiary)]'
+          }`}
+        >
+          <LayoutDashboard className="w-[18px] h-[18px]" />
+          Home
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
             setSection('workspace');
             setMobileShowEditor(false);
           }}
@@ -1015,15 +1791,6 @@ export default function App() {
         >
           <Layers className="w-[18px] h-[18px]" />
           Notes
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setCommandOpen(true)}
-          className="h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-[var(--content-tertiary)] cursor-pointer"
-        >
-          <Search className="w-[18px] h-[18px]" />
-          Search
         </button>
 
         <button
@@ -1049,7 +1816,7 @@ export default function App() {
           <Inbox className="w-[18px] h-[18px]" />
           <span>
             Inbox
-            {sidebarStats.counts.pendingInbox > 0
+            {aiConfig.enabled && sidebarStats.counts.pendingInbox > 0
               ? ` (${sidebarStats.counts.pendingInbox})`
               : ''}
           </span>
@@ -1075,6 +1842,8 @@ export default function App() {
         onClose={() => setCaptureOpen(false)}
         onSubmit={(payload) => void handleCreateNote(payload)}
         sessionKeyActive={wallet.sessionKey.active}
+        aiEnabled={aiConfig.enabled}
+        allNotes={notes}
       />
 
       <CommandSearchModal
@@ -1087,7 +1856,71 @@ export default function App() {
           setMobileShowEditor(true);
         }}
         notes={notes}
+        aiEnabled={aiConfig.enabled}
         onAskWorkspaceAi={handleAskWorkspaceAi}
+      />
+
+      <AiSettingsModal
+        isOpen={aiSettingsOpen}
+        initialTab={aiSettingsTab}
+        config={aiConfig}
+        serverGeminiConfigured={serverGeminiConfigured}
+        serverOmnirouteConfigured={serverOmnirouteConfigured}
+        onChangeConfig={(next) => {
+          setAiConfig(next);
+          if (!next.enabled && aiConfig.enabled) {
+            showToast('AI completely disabled — running in 100% local offline mode');
+          } else if (next.enabled && !aiConfig.enabled) {
+            showToast('AI intelligence re-enabled');
+          }
+        }}
+        onClose={() => setAiSettingsOpen(false)}
+      />
+
+      <AccountModal
+        isOpen={accountModalOpen}
+        onClose={() => setAccountModalOpen(false)}
+        account={account}
+        pqKeyFingerprint={keyPair?.publicKeyFingerprint || 'Initializing…'}
+        activeShares={activeShares}
+        authBusy={authBusy}
+        authError={authError}
+        onGoogleSignIn={() => void handleGoogleSignIn()}
+        onSignOut={() => void handleSignOut()}
+        onSyncNow={() => void handleSyncAllToCloud()}
+        onRevokeShare={(s) => void handleRevokeShare(s)}
+        onTestUnlockShare={(shareId) => setUnlockShareId(shareId)}
+      />
+
+      <OtpShareModal
+        note={shareTargetNote}
+        account={account}
+        onClose={() => setShareTargetNote(null)}
+        onShareCreated={(record) => {
+          setActiveShares((prev) => [
+            record,
+            ...prev.filter((s) => s.shareId !== record.shareId),
+          ]);
+          showToast('Encrypted 6-digit OTP share created');
+        }}
+        onOpenUnlockPreview={(shareId) => setUnlockShareId(shareId)}
+      />
+
+      <OtpUnlockModal
+        shareId={unlockShareId}
+        onClose={() => {
+          setUnlockShareId(null);
+          try {
+            const url = new URL(window.location.href);
+            if (url.searchParams.has('share')) {
+              url.searchParams.delete('share');
+              window.history.replaceState({}, '', url.toString());
+            }
+          } catch {
+            // ignore
+          }
+        }}
+        onImportSharedNote={handleImportSharedNote}
       />
 
       {/* Quiet Toast Feedback */}
@@ -1109,5 +1942,13 @@ export default function App() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <LattisWorkspaceApp />
+    </AppErrorBoundary>
   );
 }
