@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HyperNote — Capture-First Workspace</title>
+    <meta
+      name="description"
+      content="A calm, capture-first note taking workspace for structured thoughts, tasks, ideas, and code."
+    />
+    <meta property="og:title" content="HyperNote — Capture-First Workspace" />
+    <meta
+      property="og:description"
+      content="A calm, capture-first note taking workspace for structured thoughts, tasks, ideas, and code."
+    />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['"DM Sans"', 'system-ui', 'sans-serif'],
+              heading: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
+              mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+            },
+            colors: {
+              canvas: {
+                light: '#FFFFFF',
+                subtle: '#F8FAFC',
+                dark: '#0B0F17',
+                darkSubtle: '#111827',
+              },
+              accent: {
+                DEFAULT: '#2563EB',
+                hover: '#1D4ED8',
+              },
+            },
+          },
+        },
+      };
+    </script>
+    <link rel="stylesheet" href="/index.css" />
+  </head>
+  <body class="bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 antialiased">
+    <div id="root"></div>
+    <script type="module" src="/index.tsx"></script>
+  </body>
+</html>
