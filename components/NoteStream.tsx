@@ -1,0 +1,331 @@
+import React from 'react';
+import {
+  Search,
+  X,
+  Pin,
+  ShieldCheck,
+  Sparkles,
+  Clock,
+  SlidersHorizontal,
+  Plus,
+} from 'lucide-react';
+import {
+  SearchHit,
+  SearchSegment,
+  SortOrder,
+} from '../types';
+import { getSuggestedSearchOperators } from '../core/lattisSearch';
+
+interface NoteStreamProps {
+  heading: string;
+  query: string;
+  onQueryChange: (q: string) => void;
+  sortOrder: SortOrder;
+  onSortOrderChange: (sort: SortOrder) => void;
+  hits: SearchHit[];
+  elapsedMs: number;
+  selectedNoteId: string | null;
+  onSelectNote: (id: string) => void;
+  onOpenCommandSearch: () => void;
+  onOpenCapture: () => void;
+  activeTag: string | null;
+  onClearTag: () => void;
+}
+
+export const HighlightedSegments: React.FC<{ segments: SearchSegment[] }> = ({ segments }) => (
+  <>
+    {segments.map((seg, idx) =>
+      seg.matched ? (
+        <mark key={idx} className="lattis-hit">
+          {seg.text}
+        </mark>
+      ) : (
+        <React.Fragment key={idx}>{seg.text}</React.Fragment>
+      )
+    )}
+  </>
+);
+
+export function formatRelativeTime(timestamp: number): string {
+  const diffSec = Math.max(1, Math.floor((Date.now() - timestamp) / 1000));
+  if (diffSec < 60) return 'just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return new Date(timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+export const NoteStream: React.FC<NoteStreamProps> = ({
+  heading,
+  query,
+  onQueryChange,
+  sortOrder,
+  onSortOrderChange,
+  hits,
+  elapsedMs,
+  selectedNoteId,
+  onSelectNote,
+  onOpenCommandSearch,
+  onOpenCapture,
+  activeTag,
+  onClearTag,
+}) => {
+  const operators = getSuggestedSearchOperators();
+
+  return (
+    <section
+      aria-label="Notes list and search"
+      className="flex flex-col h-full bg-[var(--surface-base)] border-r border-[var(--border-subtle)]"
+    >
+      {/* Stream Header & Instant Lattis Search Input */}
+      <div className="px-4 pt-3.5 pb-3 border-b border-[var(--border-subtle)] space-y-2.5 shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="font-display font-semibold text-base tracking-tight truncate">
+              {heading}
+            </h1>
+            {activeTag && (
+              <button
+                type="button"
+                onClick={onClearTag}
+                className="inline-flex items-center gap-1 text-xs text-[var(--accent)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                aria-label={`Clear tag filter ${activeTag}`}
+              >
+                #{activeTag}
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--content-tertiary)]" aria-hidden="true" />
+            <label htmlFor="note-sort-select" className="sr-only">
+              Sort notes
+            </label>
+            <select
+              id="note-sort-select"
+              value={sortOrder}
+              onChange={(e) => onSortOrderChange(e.target.value as SortOrder)}
+              className="bg-transparent text-xs text-[var(--content-secondary)] hover:text-[var(--content-primary)] focus:outline-none cursor-pointer"
+            >
+              <option value="updated" className="bg-[var(--surface-raised)] text-[var(--content-primary)]">
+                Recent
+              </option>
+              <option value="created" className="bg-[var(--surface-raised)] text-[var(--content-primary)]">
+                Newest
+              </option>
+              <option value="title" className="bg-[var(--surface-raised)] text-[var(--content-primary)]">
+                Title A–Z
+              </option>
+            </select>
+          </div>
+        </div>
+
+        {/* Instant Search Input */}
+        <div className="relative">
+          <Search
+            className="w-4 h-4 text-[var(--content-tertiary)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => onQueryChange(e.target.value)}
+            placeholder="Search notes, typos, or operators…"
+            aria-label="Search notes"
+            className="w-full h-10 pl-9 pr-16 rounded-lg bg-[var(--surface-default)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] transition-colors"
+          />
+          <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+            {query ? (
+              <button
+                type="button"
+                onClick={() => onQueryChange('')}
+                aria-label="Clear search query"
+                className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--content-tertiary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-overlay)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenCommandSearch}
+                aria-label="Open command search palette"
+                className="px-1.5 py-0.5 rounded bg-[var(--surface-raised)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--content-tertiary)] hover:text-[var(--content-primary)] cursor-pointer"
+              >
+                ⌘K
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Query Speed & Operator Quick Filters */}
+        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--content-tertiary)]">
+          <span className="font-mono tabular-nums whitespace-nowrap">
+            {hits.length} {hits.length === 1 ? 'note' : 'notes'}
+            {query.trim() ? ` · ${elapsedMs.toFixed(2)}ms` : ''}
+          </span>
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {operators.slice(0, 3).map((op) => {
+              const active = query.toLowerCase().includes(op.syntax);
+              return (
+                <button
+                  key={op.syntax}
+                  type="button"
+                  onClick={() =>
+                    onQueryChange(
+                      active
+                        ? query.replace(new RegExp(op.syntax, 'gi'), '').trim()
+                        : `${query.trim()} ${op.syntax}`.trim()
+                    )
+                  }
+                  className={`font-mono text-[11px] px-1.5 py-0.5 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[var(--accent-muted)] text-[var(--accent)]'
+                      : 'hover:bg-[var(--surface-raised)] text-[var(--content-tertiary)] hover:text-[var(--content-primary)]'
+                  }`}
+                >
+                  {op.syntax}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Note List Stream */}
+      <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+        {hits.length === 0 ? (
+          <div className="px-6 py-14 text-center space-y-3">
+            <p className="font-display text-sm font-medium text-[var(--content-primary)]">
+              {query.trim() ? 'No matching notes found' : 'No notes in this view yet'}
+            </p>
+            <p className="text-xs text-[var(--content-secondary)] leading-relaxed max-w-[260px] mx-auto">
+              {query.trim()
+                ? 'Try removing an operator filter or search with a shorter phrase.'
+                : 'Capture a raw thought and let Lattis organize, polish, and summarize it for your review.'}
+            </p>
+            <div className="pt-1 flex items-center justify-center gap-2">
+              {query.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => onQueryChange('')}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-[var(--content-primary)] cursor-pointer"
+                >
+                  Clear search
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenCapture}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Capture Thought
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          hits.map((hit) => {
+            const { note } = hit;
+            const isSelected = note.id === selectedNoteId;
+            return (
+              <button
+                key={note.id}
+                type="button"
+                onClick={() => onSelectNote(note.id)}
+                className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer block ${
+                  isSelected
+                    ? 'bg-[var(--surface-raised)]'
+                    : 'hover:bg-[var(--surface-default)]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <h2
+                    className={`font-display text-[13.5px] leading-snug line-clamp-1 ${
+                      isSelected
+                        ? 'font-semibold text-[var(--content-primary)]'
+                        : 'font-medium text-[var(--content-primary)]'
+                    }`}
+                  >
+                    <HighlightedSegments segments={hit.titleSegments} />
+                  </h2>
+                  <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                    {note.pinned && (
+                      <Pin
+                        className="w-3 h-3 text-[var(--accent)]"
+                        aria-label="Pinned"
+                      />
+                    )}
+                    {note.security.sealed && (
+                      <ShieldCheck
+                        className="w-3.5 h-3.5 text-[var(--status-success)]"
+                        aria-label="PQ Sealed"
+                      />
+                    )}
+                    {note.aiStatus === 'pending_review' && (
+                      <Sparkles
+                        className="w-3.5 h-3.5 text-[var(--accent)]"
+                        aria-label="Pending AI Review"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Preview snippet */}
+                <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--content-secondary)] line-clamp-2">
+                  <HighlightedSegments segments={hit.snippetSegments} />
+                </p>
+
+                {/* Quiet Unboxed Inline Metadata (Zero-Pill Discipline) */}
+                <div className="mt-2 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--content-tertiary)]">
+                  <span
+                    className={
+                      note.category === 'Uncategorized'
+                        ? 'text-[var(--status-warning)]'
+                        : 'text-[var(--content-secondary)]'
+                    }
+                  >
+                    {note.category}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                    <Clock className="w-2.5 h-2.5" aria-hidden="true" />
+                    {formatRelativeTime(note.updatedAt)}
+                  </span>
+                  {note.aiStatus === 'pending_review' && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[var(--accent)]">Review ready</span>
+                    </>
+                  )}
+                  {note.aiStatus === 'raw' && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[var(--status-warning)]">Raw draft</span>
+                    </>
+                  )}
+                  {note.security.sealed && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[var(--status-success)]">PQ Sealed</span>
+                    </>
+                  )}
+                  {hit.fuzzyMatched && query.trim() && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-[var(--accent)]">fuzzy</span>
+                    </>
+                  )}
+                </div>
+              </button>
+            );
+          })
+        )}
+      </div>
+    </section>
+  );
+};

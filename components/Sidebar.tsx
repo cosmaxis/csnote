@@ -1,305 +1,396 @@
 import React from 'react';
 import {
-  FileText,
+  Inbox,
+  Layers,
   Pin,
-  Clock,
-  CheckSquare,
-  Lightbulb,
-  Code2,
-  Hash,
-  Plus,
   Sparkles,
+  Shield,
+  Plus,
   Sun,
   Moon,
+  Search,
+  Hash,
+  FileText,
   X,
-  Layers,
 } from 'lucide-react';
-import { NoteType, WorkspaceView } from '../types';
+import {
+  ALL_CATEGORIES,
+  NoteCategory,
+  NoteFilterView,
+  StrkWalletState,
+  WorkspaceSection,
+} from '../types';
 
 interface SidebarProps {
-  activeView: WorkspaceView;
+  section: WorkspaceSection;
+  onSelectSection: (section: WorkspaceSection) => void;
+  activeFilter: NoteFilterView;
+  onSelectFilter: (filter: NoteFilterView) => void;
   activeTag: string | null;
-  onSelectView: (view: WorkspaceView) => void;
   onSelectTag: (tag: string | null) => void;
   counts: {
     all: number;
     pinned: number;
-    recent: number;
-    byType: Record<NoteType, number>;
+    raw: number;
+    pendingInbox: number;
+    sealed: number;
+    byCategory: Record<NoteCategory, number>;
   };
-  tags: { name: string; count: number }[];
-  onQuickCapture: () => void;
-  onNewNote: () => void;
-  onOpenAi: () => void;
+  topTags: Array<{ tag: string; count: number }>;
+  wallet: StrkWalletState;
   isDark: boolean;
   onToggleTheme: () => void;
+  onOpenCapture: () => void;
+  onOpenCommandSearch: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
 
+export const CosmaxisMark: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+  <svg
+    viewBox="0 0 28 28"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    aria-hidden="true"
+  >
+    <rect
+      x="1.5"
+      y="1.5"
+      width="25"
+      height="25"
+      rx="7"
+      stroke="currentColor"
+      strokeOpacity="0.22"
+      strokeWidth="1.25"
+    />
+    <path
+      d="M7.5 14C7.5 10.6 10.1 8.5 12.6 11L15.4 13.8C17.9 16.3 20.5 14.2 20.5 10.8"
+      stroke="var(--accent)"
+      strokeWidth="2"
+      strokeLinecap="round"
+    />
+    <path
+      d="M7.5 17.2C7.5 13.8 10.1 11.7 12.6 14.2L15.4 17C17.9 19.5 20.5 17.4 20.5 14"
+      stroke="currentColor"
+      strokeOpacity="0.88"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
 export const Sidebar: React.FC<SidebarProps> = ({
-  activeView,
+  section,
+  onSelectSection,
+  activeFilter,
+  onSelectFilter,
   activeTag,
-  onSelectView,
   onSelectTag,
   counts,
-  tags,
-  onQuickCapture,
-  onNewNote,
-  onOpenAi,
+  topTags,
+  wallet,
   isDark,
   onToggleTheme,
+  onOpenCapture,
+  onOpenCommandSearch,
   mobileOpen,
   onCloseMobile,
 }) => {
-  const handleViewClick = (view: WorkspaceView) => {
+  const handlePickView = (filter: NoteFilterView) => {
+    onSelectSection('workspace');
+    onSelectFilter(filter);
     onSelectTag(null);
-    onSelectView(view);
     onCloseMobile();
   };
 
-  const handleTagClick = (tag: string) => {
+  const handlePickSection = (next: WorkspaceSection) => {
+    onSelectSection(next);
+    onCloseMobile();
+  };
+
+  const handlePickTag = (tag: string) => {
+    onSelectSection('workspace');
+    onSelectFilter('all');
     onSelectTag(activeTag === tag ? null : tag);
     onCloseMobile();
   };
 
-  const primaryItems: {
-    id: WorkspaceView;
-    label: string;
-    count: number;
-    icon: React.ReactNode;
-  }[] = [
-    { id: 'all', label: 'All Notes', count: counts.all, icon: <Layers size={15} /> },
-    { id: 'pinned', label: 'Pinned', count: counts.pinned, icon: <Pin size={15} /> },
-    { id: 'recent', label: 'Last 7 Days', count: counts.recent, icon: <Clock size={15} /> },
-  ];
-
-  const categoryItems: {
-    id: NoteType;
-    label: string;
-    count: number;
-    icon: React.ReactNode;
-  }[] = [
-    { id: NoteType.TEXT, label: 'Notes', count: counts.byType[NoteType.TEXT], icon: <FileText size={15} /> },
-    { id: NoteType.TASK, label: 'Tasks', count: counts.byType[NoteType.TASK], icon: <CheckSquare size={15} /> },
-    { id: NoteType.IDEA, label: 'Ideas', count: counts.byType[NoteType.IDEA], icon: <Lightbulb size={15} /> },
-    { id: NoteType.CODE, label: 'Code', count: counts.byType[NoteType.CODE], icon: <Code2 size={15} /> },
-  ];
-
-  const content = (
-    <aside className="flex flex-col h-full w-[248px] bg-[#F8FAFC] dark:bg-[#0F1523] border-r border-slate-200 dark:border-slate-800/90 select-none">
+  const navContent = (
+    <div className="flex h-full flex-col bg-[var(--surface-default)] text-[var(--content-primary)] border-r border-[var(--border-subtle)] select-none">
       {/* Brand Header */}
-      <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 shrink-0">
+      <div className="flex items-center justify-between px-4 h-14 border-b border-[var(--border-subtle)] shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-6 h-6 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 flex items-center justify-center font-heading font-bold text-xs shrink-0">
-            H
-          </div>
-          <span className="font-heading font-semibold text-[15px] tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
-            HyperNote
+          <CosmaxisMark className="w-6 h-6 shrink-0 text-[var(--content-primary)]" />
+          <span className="font-display font-semibold text-[15px] tracking-tight whitespace-nowrap truncate">
+            Cosmaxis <span className="cosmaxis-metal-text">Lattis</span>
           </span>
         </div>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          aria-label="Close navigation"
-          className="lg:hidden p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
-        >
-          <X size={18} />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-overlay)] transition-colors"
+          >
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Close navigation menu"
+            className="lg:hidden w-8 h-8 rounded-lg flex items-center justify-center text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-overlay)] transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
-      {/* Primary Capture Actions */}
-      <div className="p-3 space-y-1.5 shrink-0">
+      {/* Primary Actions */}
+      <div className="px-3 pt-3 pb-2 space-y-2 shrink-0">
         <button
           type="button"
           onClick={() => {
-            onNewNote();
+            onOpenCapture();
             onCloseMobile();
           }}
-          className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-sm font-medium transition-colors whitespace-nowrap"
+          className="w-full h-10 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] font-medium text-sm flex items-center justify-between transition-colors cursor-pointer whitespace-nowrap"
         >
           <span className="flex items-center gap-2">
-            <Plus size={15} strokeWidth={2.2} />
-            <span>New Note</span>
+            <Plus className="w-4 h-4 stroke-[2.25]" />
+            Quick Capture
           </span>
-          <span className="font-mono text-[11px] opacity-60 tabular-nums">N</span>
+          <kbd className="font-mono text-[11px] opacity-75 px-1.5 py-0.5 rounded bg-black/10">N</kbd>
         </button>
 
         <button
           type="button"
           onClick={() => {
-            onQuickCapture();
+            onOpenCommandSearch();
             onCloseMobile();
           }}
-          className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/80 text-xs font-medium transition-colors whitespace-nowrap"
+          className="w-full h-9 px-3 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] text-[var(--content-secondary)] hover:text-[var(--content-primary)] text-xs flex items-center justify-between transition-colors cursor-pointer whitespace-nowrap"
         >
-          <span>Quick Capture</span>
-          <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-            ⌘K
+          <span className="flex items-center gap-2">
+            <Search className="w-3.5 h-3.5" />
+            Lattis Search
           </span>
+          <kbd className="font-mono text-[11px] text-[var(--content-tertiary)]">⌘K</kbd>
         </button>
       </div>
 
-      {/* Scrollable Navigation Sections */}
-      <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-6" aria-label="Workspace views">
-        {/* Views */}
-        <div>
-          <div className="px-2.5 mb-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 tracking-wide">
-            Workspace
-          </div>
-          <ul className="space-y-0.5">
-            {primaryItems.map((item) => {
-              const isActive = !activeTag && activeView === item.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    onClick={() => handleViewClick(item.id)}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-sm transition-colors ${
-                      isActive
-                        ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-50 font-medium'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 truncate">
-                      <span className={isActive ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'}>
-                        {item.icon}
-                      </span>
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    <span className="font-mono text-xs text-slate-400 dark:text-slate-500 tabular-nums ml-2">
-                      {item.count}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+      {/* Scrollable Navigation */}
+      <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto px-2.5 py-2 space-y-5">
+        {/* Core Views */}
+        <div className="space-y-0.5">
+          <button
+            type="button"
+            onClick={() => handlePickView('all')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+              section === 'workspace' && activeFilter === 'all' && !activeTag
+                ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium cosmaxis-edge'
+                : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 whitespace-nowrap">
+              <Layers className="w-4 h-4 shrink-0 text-[var(--accent)]" />
+              All Notes
+            </span>
+            <span className="font-mono text-xs tabular-nums text-[var(--content-tertiary)]">
+              {counts.all}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handlePickSection('inbox')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+              section === 'inbox'
+                ? 'bg-[var(--accent-muted)] text-[var(--accent)] font-medium'
+                : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 whitespace-nowrap">
+              <Inbox className="w-4 h-4 shrink-0" />
+              AI Review Inbox
+            </span>
+            <span
+              className={`font-mono text-xs tabular-nums ${
+                counts.pendingInbox > 0 ? 'text-[var(--accent)] font-semibold' : 'text-[var(--content-tertiary)]'
+              }`}
+            >
+              {counts.pendingInbox}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handlePickView('raw')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+              section === 'workspace' && activeFilter === 'raw'
+                ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium cosmaxis-edge'
+                : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 whitespace-nowrap">
+              <Sparkles className="w-4 h-4 shrink-0 text-[var(--status-warning)]" />
+              Unorganized
+            </span>
+            <span className="font-mono text-xs tabular-nums text-[var(--content-tertiary)]">
+              {counts.raw}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handlePickView('pinned')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+              section === 'workspace' && activeFilter === 'pinned'
+                ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium cosmaxis-edge'
+                : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 whitespace-nowrap">
+              <Pin className="w-4 h-4 shrink-0" />
+              Pinned
+            </span>
+            <span className="font-mono text-xs tabular-nums text-[var(--content-tertiary)]">
+              {counts.pinned}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handlePickSection('vault')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+              section === 'vault'
+                ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium cosmaxis-edge'
+                : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 whitespace-nowrap">
+              <Shield className="w-4 h-4 shrink-0 text-[var(--status-success)]" />
+              PQ Vault & STRK
+            </span>
+            <span className="font-mono text-xs tabular-nums text-[var(--content-tertiary)]">
+              {counts.sealed}/{counts.all}
+            </span>
+          </button>
         </div>
 
         {/* Categories */}
         <div>
-          <div className="px-2.5 mb-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 tracking-wide">
+          <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[var(--content-tertiary)]">
             Categories
           </div>
-          <ul className="space-y-0.5">
-            {categoryItems.map((item) => {
-              const isActive = !activeTag && activeView === item.id;
-              return (
-                <li key={item.id}>
+          <div className="space-y-0.5">
+            {ALL_CATEGORIES.filter((c) => c !== NoteCategory.UNCATEGORIZED || counts.byCategory[c] > 0).map(
+              (cat) => {
+                const count = counts.byCategory[cat] ?? 0;
+                const active = section === 'workspace' && activeFilter === cat && !activeTag;
+                return (
                   <button
+                    key={cat}
                     type="button"
-                    onClick={() => handleViewClick(item.id)}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-sm transition-colors ${
-                      isActive
-                        ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-50 font-medium'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-200'
+                    onClick={() => handlePickView(cat)}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium'
+                        : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 truncate">
-                      <span className={isActive ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'}>
-                        {item.icon}
-                      </span>
-                      <span className="truncate">{item.label}</span>
+                    <span className="flex items-center gap-2 truncate">
+                      <FileText className="w-3.5 h-3.5 shrink-0 opacity-65" />
+                      <span className="truncate">{cat}</span>
                     </span>
-                    <span className="font-mono text-xs text-slate-400 dark:text-slate-500 tabular-nums ml-2">
-                      {item.count}
+                    <span className="font-mono text-xs tabular-nums text-[var(--content-tertiary)]">
+                      {count}
                     </span>
                   </button>
-                </li>
-              );
-            })}
-          </ul>
+                );
+              }
+            )}
+          </div>
         </div>
 
         {/* Tags */}
-        {tags.length > 0 && (
+        {topTags.length > 0 && (
           <div>
-            <div className="px-2.5 mb-1.5 flex items-center justify-between">
-              <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 tracking-wide">
-                Tags
-              </span>
-              {activeTag && (
-                <button
-                  type="button"
-                  onClick={() => onSelectTag(null)}
-                  className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  Clear
-                </button>
-              )}
+            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[var(--content-tertiary)]">
+              Tags
             </div>
-            <ul className="space-y-0.5">
-              {tags.map((tag) => {
-                const isActive = activeTag === tag.name;
+            <div className="space-y-0.5">
+              {topTags.slice(0, 10).map(({ tag, count }) => {
+                const active = section === 'workspace' && activeTag === tag;
                 return (
-                  <li key={tag.name}>
-                    <button
-                      type="button"
-                      onClick={() => handleTagClick(tag.name)}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-sm transition-colors ${
-                        isActive
-                          ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-50 font-medium'
-                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 truncate">
-                        <Hash size={13} className={isActive ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'} />
-                        <span className="truncate">{tag.name}</span>
-                      </span>
-                      <span className="font-mono text-xs text-slate-400 dark:text-slate-500 tabular-nums ml-2">
-                        {tag.count}
-                      </span>
-                    </button>
-                  </li>
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => handlePickTag(tag)}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12.5px] transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[var(--accent-muted)] text-[var(--accent)] font-medium'
+                        : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <Hash className="w-3 h-3 shrink-0 opacity-60" />
+                      <span className="truncate">{tag}</span>
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-[var(--content-tertiary)]">
+                      {count}
+                    </span>
+                  </button>
                 );
               })}
-            </ul>
+            </div>
           </div>
         )}
       </nav>
 
-      {/* Bottom Utility Bar */}
-      <div className="p-3 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
+      {/* Compact STRK Compute Meter Footer */}
+      <div className="p-3 border-t border-[var(--border-subtle)] shrink-0">
         <button
           type="button"
-          onClick={() => {
-            onOpenAi();
-            onCloseMobile();
-          }}
-          className="flex-1 flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+          onClick={() => handlePickSection('vault')}
+          className="w-full text-left p-2.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
         >
-          <Sparkles size={14} className="text-blue-600 dark:text-blue-400 shrink-0" />
-          <span>Ask Assistant</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-          title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-          className="p-2 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors shrink-0"
-        >
-          {isDark ? <Sun size={15} /> : <Moon size={15} />}
+          <div className="flex items-center justify-between text-[11px] text-[var(--content-tertiary)]">
+            <span>STRK AI Credits</span>
+            <span className="text-[var(--status-success)]">
+              {wallet.sessionKey.active ? 'Session Active' : 'Session Paused'}
+            </span>
+          </div>
+          <div className="mt-1 flex items-baseline justify-between">
+            <span className="font-mono text-sm font-semibold tabular-nums text-[var(--content-primary)]">
+              {wallet.balanceStrk.toFixed(4)} <span className="text-[11px] text-[var(--accent)]">STRK</span>
+            </span>
+            <span className="font-mono text-[11px] tabular-nums text-[var(--content-tertiary)]">
+              ML-KEM-768
+            </span>
+          </div>
         </button>
       </div>
-    </aside>
+    </div>
   );
 
   return (
     <>
-      {/* Desktop Permanent Sidebar */}
-      <div className="hidden lg:block h-full shrink-0">{content}</div>
+      {/* Desktop Permanent Rail */}
+      <aside className="hidden lg:block w-[256px] shrink-0 h-full">{navContent}</aside>
 
-      {/* Mobile Drawer */}
+      {/* Mobile/Tablet Slide-Over Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
             onClick={onCloseMobile}
-            className="fixed inset-0 bg-slate-950/40 backdrop-blur-[1px]"
             aria-hidden="true"
           />
-          <div className="relative z-10 h-full shadow-xl">{content}</div>
+          <aside className="relative z-10 w-[272px] max-w-[85vw] h-full shadow-2xl">
+            {navContent}
+          </aside>
         </div>
       )}
     </>

@@ -1,6 +1,8 @@
 {
   "name": "HyperNote",
-  "description": "A future-forward, capture-first note taking experience with an infinite ambient history interface.",
+  "description": "Cosmaxis Lattis (Lattis PQ Engine) — post-quantum knowledge engine with sub-millisecond search, approval-first AI review inbox, ML-KEM-768 vault encryption, and Starknet STRK integrity proofs.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

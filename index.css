@@ -1,20 +1,119 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Sora", "Avenir Next", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+}
+
+/* Official Cosmaxis Adaptive Light Theme */
 :root {
   color-scheme: light;
+  --surface-sunken: #eceff4;
+  --surface-base: #f6f7f9;
+  --surface-default: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-overlay: #f0f3f8;
+
+  --content-primary: #0c0e12;
+  --content-secondary: #484f5c;
+  --content-tertiary: #666e7d;
+  --content-on-accent: #ffffff;
+
+  --accent: #1d5bbf;
+  --accent-hover: #174aa0;
+  --accent-muted: #e6effc;
+
+  --status-success: #16794b;
+  --status-success-muted: #e6f5ed;
+  --status-warning: #9a6310;
+  --status-warning-muted: #fdf3e1;
+  --status-danger: #c0393b;
+  --status-danger-muted: #fce9e9;
+
+  --border-subtle: rgba(12, 14, 18, 0.08);
+  --border-default: rgba(12, 14, 18, 0.14);
+  --border-strong: rgba(12, 14, 18, 0.24);
+
+  --brand-metal: linear-gradient(104deg, #0c0e12 0%, #26364d 48%, #1d5bbf 100%);
+  --edge-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
+/* Official Cosmaxis Signature Dark Theme (cosmaxis.com tokens) */
 html.dark {
   color-scheme: dark;
+  --surface-sunken: #080a0e;
+  --surface-base: #0c0e12;
+  --surface-default: #14171b;
+  --surface-raised: #1f2126;
+  --surface-overlay: #2a2d32;
+
+  --content-primary: #eef0f4;
+  --content-secondary: #b8bcc3;
+  --content-tertiary: #979ba3;
+  --content-on-accent: #080a0e;
+
+  --accent: #8ebff6;
+  --accent-hover: #aad2ff;
+  --accent-muted: #142538;
+
+  --status-success: #80c99f;
+  --status-success-muted: rgba(128, 201, 159, 0.14);
+  --status-warning: #e8ba72;
+  --status-warning-muted: rgba(232, 186, 114, 0.14);
+  --status-danger: #e37e7c;
+  --status-danger-muted: rgba(227, 126, 124, 0.14);
+
+  --border-subtle: rgba(238, 240, 244, 0.10);
+  --border-default: rgba(238, 240, 244, 0.16);
+  --border-strong: rgba(238, 240, 244, 0.26);
+
+  --brand-metal: linear-gradient(104deg, #eef0f4 0%, #c3cad6 46%, #8ebff6 100%);
+  --edge-highlight: inset 0 1px 0 rgba(238, 240, 244, 0.09);
 }
 
-body {
-  font-family: "DM Sans", system-ui, -apple-system, sans-serif;
+html, body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--surface-base);
+  color: var(--content-primary);
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  margin: 0;
+  overflow-x: hidden;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.cosmaxis-metal-text {
+  background: var(--brand-metal);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.cosmaxis-edge {
+  box-shadow: var(--edge-highlight);
+}
+
+/* Search highlight mark */
+mark.lattis-hit {
+  background-color: var(--accent-muted);
+  color: var(--accent);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 500;
 }
 
 /* Refined, unobtrusive scrollbars */
@@ -28,25 +127,16 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.35);
+  background: var(--border-default);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.55);
+  background: var(--border-strong);
 }
 
-html.dark ::-webkit-scrollbar-thumb {
-  background: rgba(71, 85, 105, 0.45);
-}
-
-html.dark ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.7);
-}
-
-/* Accessible focus ring defaults */
 *:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
