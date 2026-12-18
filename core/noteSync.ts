@@ -41,6 +41,27 @@ export function canonicalizeSealedContent(content: unknown): string | null {
   return envelope ? ENVELOPE_PREFIX + JSON.stringify(envelope) : null;
 }
 
+export function sealedRowForDownload<T extends {
+  title: string;
+  content: string;
+  summary: string;
+  contentDigest: string | null;
+}>(row: T) {
+  const envelope = canonicalizeSealedContent(row.content);
+  const legacy = !envelope && !row.content.startsWith(ENVELOPE_PREFIX) &&
+    Boolean(row.title || row.content || row.summary);
+  if (legacy) return { ...row, legacyUnencrypted: true, contentDigest: null };
+  return {
+    ...row,
+    title: '',
+    content: envelope ?? '',
+    summary: '',
+    category: NoteCategory.UNCATEGORIZED,
+    tags: [],
+    contentDigest: null,
+  };
+}
+
 export async function serializeNoteForCloud(note: Note, keyPair: PqKeyPairMeta | null) {
   const { sealed, locked } = note.security;
   let security = note.security;
@@ -76,15 +97,17 @@ export async function parseCloudNote(
   const now = Date.now();
   const sealed = Boolean(data.sealed);
   const envelope = sealed ? decodeSealedNote(data.content) : null;
+  const legacy = sealed && !envelope && data.legacyUnencrypted === true;
+  const readable = !sealed || legacy;
   const note: Note = {
     id: String(data.id || `note-${now}`),
-    title: sealed ? 'Locked note' : typeof data.title === 'string' ? data.title : '',
-    content: !sealed && typeof data.content === 'string' ? data.content : '',
-    summary: !sealed && typeof data.summary === 'string' ? data.summary : '',
-    category: !sealed && Object.values(NoteCategory).includes(data.category as NoteCategory)
+    title: !readable ? 'Locked note' : typeof data.title === 'string' ? data.title : '',
+    content: readable && typeof data.content === 'string' ? data.content : '',
+    summary: readable && typeof data.summary === 'string' ? data.summary : '',
+    category: readable && Object.values(NoteCategory).includes(data.category as NoteCategory)
       ? data.category as NoteCategory
       : NoteCategory.UNCATEGORIZED,
-    tags: !sealed && Array.isArray(data.tags) ? data.tags.map(String).slice(0, 12) : [],
+    tags: readable && Array.isArray(data.tags) ? data.tags.map(String).slice(0, 12) : [],
     pinned: Boolean(data.pinned),
     aiStatus:
       data.aiStatus === 'raw' || data.aiStatus === 'pending_review' || data.aiStatus === 'organized'
@@ -96,7 +119,7 @@ export async function parseCloudNote(
     security: {
       ...envelope,
       sealed,
-      locked: sealed || undefined,
+      locked: !readable || undefined,
       contentDigest: !sealed && typeof data.contentDigest === 'string' ? data.contentDigest : undefined,
     },
   };

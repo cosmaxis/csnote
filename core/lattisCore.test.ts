@@ -399,6 +399,23 @@ test('a legacy cloud row without ciphertext never replaces a readable local seal
   assert.equal(mergeRemoteNoteIdempotent([local], legacy)[0].content, local.content);
 });
 
+test('historical plaintext rows are recoverable and are re-uploaded only as ciphertext', async () => {
+  const { parseCloudNote, sealedRowForDownload, serializeNoteForCloud } = await import('./noteSync');
+  const base = { ...createSeedNotes()[0], sealed: true, contentDigest: null };
+  const legacy = await parseCloudNote(sealedRowForDownload(base), null);
+  assert.equal(legacy.security.sealed, true);
+  assert.equal(legacy.security.locked, undefined);
+  assert.equal(legacy.content, base.content);
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const payload = await serializeNoteForCloud(legacy, keyPair);
+  assert.equal(payload.title, '');
+  assert.equal(payload.summary, '');
+  assert.notEqual(payload.content, base.content);
+  assert.equal((await parseCloudNote(sealedRowForDownload({ ...base, ...payload }), keyPair)).content, base.content);
+  const missing = { ...base, title: '', content: '', summary: '' };
+  assert.equal((await parseCloudNote(sealedRowForDownload(missing), keyPair)).security.locked, true);
+});
+
 test('workspace key encryption uses an authenticated, non-extractable wrapping key', async () => {
   const { encryptWorkspaceKeyPair, decryptWorkspaceKeyPair } = await import('../services/pqKeyStorage');
   const keyPair = await generatePqWorkspaceKeyPair();
@@ -542,6 +559,5 @@ test('workspacePortability exports & imports JSON and Markdown while excluding t
   assert.ok(importedSingle.tags.includes('security'));
   assert.ok(importedSingle.tags.includes('ops'));
 });
-
 
 

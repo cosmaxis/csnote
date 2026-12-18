@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { and, desc, eq } from 'drizzle-orm';
-import { canonicalizeSealedContent } from '../../core/noteSync.ts';
+import { sealedRowForDownload } from '../../core/noteSync.ts';
 import { db } from './index.ts';
 import { blobObjects, notes, otpShares, starknetBatches, users } from './schema.ts';
 import {
@@ -129,15 +129,7 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
       })
     );
 
-    return hydrated.map((row) => row.sealed ? {
-      ...row,
-      title: '',
-      content: canonicalizeSealedContent(row.content) ?? '',
-      summary: '',
-      category: 'Uncategorized',
-      tags: [],
-      contentDigest: null,
-    } : row);
+    return hydrated.map((row) => row.sealed ? sealedRowForDownload(row) : row);
   } catch (error) {
     console.error('PostgreSQL listNotesForUid failed:', error);
     throw new Error('Failed to load synced notes. Please try again later.', { cause: error });

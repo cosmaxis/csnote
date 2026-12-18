@@ -131,7 +131,7 @@ R2_SECRET_ACCESS_KEY=
 - **Encryption**: Local **ML-KEM-768 (FIPS 203)** key encapsulation + **AES-256-GCM** payload encryption (`@noble/post-quantum` + Web Crypto).
 - **Signatures & Integrity**: **SLH-DSA (FIPS 205)** signatures + SHA-256 Merkle batch verification on Starknet Sepolia.
 - **Key Hygiene**: Server secrets stay in `process.env`; BYOK keys live only in tab-scoped `sessionStorage` (cleared on tab close).
-- **Sealed cloud sync**: PostgreSQL and its blob tier store a PQ ciphertext envelope, not a sealed note's title, content, summary, or tags. A browser profile without the matching workspace key shows the note as locked. For older cloud rows without an envelope, sync again from the profile with the local note. This does not erase historical plaintext copies or backups.
+- **Sealed cloud sync**: New writes to PostgreSQL and its blob tier store a PQ ciphertext envelope, not a sealed note's title, content, summary, or tags. A profile without the matching workspace key shows the note as locked. Older rows originally stored in plaintext remain readable to the signed-in owner for recovery; syncing them again writes ciphertext. This does not erase historical plaintext copies or backups.
 - **Workspace keys**: The browser encrypts the PQ keypair with AES-GCM and stores it with a non-extractable Web Crypto key in IndexedDB. Legacy plaintext localStorage keys are removed only after encrypted storage succeeds. Clearing browser site data removes the key. This protects stored key material, not against malicious code running on the same origin.
 
 ---
