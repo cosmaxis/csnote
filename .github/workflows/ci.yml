@@ -30,8 +30,8 @@ jobs:
       - name: TypeScript typecheck
         run: npm run lint
 
-      - name: Run core engine & PQ crypto unit tests
-        run: npx tsx --test core/lattisCore.test.ts
+      - name: Run unit tests
+        run: npm test
 
       - name: Build production bundle
         run: npm run build

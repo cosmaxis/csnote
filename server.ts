@@ -1,9 +1,11 @@
+import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { checkDatabaseHealth } from './src/db/index.ts';
 import {
   deleteNoteForUid,
   deleteOtpSharePg,
@@ -371,14 +373,25 @@ async function startServer() {
   app.use('/api', generalApiLimiter);
   app.use('/api/ai', aiApiLimiter);
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
     const r2 = getObjectStorageConfig();
     const wsStats = syncHub.getStats();
-    res.json({
-      status: 'ok',
+    const dbHealth = await checkDatabaseHealth();
+    if (!dbHealth.ok && dbHealth.configured && dbHealth.error) {
+      console.error('Database health check failed:', dbHealth.error);
+    }
+
+    const statusCode = dbHealth.ok ? 200 : 503;
+    res.status(statusCode).json({
+      status: dbHealth.ok ? 'ok' : 'degraded',
       engine: 'Cosmaxis Lattis PQ Engine',
       pqStandard: 'NIST FIPS 203 (ML-KEM-768) + FIPS 205 (SLH-DSA)',
       databaseEngine: 'postgresql',
+      database: {
+        status: dbHealth.ok ? 'connected' : dbHealth.configured ? 'unreachable' : 'unconfigured',
+        configured: dbHealth.configured,
+        latencyMs: dbHealth.latencyMs,
+      },
       realtimeSync: 'websocket',
       activeSyncConnections: wsStats.totalConnections,
       objectStorageConfigured: r2.configured,
