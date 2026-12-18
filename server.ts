@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express from 'express';
+import crypto from 'node:crypto';
+import express, { type RequestHandler } from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -13,6 +14,7 @@ import {
   listNotesForUid,
   listOtpSharesForUid,
   listStarknetBatchesForUid,
+  OtpShareConflictError,
   saveOtpSharePg,
   saveStarknetBatchPg,
   upsertNoteForUid,
@@ -21,8 +23,11 @@ import {
 import { getObjectStorageConfig } from './src/lib/objectStorage.ts';
 import {
   createRateLimitMiddleware,
+  resolveTrustProxy,
   securityHeadersMiddleware,
+  SlidingWindowRateLimiter,
 } from './src/middleware/security.ts';
+import { postJsonPinnedHttps, validateCustomByopEndpoint } from './src/lib/ssrf.ts';
 import {
   getSepoliaNetworkStatus,
   getSepoliaStrkBalance,
@@ -60,43 +65,6 @@ const DEFAULT_PROVIDER_MODELS: Record<ExternalProviderId, string> = {
   openrouter: 'openai/gpt-4o-mini',
   custom_byop: 'pro',
 };
-
-function validateCustomByopEndpoint(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    throw new Error('Enter your Custom BYOP Base URL (HTTPS) in AI Engine Settings.');
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new Error('Custom BYOP URL must be a valid HTTPS URL.');
-  }
-  if (parsed.protocol !== 'https:') {
-    throw new Error('Custom BYOP endpoint must use HTTPS.');
-  }
-  const host = parsed.hostname.toLowerCase();
-  const isBlockedHost =
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.startsWith('127.') ||
-    host.startsWith('10.') ||
-    host.startsWith('169.254.') ||
-    host.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-    /^\[?(fc|fd|fe80)/i.test(host);
-  if (isBlockedHost) {
-    throw new Error('Private/local network addresses are blocked for security.');
-  }
-  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
-  if (normalizedPath.endsWith('/chat/completions')) {
-    return `${parsed.origin}${normalizedPath}`;
-  }
-  return `${parsed.origin}${normalizedPath}/chat/completions`;
-}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -139,10 +107,13 @@ async function callExternalByokProvider(params: {
   systemInstruction: string;
   userPrompt: string;
 }): Promise<{ text: string; resolvedModel: string }> {
-  const endpoint =
+  const validatedCustom =
     params.provider === 'custom_byop'
-      ? validateCustomByopEndpoint(params.customBaseUrl || '')
-      : EXTERNAL_PROVIDER_ENDPOINTS[params.provider];
+      ? await validateCustomByopEndpoint(params.customBaseUrl || '')
+      : null;
+  const endpoint = validatedCustom
+    ? validatedCustom.endpoint
+    : EXTERNAL_PROVIDER_ENDPOINTS[params.provider as Exclude<ExternalProviderId, 'custom_byop'>];
   const safeModel =
     params.model && /^[a-zA-Z0-9._:/-]{2,80}$/.test(params.model)
       ? params.model
@@ -155,6 +126,7 @@ async function callExternalByokProvider(params: {
     if (params.provider === 'anthropic') {
       const resp = await fetch(endpoint, {
         method: 'POST',
+        redirect: 'manual',
         signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
@@ -168,6 +140,9 @@ async function callExternalByokProvider(params: {
           messages: [{ role: 'user', content: params.userPrompt }],
         }),
       });
+      if (resp.status >= 300 && resp.status < 400) {
+        throw new Error('Redirects are not allowed for external AI endpoints.');
+      }
       const json = (await resp.json().catch(() => ({}))) as {
         model?: string;
         error?: { message?: string };
@@ -180,7 +155,7 @@ async function callExternalByokProvider(params: {
       return { text: textBlock.trim(), resolvedModel: json.model || safeModel };
     }
 
-    // Cosmaxis OmniRoute, OpenAI & OpenRouter (OpenAI-compatible Chat Completions)
+    // Cosmaxis OmniRoute, OpenAI, OpenRouter & Custom BYOP (OpenAI-compatible Chat Completions)
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${params.apiKey}`,
@@ -206,20 +181,48 @@ async function callExternalByokProvider(params: {
       requestBody.response_format = { type: 'json_object' };
     }
 
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      signal: controller.signal,
-      headers,
-      body: JSON.stringify(requestBody),
-    });
-
-    const json = (await resp.json().catch(() => ({}))) as {
+    let ok: boolean;
+    let status: number;
+    let json: {
       model?: string;
       error?: { message?: string };
       choices?: Array<{ message?: { content?: string } }>;
     };
-    if (!resp.ok) {
-      throw new Error(json.error?.message || `${params.provider} API error (${resp.status})`);
+
+    if (validatedCustom) {
+      const pinnedResp = await postJsonPinnedHttps({
+        url: validatedCustom.endpoint,
+        resolvedAddress: validatedCustom.resolvedAddress,
+        resolvedFamily: validatedCustom.resolvedFamily,
+        headers,
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      });
+      ok = pinnedResp.ok;
+      status = pinnedResp.status;
+      try {
+        json = JSON.parse(pinnedResp.bodyText) as typeof json;
+      } catch {
+        json = {};
+      }
+    } else {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers,
+        body: JSON.stringify(requestBody),
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        throw new Error('Redirects are not allowed for external AI endpoints.');
+      }
+      ok = resp.ok;
+      status = resp.status;
+      json = (await resp.json().catch(() => ({}))) as typeof json;
+    }
+
+    if (!ok) {
+      throw new Error(json.error?.message || `${params.provider} API error (${status})`);
     }
     return {
       text: (json.choices?.[0]?.message?.content ?? '').trim(),
@@ -347,31 +350,101 @@ function parseProviderHeader(
   return { provider, model, byokKey, customBaseUrl, autoFallback };
 }
 
-async function startServer() {
+const OTP_HASH_HEX_RE = /^[a-f0-9]{64}$/i;
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (!OTP_HASH_HEX_RE.test(a) || !OTP_HASH_HEX_RE.test(b)) return false;
+  const bufA = Buffer.from(a.toLowerCase(), 'hex');
+  const bufB = Buffer.from(b.toLowerCase(), 'hex');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function toPublicShareMetadata<T extends {
+  shareId: string;
+  ownerUid: string;
+  ownerName: string;
+  titleHint: string;
+  saltHex: string;
+  expiresAtMs: number;
+  createdAt?: Date | string;
+}>(row: T) {
+  return {
+    shareId: row.shareId,
+    ownerUid: row.ownerUid,
+    ownerName: row.ownerName,
+    titleHint: row.titleHint,
+    saltHex: row.saltHex,
+    expiresAtMs: row.expiresAtMs,
+    createdAt: row.createdAt,
+  };
+}
+
+function stripOtpHash<T extends { otpHash?: unknown }>(row: T): Omit<T, 'otpHash'> {
+  const { otpHash: _omitted, ...safe } = row;
+  return safe;
+}
+
+export interface CreateAppOptions {
+  trustProxy?: boolean | number | string;
+  authMiddleware?: RequestHandler;
+  generalApiMaxRequests?: number;
+  aiApiMaxRequests?: number;
+  shareLookupMaxRequests?: number;
+  shareUnlockMaxRequests?: number;
+  shareFailedAttemptLimit?: number;
+  otpShareDeps?: {
+    saveOtpShare?: typeof saveOtpSharePg;
+    getOtpShare?: typeof getOtpSharePg;
+    listOtpShares?: typeof listOtpSharesForUid;
+    deleteOtpShare?: typeof deleteOtpSharePg;
+  };
+}
+
+export function createApp(options: CreateAppOptions = {}) {
   const app = express();
-  app.set('trust proxy', 1);
+  const trustProxy =
+    options.trustProxy !== undefined
+      ? options.trustProxy
+      : resolveTrustProxy(process.env.TRUST_PROXY);
+  app.set('trust proxy', trustProxy);
   app.use(securityHeadersMiddleware);
   app.use(express.json({ limit: '2mb' }));
+
+  const authMiddleware: RequestHandler = options.authMiddleware ?? requireAuth;
+  const saveOtpShare = options.otpShareDeps?.saveOtpShare ?? saveOtpSharePg;
+  const getOtpShare = options.otpShareDeps?.getOtpShare ?? getOtpSharePg;
+  const listOtpShares = options.otpShareDeps?.listOtpShares ?? listOtpSharesForUid;
+  const deleteOtpShare = options.otpShareDeps?.deleteOtpShare ?? deleteOtpSharePg;
 
   const syncHub = new RealtimeSyncHub();
   const generalApiLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
-    maxRequests: 240,
+    maxRequests: options.generalApiMaxRequests ?? 240,
     scope: 'api',
   });
   const aiApiLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
-    maxRequests: 40,
+    maxRequests: options.aiApiMaxRequests ?? 40,
     scope: 'ai',
   });
   const shareLookupLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
-    maxRequests: 40,
+    maxRequests: options.shareLookupMaxRequests ?? 40,
     scope: 'otp-share',
+  });
+  const shareUnlockLimiter = createRateLimitMiddleware({
+    windowMs: 15 * 60_000,
+    maxRequests: options.shareUnlockMaxRequests ?? 15,
+    scope: 'otp-share-unlock',
+  });
+  const shareFailedAttempts = new SlidingWindowRateLimiter({
+    windowMs: 15 * 60_000,
+    maxRequests: options.shareFailedAttemptLimit ?? 5,
   });
 
   app.use('/api', generalApiLimiter);
-  app.use('/api/ai', aiApiLimiter);
+  app.use('/api/ai', aiApiLimiter, authMiddleware);
 
   app.get('/api/health', async (_req, res) => {
     const r2 = getObjectStorageConfig();
@@ -628,52 +701,59 @@ async function startServer() {
     }
   });
 
-  app.post('/api/shares', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/shares', authMiddleware, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
       const b = req.body ?? {};
       if (
         typeof b.shareId !== 'string' ||
         typeof b.otpHash !== 'string' ||
+        !OTP_HASH_HEX_RE.test(b.otpHash) ||
         typeof b.saltHex !== 'string' ||
         typeof b.ivBase64 !== 'string' ||
         typeof b.encryptedPayload !== 'string' ||
-        typeof b.expiresAtMs !== 'number'
+        typeof b.expiresAtMs !== 'number' ||
+        !Number.isFinite(b.expiresAtMs) ||
+        b.expiresAtMs <= Date.now()
       ) {
         res.status(400).json({ error: 'Invalid encrypted share payload.' });
         return;
       }
 
-      const saved = await saveOtpSharePg({
+      const saved = await saveOtpShare({
         shareId: b.shareId,
         ownerUid: uid,
         ownerName: typeof b.ownerName === 'string' ? b.ownerName : 'Cosmaxis User',
         titleHint: typeof b.titleHint === 'string' ? b.titleHint : 'Encrypted Note',
-        otpHash: b.otpHash,
+        otpHash: b.otpHash.toLowerCase(),
         saltHex: b.saltHex,
         ivBase64: b.ivBase64,
         encryptedPayload: b.encryptedPayload,
         expiresAtMs: b.expiresAtMs,
       });
 
-      res.json({ share: saved });
+      res.json({ share: stripOtpHash(saved) });
     } catch (error: unknown) {
+      if (error instanceof OtpShareConflictError) {
+        res.status(403).json({ error: error.message });
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Failed to create encrypted share.';
       res.status(500).json({ error: message });
     }
   });
 
-  app.get('/api/shares', requireAuth, async (req: AuthRequest, res) => {
+  app.get('/api/shares', authMiddleware, async (req: AuthRequest, res) => {
     try {
-      const rows = await listOtpSharesForUid(req.user!.uid);
-      res.json({ shares: rows });
+      const rows = await listOtpShares(req.user!.uid);
+      res.json({ shares: rows.map((row) => stripOtpHash(row)) });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Failed to list shares.';
       res.status(500).json({ error: message });
     }
   });
 
-  // Public ciphertext lookup for OTP unlock links (?share=<shareId>) with rate limiting
+  // Public metadata lookup for OTP unlock links (?share=<shareId>); never exposes otpHash or ciphertext
   app.get('/api/shares/:shareId', shareLookupLimiter, async (req, res) => {
     try {
       const shareId = String(req.params.shareId || '').trim();
@@ -681,22 +761,73 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid share ID.' });
         return;
       }
-      const row = await getOtpSharePg(shareId);
+      const row = await getOtpShare(shareId);
       if (!row) {
         res.status(404).json({ error: 'Share not found or revoked.' });
         return;
       }
-      res.json({ share: row });
+      if (Date.now() > row.expiresAtMs) {
+        res.status(410).json({ error: 'This OTP share link has expired.' });
+        return;
+      }
+      res.json({ share: toPublicShareMetadata(row) });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Failed to fetch encrypted share.';
       res.status(500).json({ error: message });
     }
   });
 
-  app.delete('/api/shares/:shareId', requireAuth, async (req: AuthRequest, res) => {
+  // Server-verified OTP unlock: releases ciphertext only after verifying PBKDF2 otpHash with lockout
+  app.post('/api/shares/:shareId/unlock', shareUnlockLimiter, async (req, res) => {
     try {
       const shareId = String(req.params.shareId || '').trim();
-      await deleteOtpSharePg(req.user!.uid, shareId);
+      if (!shareId || shareId.length > 64) {
+        res.status(400).json({ error: 'Invalid share ID.' });
+        return;
+      }
+      const candidateHash = typeof req.body?.otpHash === 'string' ? req.body.otpHash.trim() : '';
+      if (!OTP_HASH_HEX_RE.test(candidateHash)) {
+        res.status(400).json({ error: 'Invalid OTP verification payload.' });
+        return;
+      }
+
+      const row = await getOtpShare(shareId);
+      if (!row) {
+        res.status(404).json({ error: 'Share not found or revoked.' });
+        return;
+      }
+      if (Date.now() > row.expiresAtMs) {
+        res.status(410).json({ error: 'This OTP share link has expired.' });
+        return;
+      }
+
+      const attemptBudget = shareFailedAttempts.peek(row.shareId);
+      if (!attemptBudget.allowed) {
+        res.setHeader('Retry-After', String(attemptBudget.retryAfterSec));
+        res.status(429).json({
+          error: `Too many invalid OTP attempts for this share. Retry in ${attemptBudget.retryAfterSec}s.`,
+        });
+        return;
+      }
+
+      if (!timingSafeHexEqual(candidateHash, row.otpHash)) {
+        shareFailedAttempts.check(row.shareId);
+        res.status(401).json({ error: 'Invalid 6-digit OTP code. Please verify with the sender.' });
+        return;
+      }
+
+      shareFailedAttempts.reset(row.shareId);
+      res.json({ share: stripOtpHash(row) });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Failed to unlock encrypted share.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.delete('/api/shares/:shareId', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const shareId = String(req.params.shareId || '').trim();
+      await deleteOtpShare(req.user!.uid, shareId);
       res.json({ deleted: true });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Failed to revoke share.';
@@ -708,7 +839,7 @@ async function startServer() {
   /* AI Intelligence & Live Provider Connectivity Routes                      */
   /* ------------------------------------------------------------------------ */
 
-  app.post('/api/ai/test', async (req, res) => {
+  app.post('/api/ai/test', authMiddleware, async (req: AuthRequest, res) => {
     const startedAt = Date.now();
     const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, true);
 
@@ -772,7 +903,7 @@ async function startServer() {
   });
 
   // POST /api/ai/analyze — Grammar correction, beautification, auto-organization, summary, and custom refinement
-  app.post('/api/ai/analyze', async (req, res) => {
+  app.post('/api/ai/analyze', authMiddleware, async (req: AuthRequest, res) => {
     const { title = '', content = '', instruction = '' } = req.body ?? {};
     const trimmedContent = typeof content === 'string' ? content.trim().slice(0, 40000) : '';
     const trimmedTitle = typeof title === 'string' ? title.trim().slice(0, 240) : '';
@@ -876,7 +1007,7 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
   });
 
   // POST /api/ai/ask — Grounded Q&A across workspace notes
-  app.post('/api/ai/ask', async (req, res) => {
+  app.post('/api/ai/ask', authMiddleware, async (req: AuthRequest, res) => {
     const { query, notes: payloadNotes } = req.body ?? {};
     if (typeof query !== 'string' || !query.trim()) {
       res.status(400).json({ error: 'Provide a non-empty question.' });
@@ -984,6 +1115,11 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
     }
   });
 
+  return { app, syncHub };
+}
+
+async function startServer() {
+  const { app, syncHub } = createApp();
   const httpServer = http.createServer(app);
   // Attach real-time WebSocket sync hub strictly on /ws/sync (leaves Vite HMR upgrades intact)
   syncHub.attachToHttpServer(httpServer);
@@ -1026,7 +1162,12 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
   process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
-startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+const isMainModule =
+  typeof process.argv[1] === 'string' && path.resolve(process.argv[1]) === __filename;
+
+if (isMainModule) {
+  startServer().catch((err) => {
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
+  });
+}

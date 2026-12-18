@@ -1,5 +1,6 @@
 import { AiAskResponse, AiEngineConfig, GrammarFix, Note, NoteCategory } from '../types';
 import { normalizeCategory } from '../core/lattisSearch';
+import { authFetch } from './firebase';
 
 export interface AnalyzeNoteApiResult {
   proposedTitle: string;
@@ -39,7 +40,7 @@ export async function analyzeNoteViaApi(
     throw new Error('AI features are currently disabled. Enable AI in Engine Settings to run analysis.');
   }
 
-  const response = await fetch('/api/ai/analyze', {
+  const response = await authFetch('/api/ai/analyze', {
     method: 'POST',
     headers: buildAiHeaders(config),
     body: JSON.stringify({
@@ -99,7 +100,7 @@ export async function askWorkspaceAiViaApi(
     throw new Error('AI features are currently disabled. Enable AI in Engine Settings to ask AI.');
   }
 
-  const response = await fetch('/api/ai/ask', {
+  const response = await authFetch('/api/ai/ask', {
     method: 'POST',
     headers: buildAiHeaders(config),
     body: JSON.stringify({
@@ -144,7 +145,7 @@ export interface AiConnectionTestResult {
 export async function testAiConnectionViaApi(
   config: AiEngineConfig
 ): Promise<AiConnectionTestResult> {
-  const response = await fetch('/api/ai/test', {
+  const response = await authFetch('/api/ai/test', {
     method: 'POST',
     headers: buildAiHeaders(config),
     body: JSON.stringify({}),
