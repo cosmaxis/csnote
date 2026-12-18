@@ -159,3 +159,39 @@ test('checkDatabaseHealth runs SELECT 1 and reports connected, failure, and time
   assert.equal(timeoutRes.configured, true);
   assert.match(timeoutRes.error ?? '', /timed out/i);
 });
+
+test('checkDatabaseHealth releases pool client cleanly on success and destroys hung client on timeout', async () => {
+  const releaseCalls: Array<Error | boolean | undefined> = [];
+  const connectHealthyPool = {
+    query: async () => ({ rows: [] }),
+    connect: async () => ({
+      query: async (sql: string) => {
+        assert.equal(sql, 'SELECT 1');
+        return { rows: [{ '?column?': 1 }] };
+      },
+      release: (err?: Error | boolean) => {
+        releaseCalls.push(err);
+      },
+    }),
+  };
+
+  const okRes = await checkDatabaseHealth({ pool: connectHealthyPool, timeoutMs: 500 });
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(releaseCalls, [false]);
+
+  const hungReleaseCalls: Array<Error | boolean | undefined> = [];
+  const connectHungPool = {
+    query: async () => ({ rows: [] }),
+    connect: async () => ({
+      query: () => new Promise(() => {}),
+      release: (err?: Error | boolean) => {
+        hungReleaseCalls.push(err);
+      },
+    }),
+  };
+
+  const timeoutRes = await checkDatabaseHealth({ pool: connectHungPool, timeoutMs: 30 });
+  assert.equal(timeoutRes.ok, false);
+  assert.match(timeoutRes.error ?? '', /timed out/i);
+  assert.deepEqual(hungReleaseCalls, [true]);
+});
