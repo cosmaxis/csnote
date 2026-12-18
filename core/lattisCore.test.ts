@@ -439,6 +439,27 @@ test('Sync Now reports an earlier upload failure without dropping later pending 
   assert.deepEqual(uploads, ['a', 'b']);
 });
 
+test('realtime device identity is stable within a page but not copied from session storage', async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: { getItem: () => 'copied-origin-id' },
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+    else Reflect.deleteProperty(globalThis, 'sessionStorage');
+  });
+  const { getClientDeviceId, RealtimeSyncClient } = await import('../services/realtimeSync');
+  const client = new RealtimeSyncClient({
+    onStatusChange: () => {},
+    onRemoteNoteUpserted: async () => {},
+    onRemoteNoteDeleted: () => {},
+    onRemoteBatchAnchored: () => {},
+  });
+  assert.notEqual(getClientDeviceId(), 'copied-origin-id');
+  assert.equal(client.getDeviceId(), getClientDeviceId());
+});
+
 test('cloud refresh preserves a pending sealed edit only until a newer remote version arrives', async () => {
   const { mergeRemoteNoteIdempotent } = await import('./noteSync');
   const base = createSeedNotes()[0];

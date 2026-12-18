@@ -8,18 +8,10 @@ export interface RealtimeSyncCallbacks {
   onRemoteBatchAnchored: (batch: StarknetIntegrityBatch) => void;
 }
 
-const DEVICE_ID_KEY = 'cosmaxis-lattis-device-id-v1';
+const deviceId = `web_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 
 export function getClientDeviceId(): string {
-  try {
-    const existing = sessionStorage.getItem(DEVICE_ID_KEY);
-    if (existing) return existing;
-    const next = `web_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
-    sessionStorage.setItem(DEVICE_ID_KEY, next);
-    return next;
-  } catch {
-    return `web_${Math.random().toString(36).slice(2, 10)}`;
-  }
+  return deviceId;
 }
 
 /**
