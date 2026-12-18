@@ -45,6 +45,7 @@ import {
 } from './core/pqVault';
 import { mergeRemoteNoteIdempotent, parseCloudNote } from './core/noteSync';
 import { NoteSaveQueue } from './core/noteSaveQueue';
+import { TRASH_RETENTION_MS } from './core/trashRetention';
 import {
   loadWorkspaceKeyPair,
   rotateWorkspaceKeyPair,
@@ -102,7 +103,6 @@ import { ImportExportModal } from './components/ImportExportModal';
 import { OfflineIndicator } from './components/PwaControls';
 import { ImportedNoteDraft } from './core/workspacePortability';
 
-const TRASH_RETENTION_MS = 30 * 86_400_000;
 
 const STORAGE_KEYS = {
   notes: 'cosmaxis-lattis-notes-v1',

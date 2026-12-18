@@ -15,6 +15,7 @@ import { checkDatabaseHealth, createPool, db } from './index.ts';
 import { deleteNoteForUid, listNotesForUid, upsertNoteForUid } from './repository.ts';
 import { notes } from './schema.ts';
 import { createSeedNotes } from '../../core/seedWorkspace.ts';
+import { TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
 
 test('note IDs are unique within a user, not globally', () => {
   assert.equal(notes.id.primary, false);
@@ -48,6 +49,12 @@ test('PostgreSQL isolates identical seed IDs and persists Trash across reads', {
   assert.deepEqual((await listNotesForUid(alice))[0].deletedAt, deletedAt);
   await upsertNoteForUid(alice, aliceEmail, { ...seed, deletedAt: null });
   assert.equal((await listNotesForUid(alice))[0].deletedAt, null);
+  await upsertNoteForUid(alice, aliceEmail, {
+    ...seed,
+    id: `${seed.id}-expired`,
+    deletedAt: new Date(Date.now() - TRASH_RETENTION_MS - 1000),
+  });
+  assert.deepEqual((await listNotesForUid(alice, 1)).map((note) => note.id), [seed.id]);
   await deleteNoteForUid(alice, seed.id);
   assert.deepEqual(await listNotesForUid(alice), []);
   assert.equal((await listNotesForUid(bob))[0].title, 'Bob');

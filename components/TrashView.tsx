@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Trash2, RotateCcw, AlertTriangle, Clock } from 'lucide-react';
 import { Note } from '../types';
+import { TRASH_RETENTION_DAYS } from '../core/trashRetention';
 import { CategoryIcon } from './BrandIcons';
 import { formatRelativeTime } from './NoteStream';
 
@@ -11,8 +12,6 @@ interface TrashViewProps {
   onPermanentDelete: (id: string) => void;
   onEmptyTrash: () => void;
 }
-
-const RETENTION_DAYS = 30;
 
 export const TrashView: React.FC<TrashViewProps> = ({
   trashedNotes,
@@ -36,7 +35,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
             </h1>
           </div>
           <p className="text-xs text-[var(--content-secondary)] mt-0.5">
-            Deleted notes stay recoverable for {RETENTION_DAYS} days before permanent purge.
+            Deleted notes can be restored for {TRASH_RETENTION_DAYS} days.
           </p>
         </div>
 
@@ -101,7 +100,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
             {sorted.map((note) => {
               const deletedAt = note.deletedAt ?? Date.now();
               const elapsedDays = Math.floor((Date.now() - deletedAt) / 86_400_000);
-              const daysLeft = Math.max(1, RETENTION_DAYS - elapsedDays);
+              const daysLeft = Math.max(1, TRASH_RETENTION_DAYS - elapsedDays);
 
               return (
                 <div

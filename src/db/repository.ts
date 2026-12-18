@@ -1,6 +1,7 @@
 import crypto from 'crypto';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, or } from 'drizzle-orm';
 import { sealedRowForDownload } from '../../core/noteSync.ts';
+import { TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
 import { db } from './index.ts';
 import { blobObjects, notes, otpShares, starknetBatches, users } from './schema.ts';
 import {
@@ -78,6 +79,7 @@ export interface PersistedNoteInput {
 
 export async function listNotesForUid(uid: string, limitCount = 100) {
   try {
+    const cutoff = new Date(Date.now() - TRASH_RETENTION_MS);
     const rows = await db
       .select({
         id: notes.id,
@@ -100,7 +102,7 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
       })
       .from(notes)
       .innerJoin(users, eq(notes.userId, users.id))
-      .where(eq(users.uid, uid))
+      .where(and(eq(users.uid, uid), or(isNull(notes.deletedAt), gt(notes.deletedAt, cutoff))))
       .orderBy(desc(notes.updatedAt))
       .limit(Math.min(200, Math.max(1, limitCount)));
 
