@@ -1146,11 +1146,12 @@ function LattisWorkspaceApp() {
 
   const handleRestoreNote = useCallback(
     (id: string) => {
-      let restoredTitle = 'Note';
+      const target = notes.find((note) => note.id === id);
+      if (!target || target.security.locked) return;
+      const restoredTitle = target.title || 'Untitled Note';
       setNotes((prev) =>
         prev.map((n) => {
-          if (n.id !== id) return n;
-          restoredTitle = n.title || 'Untitled Note';
+          if (n.id !== id || n.security.locked) return n;
           const restored: Note = {
             ...n,
             deletedAt: undefined,
@@ -1163,18 +1164,19 @@ function LattisWorkspaceApp() {
       setSelectedNoteId(id);
       showToast(`Restored "${restoredTitle}"`, 'success');
     },
-    [scheduleCloudNoteSync, showToast]
+    [notes, scheduleCloudNoteSync, showToast]
   );
 
   const handleDeleteNote = useCallback(
     (id: string) => {
       const target = notes.find((n) => n.id === id);
-      const deletedTitle = target?.title || 'Untitled Note';
+      if (!target || target.security.locked) return;
+      const deletedTitle = target.title || 'Untitled Note';
       const deletedAt = Date.now();
 
       setNotes((prev) => {
         const next = prev.map((n) => {
-          if (n.id !== id) return n;
+          if (n.id !== id || n.security.locked) return n;
           const trashed: Note = { ...n, deletedAt, updatedAt: deletedAt };
           scheduleCloudNoteSync(trashed);
           return trashed;
@@ -1195,19 +1197,19 @@ function LattisWorkspaceApp() {
   );
 
   const handleRestoreAllTrash = useCallback(() => {
-    const count = trashedNotes.length;
+    const count = trashedNotes.filter((note) => !note.security.locked).length;
     if (count === 0) return;
     const now = Date.now();
     setNotes((prev) =>
       prev.map((n) => {
-        if (!n.deletedAt) return n;
+        if (!n.deletedAt || n.security.locked) return n;
         const restored: Note = { ...n, deletedAt: undefined, updatedAt: now };
         scheduleCloudNoteSync(restored);
         return restored;
       })
     );
     showToast(`Restored ${count} ${count === 1 ? 'note' : 'notes'} from Trash`, 'success');
-  }, [trashedNotes.length, scheduleCloudNoteSync, showToast]);
+  }, [trashedNotes, scheduleCloudNoteSync, showToast]);
 
   const deleteCloudNote = useCallback((id: string) => {
     if (!account?.emailVerified) return;

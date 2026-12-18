@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   LattisSearchEngine,
   damerauLevenshtein,
@@ -458,6 +460,21 @@ test('realtime device identity is stable within a page but not copied from sessi
   });
   assert.notEqual(getClientDeviceId(), 'copied-origin-id');
   assert.equal(client.getDeviceId(), getClientDeviceId());
+});
+
+test('Trash prevents restoring locked notes without preventing permanent deletion', async () => {
+  const { TrashView } = await import('../components/TrashView');
+  const note = { ...createSeedNotes()[0], deletedAt: Date.now(), security: { sealed: true, locked: true } };
+  const markup = renderToStaticMarkup(createElement(TrashView, {
+    trashedNotes: [note],
+    onRestoreNote: () => {},
+    onRestoreAll: () => {},
+    onPermanentDelete: () => {},
+    onEmptyTrash: () => {},
+  }));
+  assert.match(markup, /<button[^>]*disabled=""[^>]*title="Restore sealed notes on a device with their key"/);
+  assert.match(markup, /<button[^>]*disabled=""[^>]*title="Restore this note on a device with its key"/);
+  assert.match(markup, /<button type="button" title="Delete permanently"/);
 });
 
 test('cloud refresh preserves a pending sealed edit only until a newer remote version arrives', async () => {

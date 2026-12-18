@@ -23,6 +23,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
   const [confirmEmpty, setConfirmEmpty] = useState(false);
 
   const sorted = [...trashedNotes].sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
+  const restorableCount = sorted.filter((note) => !note.security.locked).length;
 
   return (
     <div className="flex flex-col h-full bg-[var(--surface-base)] overflow-y-auto">
@@ -44,10 +45,12 @@ export const TrashView: React.FC<TrashViewProps> = ({
             <button
               type="button"
               onClick={onRestoreAll}
+              disabled={restorableCount === 0}
+              title={restorableCount === 0 ? 'Restore sealed notes on a device with their key' : undefined}
               className="h-9 px-3.5 rounded-lg bg-[var(--action-approve)] hover:bg-[var(--action-approve-hover)] text-[var(--action-approve-text)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Restore All ({sorted.length})
+              Restore All ({restorableCount})
             </button>
 
             {confirmEmpty ? (
@@ -136,6 +139,8 @@ export const TrashView: React.FC<TrashViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onRestoreNote(note.id)}
+                      disabled={note.security.locked}
+                      title={note.security.locked ? 'Restore this note on a device with its key' : undefined}
                       className="h-8 px-3 rounded-lg bg-[var(--action-approve)] hover:bg-[var(--action-approve-hover)] text-[var(--action-approve-text)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
