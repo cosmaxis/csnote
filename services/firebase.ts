@@ -99,14 +99,14 @@ export async function syncNoteToCloud(
 }
 
 export async function deleteNoteFromCloud(
-  _uid: string,
+  uid: string,
   noteId: string,
   deviceId?: string
 ): Promise<void> {
   const safeId = encodeURIComponent(noteId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128));
   const headers: Record<string, string> = {};
   if (deviceId) headers['x-lattis-device-id'] = deviceId;
-  const res = await authFetch(`/api/notes/${safeId}`, { method: 'DELETE', headers });
+  const res = await authFetch(`/api/notes/${safeId}`, { method: 'DELETE', headers }, uid);
   if (!res.ok) {
     throw new Error('Failed to delete note from PostgreSQL.');
   }
@@ -253,5 +253,4 @@ export async function revokeOtpShare(
 }
 
 // Backwards-compatible aliases
-export const deleteNoteFromFirestore = deleteNoteFromCloud;
 export const saveOtpShareToFirestore = saveOtpShareToCloud;

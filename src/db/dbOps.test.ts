@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { getTableConfig } from 'drizzle-orm/pg-core';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import type { Pool } from 'pg';
 import {
   buildDrizzleDbCredentials,
@@ -9,7 +11,47 @@ import {
   parsePgPort,
   resolvePgSslConfig,
 } from './config.ts';
-import { checkDatabaseHealth } from './index.ts';
+import { checkDatabaseHealth, createPool, db } from './index.ts';
+import { deleteNoteForUid, listNotesForUid, upsertNoteForUid } from './repository.ts';
+import { notes } from './schema.ts';
+import { createSeedNotes } from '../../core/seedWorkspace.ts';
+
+test('note IDs are unique within a user, not globally', () => {
+  assert.equal(notes.id.primary, false);
+  assert.deepEqual(getTableConfig(notes).primaryKeys.map((key) => key.columns.map((column) => column.name)), [
+    ['user_id', 'id'],
+  ]);
+});
+
+test('PostgreSQL isolates identical seed IDs and persists Trash across reads', {
+  skip: process.env.CSNOTE_TEST_POSTGRES !== '1' || !process.env.DATABASE_URL
+    ? 'Set CSNOTE_TEST_POSTGRES=1 and DATABASE_URL to a disposable PostgreSQL database' : false,
+}, async (t) => {
+  t.after(() => createPool().end());
+  await migrate(db, { migrationsFolder: new URL('../../drizzle', import.meta.url).pathname });
+  const seed = { ...createSeedNotes()[0], sealed: false, deletedAt: undefined };
+  const alice = 'note-test-alice';
+  const bob = 'note-test-bob';
+  const aliceEmail = 'alice@example.test';
+  const bobEmail = 'bob@example.test';
+  assert.equal((await upsertNoteForUid(alice, aliceEmail, { ...seed, title: 'Alice' })).id, seed.id);
+  assert.equal((await upsertNoteForUid(bob, bobEmail, { ...seed, title: 'Bob' })).id, seed.id);
+  const deletedAt = new Date();
+  await upsertNoteForUid(alice, aliceEmail, { ...seed, title: 'Alice edited', deletedAt });
+  const [aliceNote] = await listNotesForUid(alice);
+  const [bobNote] = await listNotesForUid(bob);
+  assert.equal(aliceNote.title, 'Alice edited');
+  assert.deepEqual(aliceNote.deletedAt, deletedAt);
+  assert.equal(bobNote.title, 'Bob');
+  assert.equal(bobNote.deletedAt, null);
+  await upsertNoteForUid(alice, aliceEmail, seed);
+  assert.deepEqual((await listNotesForUid(alice))[0].deletedAt, deletedAt);
+  await upsertNoteForUid(alice, aliceEmail, { ...seed, deletedAt: null });
+  assert.equal((await listNotesForUid(alice))[0].deletedAt, null);
+  await deleteNoteForUid(alice, seed.id);
+  assert.deepEqual(await listNotesForUid(alice), []);
+  assert.equal((await listNotesForUid(bob))[0].title, 'Bob');
+});
 
 test('resolvePgSslConfig disables SSL by default and for disabled/opportunistic values', () => {
   assert.equal(resolvePgSslConfig({}), false);

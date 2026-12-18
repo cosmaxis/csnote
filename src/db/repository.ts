@@ -73,6 +73,7 @@ export interface PersistedNoteInput {
   sortRank?: number | null;
   sealed: boolean;
   contentDigest?: string | null;
+  deletedAt?: Date | null;
 }
 
 export async function listNotesForUid(uid: string, limitCount = 100) {
@@ -94,6 +95,7 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
         blobTier: notes.blobTier,
         createdAt: notes.createdAt,
         updatedAt: notes.updatedAt,
+        deletedAt: notes.deletedAt,
       })
       .from(notes)
       .innerJoin(users, eq(notes.userId, users.id))
@@ -206,9 +208,10 @@ export async function upsertNoteForUid(
         contentDigest: note.contentDigest ? String(note.contentDigest).slice(0, 128) : null,
         blobKey,
         blobTier,
+        deletedAt: note.deletedAt,
       })
       .onConflictDoUpdate({
-        target: notes.id,
+        target: [notes.userId, notes.id],
         set: {
           title: String(note.title || '').slice(0, 240),
           content: inlineContent,
@@ -223,8 +226,8 @@ export async function upsertNoteForUid(
           blobKey,
           blobTier,
           updatedAt: new Date(),
+          deletedAt: note.deletedAt,
         },
-        where: eq(notes.userId, userRow.id),
       })
       .returning();
 

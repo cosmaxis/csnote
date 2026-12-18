@@ -15,6 +15,7 @@ import {
 } from './pqVault';
 import { computeWordDiff } from './diffUtils';
 import { createSeedNotes } from './seedWorkspace';
+import { NoteSaveQueue } from './noteSaveQueue';
 import { decryptOtpShare, encryptNoteForOtpShare, generateOtpCode } from './otpShare';
 import { applyWordSuggestion, computeInlineGhostCompletion, getWordSuggestions } from './wordSuggest';
 import {
@@ -357,6 +358,64 @@ test('mergeRemoteNoteIdempotent prevents duplicates and keeps newer local edits'
   assert.equal(afterInsert.length, 2);
   const afterDuplicate = mergeRemoteNoteIdempotent(afterInsert, brandNew);
   assert.equal(afterDuplicate.length, 2);
+});
+
+test('cloud note sync keeps Trash and restore state through hydration and remote updates', async () => {
+  const { mergeRemoteNoteIdempotent, parseCloudNote, serializeNoteForCloud } = await import('./noteSync');
+  const base = createSeedNotes()[0];
+  const deletedAt = base.updatedAt + 1000;
+  const payload = await serializeNoteForCloud({ ...base, deletedAt }, null);
+  assert.equal(payload.deletedAt, deletedAt);
+
+  const trashed = await parseCloudNote({
+    ...base, ...payload, deletedAt: new Date(deletedAt).toISOString(), updatedAt: new Date(deletedAt).toISOString(),
+  }, null);
+  assert.equal(trashed.deletedAt, deletedAt);
+  assert.equal(mergeRemoteNoteIdempotent([base], trashed)[0].deletedAt, deletedAt);
+
+  const restorePayload = await serializeNoteForCloud(base, null);
+  assert.equal(restorePayload.deletedAt, null);
+  const restored = await parseCloudNote({
+    ...base, ...restorePayload, updatedAt: new Date(deletedAt + 1000).toISOString(),
+  }, null);
+  assert.equal(mergeRemoteNoteIdempotent([trashed], restored)[0].deletedAt, undefined);
+
+  const localSealed = { ...trashed, security: { sealed: true } };
+  const remoteLocked = { ...restored, content: '', security: { sealed: true, locked: true } };
+  const merged = mergeRemoteNoteIdempotent([localSealed], remoteLocked)[0];
+  assert.equal(merged.content, localSealed.content);
+  assert.equal(merged.deletedAt, undefined);
+});
+
+test('note saves debounce independently and do not overtake an in-flight save of the same note', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const queue = new NoteSaveQueue(1200);
+  const calls: string[] = [];
+  let finishFirstSave!: () => void;
+  const firstSave = new Promise<void>((resolve) => { finishFirstSave = resolve; });
+
+  queue.schedule('a', async () => {
+    calls.push('a first');
+    await firstSave;
+  });
+  t.mock.timers.tick(1200);
+  await Promise.resolve();
+  queue.schedule('a', async () => { calls.push('a discarded draft'); });
+  queue.schedule('a', async () => { calls.push('a latest'); });
+  queue.schedule('b', async () => { calls.push('b'); });
+  t.mock.timers.tick(1200);
+  await Promise.resolve();
+  assert.deepEqual(calls, ['a first', 'b']);
+
+  finishFirstSave();
+  await queue.run('a', async () => { calls.push('a after save'); });
+  assert.deepEqual(calls, ['a first', 'b', 'a latest', 'a after save']);
+
+  queue.schedule('a', async () => { calls.push('a pending trash save'); });
+  await queue.run('a', async () => { calls.push('a delete'); });
+  t.mock.timers.tick(1200);
+  await Promise.resolve();
+  assert.deepEqual(calls, ['a first', 'b', 'a latest', 'a after save', 'a delete']);
 });
 
 test('cloud refresh preserves a pending sealed edit only until a newer remote version arrives', async () => {
