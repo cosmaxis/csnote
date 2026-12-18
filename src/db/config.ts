@@ -108,7 +108,8 @@ function parseDatabaseUrlParams(
   const user = parsed.username ? decodeURIComponent(parsed.username) : undefined;
   const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
   const pathDb = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
-  const database = pathDb || env['PGDATABASE']?.trim() || user || 'postgres';
+  const database =
+    pathDb || env['PGDATABASE']?.trim() || user || env['PGUSER']?.trim() || 'postgres';
 
   return {
     host,

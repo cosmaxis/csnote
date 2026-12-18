@@ -128,6 +128,13 @@ test('parsePgPort, buildPgPoolConfig, and buildDrizzleDbCredentials handle DATAB
   });
   assert.equal(cloudSqlConfig.host, '/cloudsql/proj:us-central1:inst');
   assert.equal(cloudSqlConfig.database, 'csnote');
+
+  // DATABASE_URL without user/db falls back to PGUSER before 'postgres'
+  const pgUserFallback = buildPgPoolConfig({
+    DATABASE_URL: 'postgresql://db.internal:5432',
+    PGUSER: 'appuser',
+  });
+  assert.equal(pgUserFallback.database, 'appuser');
 });
 
 test('isDatabaseConfigured detects DATABASE_URL, SQL_* or native PG* env vars', () => {
