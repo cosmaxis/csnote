@@ -359,13 +359,17 @@ test('mergeRemoteNoteIdempotent prevents duplicates and keeps newer local edits'
   assert.equal(afterDuplicate.length, 2);
 });
 
-test('cloud refresh preserves a pending sealed edit even if rotation made the cloud row newer', async () => {
+test('cloud refresh preserves a pending sealed edit only until a newer remote version arrives', async () => {
   const { mergeRemoteNoteIdempotent } = await import('./noteSync');
   const base = createSeedNotes()[0];
   const local: Note = { ...base, content: 'Pending edit', security: { sealed: true } };
   const remote: Note = { ...base, updatedAt: local.updatedAt + 5000, security: { sealed: true } };
   const notes = [local];
-  assert.equal(mergeRemoteNoteIdempotent(notes, remote, true), notes);
+  assert.equal(mergeRemoteNoteIdempotent(notes, { ...remote, updatedAt: local.updatedAt - 1 }, local.updatedAt), notes);
+  assert.equal(mergeRemoteNoteIdempotent(notes, { ...remote, updatedAt: local.updatedAt }, local.updatedAt), notes);
+  assert.deepEqual(mergeRemoteNoteIdempotent(notes, remote, local.updatedAt), [remote]);
+  const locked = { ...remote, content: '', security: { sealed: true, locked: true } };
+  assert.deepEqual(mergeRemoteNoteIdempotent(notes, locked, local.updatedAt), [locked]);
   assert.equal(mergeRemoteNoteIdempotent(notes, remote)[0].content, remote.content);
 });
 

@@ -528,7 +528,7 @@ function LattisWorkspaceApp() {
         syncStatus: 'syncing',
       };
       const mergeCloudNote = (localNotes: Note[], remoteNote: Note) =>
-        mergeRemoteNoteIdempotent(localNotes, remoteNote, pendingSealedUploads.has(`${user.uid}:${remoteNote.id}`));
+        mergeRemoteNoteIdempotent(localNotes, remoteNote, pendingSealedUploads.get(`${user.uid}:${remoteNote.id}`));
       setAccount(nextAccount);
 
       // Start authenticated multi-device WebSocket sync (/ws/sync)
@@ -670,7 +670,7 @@ function LattisWorkspaceApp() {
     if (!account?.emailVerified) return;
     setAccount((prev) => (prev ? { ...prev, syncStatus: 'syncing' } : null));
     try {
-      const isPending = (note: Note) => Number(pendingSealedUploads.has(`${account.uid}:${note.id}`));
+      const isPending = (note: Note) => Number(pendingSealedUploads.get(`${account.uid}:${note.id}`) === note.updatedAt);
       const syncableNotes = notes.filter((note) => !note.security.locked)
         .sort((a, b) => isPending(b) - isPending(a)).slice(0, 50);
       let staleKeyError: WorkspaceKeyChangedError | undefined;
@@ -2386,7 +2386,7 @@ function LattisWorkspaceApp() {
         onClose={() => setAccountModalOpen(false)}
         account={account}
         hasPendingSealedUploads={Boolean(account && notes.some((note) =>
-          pendingSealedUploads.has(`${account.uid}:${note.id}`)
+          !note.security.locked && pendingSealedUploads.get(`${account.uid}:${note.id}`) === note.updatedAt
         ))}
         pqKeyFingerprint={keyPair?.publicKeyFingerprint || 'Initializing…'}
         activeShares={activeShares}
