@@ -10,7 +10,11 @@ import type { RequestHandler } from 'express';
 import { createApp } from './server.ts';
 import type { AuthRequest } from './src/middleware/auth.ts';
 import { resolveTrustProxy } from './src/middleware/security.ts';
-import { isPrivateOrReservedIp, validateCustomByopEndpoint } from './src/lib/ssrf.ts';
+import {
+  buildPinnedHttpsTlsTarget,
+  isPrivateOrReservedIp,
+  validateCustomByopEndpoint,
+} from './src/lib/ssrf.ts';
 import { OtpShareConflictError, type PersistedOtpShareInput } from './src/db/repository.ts';
 import { decryptOtpShare, encryptNoteForOtpShare, hashOtp } from './core/otpShare.ts';
 import { createSeedNotes } from './core/seedWorkspace.ts';
@@ -198,6 +202,15 @@ test('SSRF protection blocks private/reserved IPv4, IPv6, and DNS resolutions', 
   assert.equal(valid.endpoint, 'https://api.example.com/v1/chat/completions');
   assert.equal(valid.resolvedAddress, '93.184.216.34');
   assert.equal(valid.resolvedFamily, 4);
+
+  assert.deepEqual(
+    buildPinnedHttpsTlsTarget(new URL('https://[2606:2800:220:1:248:1893:25c8:1946]/v1')),
+    { hostname: '2606:2800:220:1:248:1893:25c8:1946', servername: undefined }
+  );
+  assert.deepEqual(
+    buildPinnedHttpsTlsTarget(new URL('https://api.example.com/v1')),
+    { hostname: 'api.example.com', servername: 'api.example.com' }
+  );
 });
 
 test('OTP shares enforce ownership, server-side expiry, lockout, and never expose otpHash', async (t) => {

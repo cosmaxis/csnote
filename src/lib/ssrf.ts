@@ -267,6 +267,18 @@ export interface HttpsPostResponse {
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
+export function buildPinnedHttpsTlsTarget(parsed: URL): {
+  hostname: string;
+  servername: string | undefined;
+} {
+  const bareHost = stripBracketsAndZone(parsed.hostname);
+  const isIpLiteral = net.isIP(bareHost) !== 0;
+  return {
+    hostname: bareHost,
+    servername: isIpLiteral ? undefined : bareHost,
+  };
+}
+
 /**
  * Sends an HTTPS JSON POST pinned to a pre-validated IP address (preventing DNS rebinding)
  * and explicitly rejects HTTP redirects (3xx).
@@ -282,6 +294,7 @@ export function postJsonPinnedHttps(params: {
   return new Promise((resolve, reject) => {
     const parsed = new URL(params.url);
     const port = parsed.port ? Number(parsed.port) : 443;
+    const tlsTarget = buildPinnedHttpsTlsTarget(parsed);
 
     let settled = false;
     const fail = (err: Error) => {
@@ -293,11 +306,11 @@ export function postJsonPinnedHttps(params: {
     const req = https.request(
       {
         protocol: 'https:',
-        hostname: parsed.hostname,
+        hostname: tlsTarget.hostname,
         port,
         path: `${parsed.pathname}${parsed.search}`,
         method: 'POST',
-        servername: parsed.hostname,
+        servername: tlsTarget.servername,
         signal: params.signal,
         headers: {
           ...params.headers,
