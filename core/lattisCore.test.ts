@@ -418,6 +418,22 @@ test('note saves debounce independently and do not overtake an in-flight save of
   assert.deepEqual(calls, ['a first', 'b', 'a latest', 'a after save', 'a delete']);
 });
 
+test('Sync Now reports an earlier upload failure without dropping later pending edits', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const queue = new NoteSaveQueue(1200);
+  const uploads: string[] = [];
+  const offline = new Error('First upload failed');
+  const saveB = async () => { uploads.push('b'); };
+  queue.schedule('b', saveB);
+
+  await assert.rejects(queue.runBatch([
+    { key: 'a', save: async () => { uploads.push('a'); throw offline; } },
+    { key: 'b', save: saveB },
+  ]), offline);
+  t.mock.timers.tick(1200);
+  assert.deepEqual(uploads, ['a', 'b']);
+});
+
 test('cloud refresh preserves a pending sealed edit only until a newer remote version arrives', async () => {
   const { mergeRemoteNoteIdempotent } = await import('./noteSync');
   const base = createSeedNotes()[0];

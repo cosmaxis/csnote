@@ -28,4 +28,20 @@ export class NoteSaveQueue {
     this.inFlight.set(key, next);
     return next;
   }
+
+  async runBatch(jobs: { key: string; save: () => Promise<void> }[]): Promise<void> {
+    let previous = Promise.resolve();
+    const saves = jobs.map(({ key, save }) => {
+      const before = previous;
+      const next = this.run(key, async () => {
+        await before.catch(() => undefined);
+        await save();
+      });
+      previous = next;
+      return next;
+    });
+    const results = await Promise.allSettled(saves);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
 }

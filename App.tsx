@@ -675,11 +675,9 @@ function LattisWorkspaceApp() {
       const syncableNotes = notes.filter((note) => !note.security.locked)
         .sort((a, b) => isPending(b) - isPending(a)).slice(0, 50);
       let staleKeyError: WorkspaceKeyChangedError | undefined;
-      let batch = Promise.resolve();
-      const saves = syncableNotes.map((note) => {
-        const previous = batch;
-        batch = noteSaveQueue.run(`${uid}:${note.id}`, async () => {
-          await previous;
+      await noteSaveQueue.runBatch(syncableNotes.map((note) => ({
+        key: `${uid}:${note.id}`,
+        save: async () => {
           try {
             await syncNoteToCloud(uid, note, keyPair, deviceIdRef.current);
             trackSealedUpload(uid, note, true);
@@ -688,10 +686,8 @@ function LattisWorkspaceApp() {
             trackSealedUpload(uid, note, false);
             staleKeyError = error;
           }
-        });
-        return batch;
-      });
-      await Promise.all(saves);
+        },
+      })));
       if (staleKeyError) throw staleKeyError;
       setAccount((prev) =>
         prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
