@@ -359,6 +359,52 @@ test('mergeRemoteNoteIdempotent prevents duplicates and keeps newer local edits'
   assert.equal(afterDuplicate.length, 2);
 });
 
+test('cloud refresh preserves a pending sealed edit even if rotation made the cloud row newer', async () => {
+  const { mergeRemoteNoteIdempotent } = await import('./noteSync');
+  const base = createSeedNotes()[0];
+  const local: Note = { ...base, content: 'Pending edit', security: { sealed: true } };
+  const remote: Note = { ...base, updatedAt: local.updatedAt + 5000, security: { sealed: true } };
+  const notes = [local];
+  assert.equal(mergeRemoteNoteIdempotent(notes, remote, true), notes);
+  assert.equal(mergeRemoteNoteIdempotent(notes, remote)[0].content, remote.content);
+});
+
+test('an unsealed upload bypasses the workspace key check but a sealed upload does not', async (t) => {
+  const { auth, syncNoteToCloud } = await import('../services/firebase');
+  const { WorkspaceKeyChangedError } = await import('../services/pqKeyStorage');
+  const base = createSeedNotes()[0];
+  const key = await generatePqWorkspaceKeyPair();
+  await auth.authStateReady();
+  const currentUser = Object.getOwnPropertyDescriptor(auth, 'currentUser')!;
+  Object.defineProperty(auth, 'currentUser', { ...currentUser, value: { uid: 'test', getIdToken: async () => 'test' } });
+  t.after(() => Object.defineProperty(auth, 'currentUser', currentUser));
+
+  const indexedDB = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: {
+    open() {
+      const db = { close() {}, transaction: () => ({ objectStore: () => ({ get: () => request({ keyId: 'current' }) }) }) };
+      return request(db);
+    },
+  } });
+  t.after(() => {
+    if (indexedDB) Object.defineProperty(globalThis, 'indexedDB', indexedDB);
+    else Reflect.deleteProperty(globalThis, 'indexedDB');
+  });
+  function request<T>(result: T) {
+    const pending = { result, onsuccess: () => {} };
+    queueMicrotask(() => pending.onsuccess());
+    return pending;
+  }
+
+  const upload = t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    assert.equal(JSON.parse(String(init?.body)).content, base.content);
+    return new Response(null, { status: 204 });
+  });
+  await syncNoteToCloud('test', { ...base, security: { sealed: false } }, key);
+  await assert.rejects(syncNoteToCloud('test', { ...base, security: { sealed: true } }, key), WorkspaceKeyChangedError);
+  assert.equal(upload.mock.callCount(), 1);
+});
+
 test('sealed cloud sync persists the full PQ envelope, including edits, without plaintext', async () => {
   const { canonicalizeSealedContent, parseCloudNote, serializeNoteForCloud } = await import('./noteSync');
   const keyPair = await generatePqWorkspaceKeyPair();

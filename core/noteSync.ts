@@ -148,11 +148,12 @@ export async function parseCloudNote(
   return note;
 }
 
-export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note): Note[] {
+export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note, hasPendingUpload = false): Note[] {
   const idx = currentNotes.findIndex((n) => n.id === remoteNote.id);
   if (idx === -1) return [remoteNote, ...currentNotes];
   const local = currentNotes[idx];
-  if (local.updatedAt > remoteNote.updatedAt) return currentNotes;
+  if ((hasPendingUpload && local.security.sealed && !local.security.locked) ||
+    local.updatedAt > remoteNote.updatedAt) return currentNotes;
   const keepLocalContent = remoteNote.security.locked && !local.security.locked &&
     local.security.sealed &&
     (!remoteNote.security.cipherPayload ||

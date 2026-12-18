@@ -264,6 +264,30 @@ function LattisWorkspaceApp() {
     loadLocalOtpShares()
   );
   const syncTimersRef = useRef(new Map<string, number>());
+  const [pendingSealedUploads] = useState(() => {
+    try {
+      return new Map<string, number>(JSON.parse(sessionStorage.getItem('lattis-pending-sealed-uploads') ?? '[]'));
+    } catch {
+      return new Map<string, number>();
+    }
+  });
+
+  const trackSealedUpload = useCallback((uid: string, note: Note, uploaded: boolean) => {
+    const id = `${uid}:${note.id}`;
+    const pending = pendingSealedUploads.get(id);
+    if (uploaded) {
+      if (pending === undefined || pending > note.updatedAt) return;
+      pendingSealedUploads.delete(id);
+    } else {
+      if (!note.security.sealed || (pending !== undefined && pending >= note.updatedAt)) return;
+      pendingSealedUploads.set(id, note.updatedAt);
+    }
+    try {
+      sessionStorage.setItem('lattis-pending-sealed-uploads', JSON.stringify([...pendingSealedUploads]));
+    } catch {
+      // Still track pending uploads in this tab when storage is unavailable.
+    }
+  }, [pendingSealedUploads]);
 
   // Async action states
   const [analyzingNoteIds, setAnalyzingNoteIds] = useState<Set<string>>(new Set());
@@ -448,7 +472,7 @@ function LattisWorkspaceApp() {
   }, [showToast]);
 
   const showStaleWorkspaceKeyNotice = useCallback(() => {
-    showToast('The workspace key changed in another tab. Copy any unsaved draft before reloading to resume sealing and syncing sealed notes.', 'warning');
+    showToast('The workspace key changed in another tab. Copy any unsaved draft before reloading, then use Sync Now to retry pending sealed uploads.', 'warning');
   }, [showToast]);
 
   useEffect(() => {
@@ -503,6 +527,8 @@ function LattisWorkspaceApp() {
         emailVerified: Boolean(user.emailVerified),
         syncStatus: 'syncing',
       };
+      const mergeCloudNote = (localNotes: Note[], remoteNote: Note) =>
+        mergeRemoteNoteIdempotent(localNotes, remoteNote, pendingSealedUploads.has(`${user.uid}:${remoteNote.id}`));
       setAccount(nextAccount);
 
       // Start authenticated multi-device WebSocket sync (/ws/sync)
@@ -518,7 +544,7 @@ function LattisWorkspaceApp() {
         onRemoteNoteUpserted: async (row) => {
           const remoteNote = await parseCloudNote(row, keyPair);
           if (revision === authRevision) {
-            setNotes((prev) => mergeRemoteNoteIdempotent(prev, remoteNote));
+            setNotes((prev) => mergeCloudNote(prev, remoteNote));
           }
         },
         onRemoteNoteDeleted: (deletedId) => {
@@ -546,7 +572,7 @@ function LattisWorkspaceApp() {
 
         if (revision !== authRevision) return;
         if (cloudNotes.length > 0) {
-          setNotes((localNotes) => cloudNotes.reduce(mergeRemoteNoteIdempotent, localNotes));
+          setNotes((localNotes) => cloudNotes.reduce(mergeCloudNote, localNotes));
         }
 
         if (cloudBatches.length > 0) {
@@ -578,7 +604,7 @@ function LattisWorkspaceApp() {
       unsub();
       realtimeClientRef.current?.stop();
     };
-  }, [keyPair?.publicKeyFingerprint]);
+  }, [keyPair?.publicKeyFingerprint, pendingSealedUploads]);
 
   // Persist workspace state locally
   useEffect(() => {
@@ -617,6 +643,7 @@ function LattisWorkspaceApp() {
   const scheduleCloudNoteSync = useCallback(
     (note: Note, syncKeyPair = keyPair) => {
       if (!account?.emailVerified || note.security.locked) return;
+      trackSealedUpload(account.uid, note, false);
       const priorTimer = syncTimersRef.current.get(note.id);
       if (priorTimer !== undefined) window.clearTimeout(priorTimer);
       const timer = window.setTimeout(() => {
@@ -624,6 +651,7 @@ function LattisWorkspaceApp() {
         setAccount((prev) => (prev ? { ...prev, syncStatus: 'syncing' } : null));
         syncNoteToCloud(account.uid, note, syncKeyPair, deviceIdRef.current)
           .then(() => {
+            trackSealedUpload(account.uid, note, true);
             setAccount((prev) =>
               prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
             );
@@ -635,17 +663,28 @@ function LattisWorkspaceApp() {
       }, 1200);
       syncTimersRef.current.set(note.id, timer);
     },
-    [account, keyPair, showStaleWorkspaceKeyNotice]
+    [account, keyPair, showStaleWorkspaceKeyNotice, trackSealedUpload]
   );
 
   const handleSyncAllToCloud = async () => {
     if (!account?.emailVerified) return;
     setAccount((prev) => (prev ? { ...prev, syncStatus: 'syncing' } : null));
     try {
-      const syncableNotes = notes.filter((note) => !note.security.locked).slice(0, 50);
+      const isPending = (note: Note) => Number(pendingSealedUploads.has(`${account.uid}:${note.id}`));
+      const syncableNotes = notes.filter((note) => !note.security.locked)
+        .sort((a, b) => isPending(b) - isPending(a)).slice(0, 50);
+      let staleKeyError: WorkspaceKeyChangedError | undefined;
       for (const note of syncableNotes) {
-        await syncNoteToCloud(account.uid, note, keyPair, deviceIdRef.current);
+        try {
+          await syncNoteToCloud(account.uid, note, keyPair, deviceIdRef.current);
+          trackSealedUpload(account.uid, note, true);
+        } catch (error) {
+          if (!(error instanceof WorkspaceKeyChangedError)) throw error;
+          trackSealedUpload(account.uid, note, false);
+          staleKeyError = error;
+        }
       }
+      if (staleKeyError) throw staleKeyError;
       setAccount((prev) =>
         prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
       );
@@ -2346,6 +2385,9 @@ function LattisWorkspaceApp() {
         isOpen={accountModalOpen}
         onClose={() => setAccountModalOpen(false)}
         account={account}
+        hasPendingSealedUploads={Boolean(account && notes.some((note) =>
+          pendingSealedUploads.has(`${account.uid}:${note.id}`)
+        ))}
         pqKeyFingerprint={keyPair?.publicKeyFingerprint || 'Initializing…'}
         activeShares={activeShares}
         authBusy={authBusy}

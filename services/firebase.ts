@@ -93,9 +93,9 @@ export async function syncNoteToCloud(
     }, uid);
     if (!res.ok) throw new Error('Failed to sync note to PostgreSQL.');
   };
-  if (keyPair) await withCurrentWorkspaceKey(keyPair.keyId, upload);
-  else if (note.security.sealed) throw new Error('The workspace key is unavailable.');
-  else await upload();
+  if (!note.security.sealed) return upload();
+  if (!keyPair) throw new Error('The workspace key is unavailable.');
+  return withCurrentWorkspaceKey(keyPair.keyId, upload);
 }
 
 export async function deleteNoteFromCloud(
