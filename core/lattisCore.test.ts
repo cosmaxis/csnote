@@ -8,6 +8,7 @@ import {
 import {
   buildStarknetMerkleBatch,
   generatePqWorkspaceKeyPair,
+  isNoteEligibleForStarknetBatch,
   sealNoteWithPqVault,
   unsealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
@@ -138,6 +139,9 @@ test('a locked note cannot be verified or added to a new integrity batch', async
   assert.equal(result.unavailable, true);
   assert.match(result.reason, /device that can decrypt it/);
   await assert.rejects(buildStarknetMerkleBatch([locked], true), /Seal at least one note/);
+  const mixed = [sealed, { ...locked, id: 'locked' }, { ...note, id: 'unsealed', security: { sealed: false } }];
+  assert.equal(mixed.filter(isNoteEligibleForStarknetBatch).length, 1);
+  assert.equal((await buildStarknetMerkleBatch(mixed, true)).leafCount, 1);
 });
 
 test('computeWordDiff accurately detects grammar edits', () => {

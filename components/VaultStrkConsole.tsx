@@ -29,7 +29,7 @@ import {
   StarknetPqSignatureScheme,
   StrkWalletState,
 } from '../types';
-import { ProofVerificationResult } from '../core/pqVault';
+import { isNoteEligibleForStarknetBatch, ProofVerificationResult } from '../core/pqVault';
 import { SepoliaLiveStatus } from '../services/starknetSepolia';
 import { formatRelativeTime } from './NoteStream';
 import { StarknetLogo } from './BrandIcons';
@@ -111,6 +111,8 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
   const [contractInput, setContractInput] = useState(registryContractAddress);
 
   const sealedNotes = notes.filter((n) => n.security.sealed);
+  const anchorableCount = sealedNotes.filter(isNoteEligibleForStarknetBatch).length;
+  const excludedCount = sealedNotes.length - anchorableCount;
   const unsealedCount = notes.length - sealedNotes.length;
   const latestBatch = batches[0] ?? null;
   const shieldedBalance = wallet.shieldedBalanceStrk ?? 15.0;
@@ -199,7 +201,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
           <button
             type="button"
             onClick={() => setPlainWordsReviewOpen((prev) => !prev)}
-            disabled={isAnchoring || sealedNotes.length === 0}
+            disabled={isAnchoring || anchorableCount === 0}
             className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
           >
             {isAnchoring ? (
@@ -331,7 +333,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
           </div>
         </section>
         {/* Bramble-Inspired "Plain Words" Clear Signing Review Drawer */}
-        {plainWordsReviewOpen && sealedNotes.length > 0 && (
+        {plainWordsReviewOpen && anchorableCount > 0 && (
           <section
             aria-label="Plain Words Starknet Transaction Review"
             className="p-5 rounded-xl bg-[var(--accent-muted)]/45 border border-[var(--accent)]/40 space-y-4"
@@ -352,8 +354,13 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
               <div className="p-3 rounded-lg bg-[var(--surface-base)] border border-[var(--border-subtle)]">
                 <div className="text-[11px] text-[var(--content-tertiary)]">What You Are Approving</div>
                 <p className="mt-1 text-[var(--content-primary)] leading-relaxed">
-                  Anchor <strong>{sealedNotes.length} sealed note hashes</strong> into a single ZK-STARK Merkle root. Zero plaintext leaves this device.
+                  Anchor <strong>{anchorableCount} sealed note hashes</strong> into a single ZK-STARK Merkle root. Zero plaintext leaves this device.
                 </p>
+                {excludedCount > 0 && (
+                  <p className="mt-1 text-[var(--content-secondary)]">
+                    Excludes {excludedCount} sealed {excludedCount === 1 ? 'note' : 'notes'} without a verifiable digest on this device.
+                  </p>
+                )}
               </div>
               <div className="p-3 rounded-lg bg-[var(--surface-base)] border border-[var(--border-subtle)]">
                 <div className="text-[11px] text-[var(--content-tertiary)]">Exact Fee &amp; Paymaster</div>
