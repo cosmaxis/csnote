@@ -1,0 +1,178 @@
+<div align="center">
+
+# Cosmaxis Lattis
+
+**Post-quantum knowledge engine · Sub-5ms local search · Approval-first AI · Starknet integrity**
+
+[![Phase 1](https://img.shields.io/badge/Phase_1-Production_Ready-22c55e?style=flat-square)](#roadmap)
+[![PQ Crypto](https://img.shields.io/badge/Crypto-ML--KEM--768_%2B_SLH--DSA-10b981?style=flat-square)](#security--cryptography)
+[![Database](https://img.shields.io/badge/DB-Cloud_SQL_PostgreSQL_%2B_R2-3b82f6?style=flat-square)](#architecture)
+[![Starknet](https://img.shields.io/badge/Starknet-Sepolia_Live_RPC-8b5cf6?style=flat-square)](#roadmap)
+[![Tests](https://img.shields.io/badge/Core_Tests-14%2F14_Passing-0ea5e9?style=flat-square)](#quick-start)
+
+[Features](#features) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Shortcuts](#shortcuts--interactions) · [API](#api) · [Roadmap](#roadmap)
+
+</div>
+
+---
+
+## Features
+
+| Area | Capability |
+|---|---|
+| **Memory Dashboard** | Activity timeline (Today / Yesterday / Earlier), 7-day pulse, *Where You Left Off* anchor, Action-First Triage, drag-and-drop category folders |
+| **Smart View & Editor** | Auto-renders Markdown headings, clickable checklists, bold/links + **fence-free code auto-detection** (Rust, Cairo, SQL, Python, TS, JSON, Bash). **Cursor-style inline `Tab` ghost autocomplete** in Write mode (`0px` shift) |
+| **Fast UX** | **Highlight-to-Copy** + `+ Task` popover, **Right-Click menus** (tags, notes, categories), icon category picker, drag-to-reorder & drag-to-file, dark/light themes |
+| **Lattis Search (`⌘K`)** | In-memory hybrid engine (`< 5ms`): Prefix Trie + Inverted Index + Trigrams + BM25F + typo tolerance + operators (`cat:`, `tag:`, `is:pinned`, `pq:sealed`, `status:raw`) |
+| **AI Review Inbox** | Zero silent edits — inline diff, retry/refine with custom instruction, field checkboxes, one-click **Approve All** + **Undo**. Supports **Cosmaxis OmniRoute**, Gemini, OpenAI, Anthropic, OpenRouter, **BYOK/BYOP**, or **100% AI Off** |
+| **PQ Vault & Sharing** | Client-side **NIST FIPS 203 ML-KEM-768 + FIPS 205 SLH-DSA + AES-256-GCM** sealing, Starknet Merkle root batching & 1-bit tamper check, **6-digit OTP** encrypted note sharing |
+| **Cloud & Real-Time** | Google Auth, **Cloud SQL PostgreSQL** (`Drizzle ORM`), **WebSocket sync (`/ws/sync`)**, Cloudflare R2 / S3 blob tiering (`>16KB`) |
+
+---
+
+## Architecture
+
+<details open>
+<summary><b>System Diagram (Click to toggle)</b></summary>
+
+```mermaid
+flowchart LR
+  subgraph Client["Local-First Web Client (React 19 + Vite)"]
+    UI["Memory Deck · Smart View · AI Inbox"]
+    Search["Lattis Search (<5ms BM25F + Fuzzy)"]
+    PQ["PQ Vault (ML-KEM-768 + SLH-DSA + AES-256-GCM)"]
+  end
+
+  subgraph Server["Express API & Real-Time Gateway (server.ts)"]
+    API["/api/notes · /api/shares · /api/ai/* · /api/starknet/*"]
+    WS["WebSocket Sync (/ws/sync)"]
+  end
+
+  subgraph Infra["Persistence · AI · Web3"]
+    PG[("Cloud SQL PostgreSQL\n(Drizzle ORM)")]
+    R2[("R2 / S3 Blob Tier\n(>16KB ciphertexts)")]
+    AI["OmniRoute / Gemini / BYOK"]
+    STRK["Starknet Sepolia RPC\n(Merkle Roots & STRK)"]
+  end
+
+  UI --> Search
+  UI --> PQ
+  PQ -->|"Encrypted payloads"| API
+  UI <-->|"Live deltas"| WS
+  API --> PG
+  API --> R2
+  API -->|"Stateless"| AI
+  API --> STRK
+```
+
+</details>
+
+---
+
+## Quick Start
+
+```bash
+npm install
+npm run dev          # Express + Vite + WebSocket on http://localhost:3000
+```
+
+| Command | Action |
+|---|---|
+| `npm run dev` | Start full-stack server + client (`:3000`) |
+| `npm run build` | Production bundle (`dist/`) |
+| `npm run lint` | Strict TypeScript check (`tsc --noEmit`) |
+| `npx tsx --test core/lattisCore.test.ts` | Run all 14 core engine & crypto tests |
+
+<details>
+<summary><b>Environment Variables (<code>.env.example</code>)</b></summary>
+
+```env
+# AI Providers (server-side only — never exposed to browser)
+OMNIROUTE_API_KEY=
+GEMINI_API_KEY=
+
+# Optional Starknet Sepolia custom JSON-RPC endpoint
+STARKNET_SEPOLIA_RPC_URL=
+
+# Optional Cloudflare R2 / S3 object storage (>16KB note blob tiering)
+R2_ENDPOINT=
+R2_BUCKET=
+R2_REGION=auto
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+```
+
+</details>
+
+---
+
+## Shortcuts & Interactions
+
+<details>
+<summary><b>Keyboard, Selection & Right-Click Reference</b></summary>
+
+| Gesture / Key | Action |
+|---|---|
+| `N` | Quick Capture brain-dump |
+| `⌘K` / `Ctrl+K` | Lattis Search + AI Q&A command palette |
+| `Tab` / `→` | Accept inline ghost word suggestion (Write mode) |
+| `Alt+]` / `Alt+[` | Cycle alternative word suggestions |
+| **Highlight text** | Floating **Copy** & **+ Task** bar |
+| **Right-click `#tag`** | Filter, Copy, or Delete `#tag` from all notes |
+| **Right-click note** | Pin, Move Category, PQ Encrypt, Share OTP, Copy, Delete |
+| **Drag note** | Reorder list or drop onto Sidebar / Dashboard folders |
+
+</details>
+
+---
+
+## Security & Cryptography
+
+- **Encryption**: Local **ML-KEM-768 (FIPS 203)** key encapsulation + **AES-256-GCM** payload encryption (`@noble/post-quantum` + Web Crypto).
+- **Signatures & Integrity**: **SLH-DSA (FIPS 205)** signatures + SHA-256 Merkle batch verification on Starknet Sepolia.
+- **Key Hygiene**: Server secrets stay in `process.env`; BYOK keys live only in tab-scoped `sessionStorage` (cleared on tab close).
+
+---
+
+## API
+
+<details>
+<summary><b>Core REST & WebSocket Endpoints</b></summary>
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | Engine, DB, WebSocket, AI & Starknet status |
+| `GET/POST/DELETE /api/notes` | Authenticated note sync (PostgreSQL + R2) |
+| `POST /api/ai/analyze` | Stateless grammar, formatting, category & summary proposal |
+| `POST /api/ai/ask` | Grounded Q&A across workspace notes |
+| `GET/POST/DELETE /api/shares` | 6-digit OTP encrypted note shares |
+| `GET/POST /api/starknet/*` | Live Sepolia RPC status, balance & Merkle batches |
+| `WS /ws/sync` | Real-time multi-device delta sync |
+
+</details>
+
+---
+
+## Roadmap
+
+### Phase 1 — Production Web & Cloud Backend *(Complete)*
+- [x] Memory & Activity Timeline Dashboard + Action-First Triage
+- [x] Smart View (auto Markdown + clickable checklists + fence-free code highlighting)
+- [x] Cursor-style inline `Tab` ghost autocomplete (`0px` layout shift)
+- [x] Highlight-to-Copy popover, Right-Click menus, Icon category picker, Drag & Drop
+- [x] Custom `< 5ms` Lattis Search engine (`BM25F` + trigrams + fuzzy + operators)
+- [x] Dedicated AI Review Inbox (diff, instruction refine, batch approve + Undo, OmniRoute / BYOK / AI Off)
+- [x] Real NIST FIPS 203 ML-KEM-768 + FIPS 205 SLH-DSA PQ Vault + 6-digit OTP sharing
+- [x] Cloud SQL PostgreSQL (`Drizzle ORM`), Google Auth, WebSocket sync, R2 blob tiering
+- [x] Live Starknet Sepolia Testnet RPC, wallet connect & Merkle batch verification
+
+### Phase 2 — Native Rust Core (`lattis-core`) & Desktop *(Next)*
+- [ ] Port core search, CRDT (`loro`), and PQ crypto to Rust (`wasm-bindgen`)
+- [ ] Ship Tauri v2 native desktop apps (macOS, Windows, Linux)
+- [ ] Release standalone native CLI (`lattis capture`, `lattis search`, `lattis seal`)
+- [ ] Deploy regional Rust Edge Sync Gateway (QUIC / WebSockets `< 120ms` p95)
+
+### Phase 3 — Native Mobile & Starknet Mainnet *(Planned)*
+- [ ] Native iOS (SwiftUI) & Android (Kotlin/Compose) via UniFFI bindings to `lattis-core`
+- [ ] Deploy audited Cairo `LattisIntegrityRegistry` & `LattisAIComputeBilling` on Starknet Mainnet
+- [ ] Live SNIP-29 Paymaster gasless anchoring & post-quantum Account Abstraction
