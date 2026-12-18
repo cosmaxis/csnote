@@ -596,7 +596,7 @@ async function startServer() {
         aiStatus: typeof body.aiStatus === 'string' ? body.aiStatus : 'organized',
         sortRank: typeof body.sortRank === 'number' ? body.sortRank : null,
         sealed,
-        contentDigest: typeof body.contentDigest === 'string' && /^[a-f0-9]{64}$/i.test(body.contentDigest) ? body.contentDigest : null,
+        contentDigest: !sealed && typeof body.contentDigest === 'string' ? body.contentDigest : null,
       });
 
       const originDeviceId = String(req.header('x-lattis-device-id') || '').trim() || undefined;

@@ -136,6 +136,7 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
       summary: '',
       category: 'Uncategorized',
       tags: [],
+      contentDigest: null,
     } : row);
   } catch (error) {
     console.error('PostgreSQL listNotesForUid failed:', error);

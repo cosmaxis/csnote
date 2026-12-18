@@ -360,6 +360,7 @@ test('sealed cloud sync persists the full PQ envelope, including edits, without 
     summary: 'Edited private summary marker',
   };
   const payload = await serializeNoteForCloud(note, keyPair);
+  assert.equal(payload.contentDigest, null);
   const wire = JSON.stringify(payload);
   for (const value of [note.title, 'Private note body marker', base.summary, note.summary]) {
     assert.ok(!wire.includes(value));
@@ -379,6 +380,7 @@ test('sealed cloud sync persists the full PQ envelope, including edits, without 
   const otherKey = await generatePqWorkspaceKeyPair();
   const locked = await parseCloudNote(row, otherKey);
   assert.equal(locked.security.locked, true);
+  assert.equal(locked.security.contentDigest, undefined);
   assert.equal(locked.content, '');
   assert.equal(locked.security.cipherPayload, restored.security.cipherPayload);
   assert.equal(canonicalizeSealedContent(note.content), null);
@@ -540,7 +542,6 @@ test('workspacePortability exports & imports JSON and Markdown while excluding t
   assert.ok(importedSingle.tags.includes('security'));
   assert.ok(importedSingle.tags.includes('ops'));
 });
-
 
 
 

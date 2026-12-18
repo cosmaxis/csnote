@@ -66,7 +66,7 @@ export async function serializeNoteForCloud(note: Note, keyPair: PqKeyPairMeta |
     aiStatus: note.aiStatus,
     sortRank: note.sortRank ?? null,
     sealed,
-    contentDigest: security.contentDigest ?? null,
+    contentDigest: sealed ? null : security.contentDigest ?? null,
   };
 }
 
@@ -97,13 +97,13 @@ export async function parseCloudNote(
       ...envelope,
       sealed,
       locked: sealed || undefined,
-      contentDigest: typeof data.contentDigest === 'string' ? data.contentDigest : undefined,
+      contentDigest: !sealed && typeof data.contentDigest === 'string' ? data.contentDigest : undefined,
     },
   };
   if (envelope && keyPair) {
     try {
       const clear = await unsealNoteWithPqVault(envelope, keyPair);
-      return {
+      const decrypted = {
         ...note,
         title: clear.title,
         content: clear.content,
@@ -112,7 +112,10 @@ export async function parseCloudNote(
         category: Object.values(NoteCategory).includes(clear.category as NoteCategory)
           ? clear.category as NoteCategory
           : NoteCategory.UNCATEGORIZED,
-        security: { ...note.security, locked: undefined },
+      };
+      return {
+        ...decrypted,
+        security: { ...note.security, locked: undefined, contentDigest: await computeCanonicalNoteDigest(decrypted) },
       };
     } catch {
       // A different device's key cannot decrypt this note.
@@ -129,8 +132,9 @@ export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note
   const keepLocalContent = remoteNote.security.locked && !local.security.locked &&
     local.security.sealed &&
     (!remoteNote.security.cipherPayload ||
-      (!!local.security.contentDigest &&
-        local.security.contentDigest === remoteNote.security.contentDigest));
+      (local.security.cipherPayload === remoteNote.security.cipherPayload &&
+        local.security.ivBase64 === remoteNote.security.ivBase64 &&
+        local.security.kemCiphertext === remoteNote.security.kemCiphertext));
   const next = [...currentNotes];
   next[idx] = keepLocalContent ? {
     ...remoteNote,
