@@ -8,6 +8,13 @@
       "when": 1797585706801,
       "tag": "0000_clear_night_nurse",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797591028770,
+      "tag": "0001_user_scoped_notes_and_trash",
+      "breakpoints": true
     }
   ]
 }

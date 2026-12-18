@@ -1,6 +1,7 @@
 import crypto from 'crypto';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, lte, or } from 'drizzle-orm';
 import { sealedRowForDownload } from '../../core/noteSync.ts';
+import { TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
 import { db } from './index.ts';
 import { blobObjects, notes, otpShares, starknetBatches, users } from './schema.ts';
 import {
@@ -73,11 +74,13 @@ export interface PersistedNoteInput {
   sortRank?: number | null;
   sealed: boolean;
   contentDigest?: string | null;
+  deletedAt?: Date | null;
 }
 
 export async function listNotesForUid(uid: string, limitCount = 100) {
   try {
-    const rows = await db
+    const cutoff = new Date(Date.now() - TRASH_RETENTION_MS);
+    const visibleNotesQuery = db
       .select({
         id: notes.id,
         title: notes.title,
@@ -94,12 +97,20 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
         blobTier: notes.blobTier,
         createdAt: notes.createdAt,
         updatedAt: notes.updatedAt,
+        deletedAt: notes.deletedAt,
+        trashStateKnown: notes.trashStateKnown,
       })
       .from(notes)
       .innerJoin(users, eq(notes.userId, users.id))
-      .where(eq(users.uid, uid))
+      .where(and(eq(users.uid, uid), or(isNull(notes.deletedAt), gt(notes.deletedAt, cutoff))))
       .orderBy(desc(notes.updatedAt))
       .limit(Math.min(200, Math.max(1, limitCount)));
+    const expiredTrashQuery = db
+      .select({ id: notes.id, deletedAt: notes.deletedAt, updatedAt: notes.updatedAt })
+      .from(notes)
+      .innerJoin(users, eq(notes.userId, users.id))
+      .where(and(eq(users.uid, uid), lte(notes.deletedAt, cutoff)));
+    const [rows, expiredTrash] = await Promise.all([visibleNotesQuery, expiredTrashQuery]);
 
     // Hydrate any offloaded blobs transparently from R2/S3 or pg_blob_store
     const hydrated = await Promise.all(
@@ -130,9 +141,11 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
       })
     );
 
-    return hydrated.map(({ row, contentAvailable }) =>
-      row.sealed ? sealedRowForDownload(row, contentAvailable) : row
-    );
+    const downloaded = hydrated.map(({ row, contentAvailable }) => {
+      const visible = row.sealed ? sealedRowForDownload(row, contentAvailable) : row;
+      return noteSyncPayload(visible);
+    });
+    return { notes: downloaded, expiredTrash };
   } catch (error) {
     console.error('PostgreSQL listNotesForUid failed:', error);
     throw new Error('Failed to load synced notes. Please try again later.', { cause: error });
@@ -206,9 +219,11 @@ export async function upsertNoteForUid(
         contentDigest: note.contentDigest ? String(note.contentDigest).slice(0, 128) : null,
         blobKey,
         blobTier,
+        deletedAt: note.deletedAt,
+        trashStateKnown: note.deletedAt !== undefined,
       })
       .onConflictDoUpdate({
-        target: notes.id,
+        target: [notes.userId, notes.id],
         set: {
           title: String(note.title || '').slice(0, 240),
           content: inlineContent,
@@ -223,19 +238,25 @@ export async function upsertNoteForUid(
           blobKey,
           blobTier,
           updatedAt: new Date(),
+          deletedAt: note.deletedAt,
+          trashStateKnown: note.deletedAt === undefined ? undefined : true,
         },
-        where: eq(notes.userId, userRow.id),
       })
       .returning();
 
-    return {
+    return noteSyncPayload({
       ...saved,
       content: fullContent,
-    };
+    });
   } catch (error) {
     console.error('PostgreSQL upsertNoteForUid failed:', error);
     throw new Error('Failed to sync note to database.', { cause: error });
   }
+}
+
+function noteSyncPayload<T extends { deletedAt: Date | null; trashStateKnown: boolean }>(row: T) {
+  const { trashStateKnown, ...note } = row;
+  return { ...note, deletedAt: note.deletedAt ?? (trashStateKnown ? null : undefined) };
 }
 
 export async function deleteNoteForUid(uid: string, noteId: string) {

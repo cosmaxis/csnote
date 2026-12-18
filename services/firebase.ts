@@ -66,14 +66,21 @@ export async function registerOrUpdateUserProfile(
   }
 }
 
-export async function loadUserSyncedNotes(uid: string, keyPair: PqKeyPairMeta | null): Promise<Note[]> {
+export async function loadUserSyncedNotes(uid: string, keyPair: PqKeyPairMeta | null) {
   const res = await authFetch('/api/notes', { method: 'GET' }, uid);
   if (!res.ok) {
     throw new Error('Failed to load synced notes from PostgreSQL.');
   }
   const payload = await res.json();
   const rows = Array.isArray(payload.notes) ? payload.notes : [];
-  return Promise.all(rows.map((data: Record<string, unknown>) => parseCloudNote(data, keyPair)));
+  const notes = await Promise.all<Note>(rows.map((data: Record<string, unknown>) => parseCloudNote(data, keyPair)));
+  const expiredTrash = (Array.isArray(payload.expiredTrash) ? payload.expiredTrash : [])
+    .flatMap((row: { id?: unknown; updatedAt?: unknown }) => {
+      if (typeof row?.id !== 'string' || typeof row.updatedAt !== 'string') return [];
+      const updatedAt = Date.parse(row.updatedAt);
+      return Number.isFinite(updatedAt) ? [{ id: row.id, updatedAt }] : [];
+    });
+  return { notes, expiredTrash };
 }
 
 export async function syncNoteToCloud(
@@ -99,14 +106,14 @@ export async function syncNoteToCloud(
 }
 
 export async function deleteNoteFromCloud(
-  _uid: string,
+  uid: string,
   noteId: string,
   deviceId?: string
 ): Promise<void> {
   const safeId = encodeURIComponent(noteId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128));
   const headers: Record<string, string> = {};
   if (deviceId) headers['x-lattis-device-id'] = deviceId;
-  const res = await authFetch(`/api/notes/${safeId}`, { method: 'DELETE', headers });
+  const res = await authFetch(`/api/notes/${safeId}`, { method: 'DELETE', headers }, uid);
   if (!res.ok) {
     throw new Error('Failed to delete note from PostgreSQL.');
   }
@@ -253,5 +260,4 @@ export async function revokeOtpShare(
 }
 
 // Backwards-compatible aliases
-export const deleteNoteFromFirestore = deleteNoteFromCloud;
 export const saveOtpShareToFirestore = saveOtpShareToCloud;

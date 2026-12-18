@@ -5,21 +5,14 @@ export interface RealtimeSyncCallbacks {
   onStatusChange: (status: 'disconnected' | 'connecting' | 'connected', connectedDevices: number) => void;
   onRemoteNoteUpserted: (note: Record<string, unknown>) => Promise<void>;
   onRemoteNoteDeleted: (noteId: string) => void;
+  onReconnect?: () => void;
   onRemoteBatchAnchored: (batch: StarknetIntegrityBatch) => void;
 }
 
-const DEVICE_ID_KEY = 'cosmaxis-lattis-device-id-v1';
+const deviceId = `web_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 
 export function getClientDeviceId(): string {
-  try {
-    const existing = sessionStorage.getItem(DEVICE_ID_KEY);
-    if (existing) return existing;
-    const next = `web_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
-    sessionStorage.setItem(DEVICE_ID_KEY, next);
-    return next;
-  } catch {
-    return `web_${Math.random().toString(36).slice(2, 10)}`;
-  }
+  return deviceId;
 }
 
 /**
@@ -32,6 +25,7 @@ export class RealtimeSyncClient {
   private pingTimer: number | null = null;
   private attempts = 0;
   private closedManually = false;
+  private hasConnected = false;
   private readonly deviceId: string;
   private readonly callbacks: RealtimeSyncCallbacks;
 
@@ -106,6 +100,8 @@ export class RealtimeSyncClient {
 
           if (msg.type === 'sync:ready') {
             this.callbacks.onStatusChange('connected', Number(msg.connectedDevices || 1));
+            if (this.hasConnected) this.callbacks.onReconnect?.();
+            this.hasConnected = true;
           } else if (msg.type === 'presence:updated') {
             this.callbacks.onStatusChange(
               'connected',

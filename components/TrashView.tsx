@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Trash2, RotateCcw, AlertTriangle, Clock } from 'lucide-react';
 import { Note } from '../types';
+import { TRASH_RETENTION_DAYS } from '../core/trashRetention';
 import { CategoryIcon } from './BrandIcons';
 import { formatRelativeTime } from './NoteStream';
 
@@ -12,8 +13,6 @@ interface TrashViewProps {
   onEmptyTrash: () => void;
 }
 
-const RETENTION_DAYS = 30;
-
 export const TrashView: React.FC<TrashViewProps> = ({
   trashedNotes,
   onRestoreNote,
@@ -24,6 +23,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
   const [confirmEmpty, setConfirmEmpty] = useState(false);
 
   const sorted = [...trashedNotes].sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
+  const restorableCount = sorted.filter((note) => !note.security.locked).length;
 
   return (
     <div className="flex flex-col h-full bg-[var(--surface-base)] overflow-y-auto">
@@ -36,7 +36,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
             </h1>
           </div>
           <p className="text-xs text-[var(--content-secondary)] mt-0.5">
-            Deleted notes stay recoverable for {RETENTION_DAYS} days before permanent purge.
+            Deleted notes can be restored for {TRASH_RETENTION_DAYS} days.
           </p>
         </div>
 
@@ -45,10 +45,12 @@ export const TrashView: React.FC<TrashViewProps> = ({
             <button
               type="button"
               onClick={onRestoreAll}
+              disabled={restorableCount === 0}
+              title={restorableCount === 0 ? 'Restore sealed notes on a device with their key' : undefined}
               className="h-9 px-3.5 rounded-lg bg-[var(--action-approve)] hover:bg-[var(--action-approve-hover)] text-[var(--action-approve-text)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Restore All ({sorted.length})
+              Restore All ({restorableCount})
             </button>
 
             {confirmEmpty ? (
@@ -101,7 +103,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
             {sorted.map((note) => {
               const deletedAt = note.deletedAt ?? Date.now();
               const elapsedDays = Math.floor((Date.now() - deletedAt) / 86_400_000);
-              const daysLeft = Math.max(1, RETENTION_DAYS - elapsedDays);
+              const daysLeft = Math.max(1, TRASH_RETENTION_DAYS - elapsedDays);
 
               return (
                 <div
@@ -137,6 +139,8 @@ export const TrashView: React.FC<TrashViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onRestoreNote(note.id)}
+                      disabled={note.security.locked}
+                      title={note.security.locked ? 'Restore this note on a device with its key' : undefined}
                       className="h-8 px-3 rounded-lg bg-[var(--action-approve)] hover:bg-[var(--action-approve-hover)] text-[var(--action-approve-text)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />

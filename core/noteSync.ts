@@ -87,6 +87,7 @@ export async function serializeNoteForCloud(note: Note, keyPair: PqKeyPairMeta |
     pinned: note.pinned,
     aiStatus: note.aiStatus,
     sortRank: note.sortRank ?? null,
+    deletedAt: note.deletedAt ?? null,
     sealed,
     contentDigest: sealed ? null : security.contentDigest ?? null,
   };
@@ -100,6 +101,7 @@ export async function parseCloudNote(
   const envelope = sealed ? decodeSealedNote(data.content) : null;
   const legacy = sealed && !envelope && data.legacyUnencrypted === true;
   const readable = !sealed || legacy;
+  const deletedAt = typeof data.deletedAt === 'string' ? Date.parse(data.deletedAt) : data.deletedAt;
   const note: Note = {
     id: String(data.id || `note-${now}`),
     title: !readable ? 'Locked note' : typeof data.title === 'string' ? data.title : '',
@@ -117,6 +119,9 @@ export async function parseCloudNote(
     sortRank: typeof data.sortRank === 'number' ? data.sortRank : undefined,
     createdAt: data.createdAt ? new Date(String(data.createdAt)).getTime() : now,
     updatedAt: data.updatedAt ? new Date(String(data.updatedAt)).getTime() : now,
+    ...(data.deletedAt !== undefined && {
+      deletedAt: typeof deletedAt === 'number' && Number.isFinite(deletedAt) ? deletedAt : undefined,
+    }),
     security: {
       ...envelope,
       sealed,
@@ -148,6 +153,38 @@ export async function parseCloudNote(
   return note;
 }
 
+export function createReconnectNoteDownload<T extends { id: string }, U extends { id: string }>() {
+  const pendingDeletes = new Set<Set<string>>();
+  return {
+    recordDeletion(id: string) {
+      for (const deleted of pendingDeletes) deleted.add(id);
+    },
+    async load(
+      download: () => Promise<{ notes: T[]; expiredTrash: U[] }>,
+      apply: (snapshot: { notes: T[]; expiredTrash: U[] }) => void,
+    ) {
+      const deleted = new Set<string>();
+      pendingDeletes.add(deleted);
+      try {
+        const { notes, expiredTrash } = await download();
+        apply({
+          notes: notes.filter((note) => !deleted.has(note.id)),
+          expiredTrash: expiredTrash.filter((note) => !deleted.has(note.id)),
+        });
+      } finally {
+        pendingDeletes.delete(deleted);
+      }
+    },
+  };
+}
+
+export function removeExpiredCloudNotes(
+  notes: Note[], expiredTrash: { id: string; updatedAt: number }[]
+): Note[] {
+  const expiredAt = new Map(expiredTrash.map(({ id, updatedAt }) => [id, updatedAt]));
+  return notes.filter((note) => note.updatedAt > (expiredAt.get(note.id) ?? -Infinity));
+}
+
 export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note, pendingUpdatedAt?: number): Note[] {
   const idx = currentNotes.findIndex((n) => n.id === remoteNote.id);
   if (idx === -1) return [remoteNote, ...currentNotes];
@@ -163,6 +200,7 @@ export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note
         local.security.kemCiphertext === remoteNote.security.kemCiphertext));
   const next = [...currentNotes];
   next[idx] = keepLocalContent ? {
+    ...local,
     ...remoteNote,
     title: local.title,
     content: local.content,
@@ -170,7 +208,6 @@ export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note
     category: local.category,
     tags: local.tags,
     security: local.security,
-    deletedAt: local.deletedAt,
   } : { ...local, ...remoteNote };
   return next;
 }

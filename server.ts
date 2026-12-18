@@ -633,8 +633,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const uid = req.user!.uid;
       const email = req.user!.email ?? '';
       await upsertUserRecord({ uid, email });
-      const rows = await listNotesForUid(uid, 100);
-      res.json({ notes: rows });
+      res.json(await listNotesForUid(uid, 100));
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Failed to load synced notes.';
       res.status(500).json({ error: message });
@@ -653,6 +652,11 @@ export function createApp(options: CreateAppOptions = {}) {
 
       const body = req.body ?? {};
       const sealed = Boolean(body.sealed);
+      const deletedAt = typeof body.deletedAt === 'number' ? new Date(body.deletedAt) : undefined;
+      if (body.deletedAt != null && (!deletedAt || !Number.isFinite(deletedAt.getTime()))) {
+        res.status(400).json({ error: 'deletedAt must be a valid Unix timestamp in milliseconds or null.' });
+        return;
+      }
       const content = sealed
         ? canonicalizeSealedContent(body.content)
         : typeof body.content === 'string' ? body.content : '';
@@ -672,6 +676,7 @@ export function createApp(options: CreateAppOptions = {}) {
         sortRank: typeof body.sortRank === 'number' ? body.sortRank : null,
         sealed,
         contentDigest: !sealed && typeof body.contentDigest === 'string' ? body.contentDigest : null,
+        deletedAt: body.deletedAt === null ? null : deletedAt,
       });
 
       const originDeviceId = String(req.header('x-lattis-device-id') || '').trim() || undefined;

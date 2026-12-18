@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   LattisSearchEngine,
   damerauLevenshtein,
@@ -15,6 +17,7 @@ import {
 } from './pqVault';
 import { computeWordDiff } from './diffUtils';
 import { createSeedNotes } from './seedWorkspace';
+import { NoteSaveQueue } from './noteSaveQueue';
 import { decryptOtpShare, encryptNoteForOtpShare, generateOtpCode } from './otpShare';
 import { applyWordSuggestion, computeInlineGhostCompletion, getWordSuggestions } from './wordSuggest';
 import {
@@ -357,6 +360,153 @@ test('mergeRemoteNoteIdempotent prevents duplicates and keeps newer local edits'
   assert.equal(afterInsert.length, 2);
   const afterDuplicate = mergeRemoteNoteIdempotent(afterInsert, brandNew);
   assert.equal(afterDuplicate.length, 2);
+});
+
+test('cloud note sync keeps Trash and restore state through hydration and remote updates', async () => {
+  const { mergeRemoteNoteIdempotent, parseCloudNote, serializeNoteForCloud } = await import('./noteSync');
+  const base = createSeedNotes()[0];
+  const deletedAt = base.updatedAt + 1000;
+  const payload = await serializeNoteForCloud({ ...base, deletedAt }, null);
+  assert.equal(payload.deletedAt, deletedAt);
+
+  const trashed = await parseCloudNote({
+    ...base, ...payload, deletedAt: new Date(deletedAt).toISOString(), updatedAt: new Date(deletedAt).toISOString(),
+  }, null);
+  assert.equal(trashed.deletedAt, deletedAt);
+  assert.equal(mergeRemoteNoteIdempotent([base], trashed)[0].deletedAt, deletedAt);
+
+  const legacy = await parseCloudNote({
+    ...base, updatedAt: new Date(deletedAt + 1000).toISOString(),
+  }, null);
+  assert.equal(mergeRemoteNoteIdempotent([trashed], legacy)[0].deletedAt, deletedAt);
+
+  const restorePayload = await serializeNoteForCloud(base, null);
+  assert.equal(restorePayload.deletedAt, null);
+  const restored = await parseCloudNote({
+    ...base, ...restorePayload, updatedAt: new Date(deletedAt + 1000).toISOString(),
+  }, null);
+  assert.equal(mergeRemoteNoteIdempotent([trashed], restored)[0].deletedAt, undefined);
+
+  const localSealed = { ...trashed, security: { sealed: true } };
+  const remoteLocked = { ...restored, content: '', security: { sealed: true, locked: true } };
+  const merged = mergeRemoteNoteIdempotent([localSealed], remoteLocked)[0];
+  assert.equal(merged.content, localSealed.content);
+  assert.equal(merged.deletedAt, undefined);
+});
+
+test('expired cloud Trash removes a stale active copy without removing a newer restore', async () => {
+  const { removeExpiredCloudNotes } = await import('./noteSync');
+  const stale = createSeedNotes()[0];
+  const restored = { ...stale, updatedAt: stale.updatedAt + 2000 };
+  const unrelated = { ...stale, id: 'other-note' };
+  const expiredTrash = [{ id: stale.id, updatedAt: stale.updatedAt + 1000 }];
+  assert.deepEqual(removeExpiredCloudNotes([stale, unrelated], expiredTrash), [unrelated]);
+  assert.deepEqual(removeExpiredCloudNotes([restored, unrelated], expiredTrash), [restored, unrelated]);
+});
+
+test('reconnect hydration cannot reinsert a note permanently deleted during the download', async () => {
+  const { createReconnectNoteDownload, mergeRemoteNoteIdempotent } = await import('./noteSync');
+  const reconnect = createReconnectNoteDownload<Note, { id: string; updatedAt: number }>();
+  const [deleted, kept] = createSeedNotes();
+  let local = [deleted];
+  let finishDownload!: (snapshot: { notes: Note[]; expiredTrash: [] }) => void;
+  const pending = new Promise<{ notes: Note[]; expiredTrash: [] }>((resolve) => { finishDownload = resolve; });
+  const apply = ({ notes }: { notes: Note[] }) => {
+    local = notes.reduce((current, remote) => mergeRemoteNoteIdempotent(current, remote), local);
+  };
+
+  const refreshing = reconnect.load(() => pending, apply);
+  reconnect.recordDeletion(deleted.id);
+  local = local.filter((note) => note.id !== deleted.id);
+  finishDownload({ notes: [deleted, kept], expiredTrash: [] });
+  await refreshing;
+  assert.deepEqual(local, [kept]);
+
+  await reconnect.load(async () => ({ notes: [deleted], expiredTrash: [] }), apply);
+  assert.deepEqual(local, [deleted, kept]);
+});
+
+test('note saves debounce independently and do not overtake an in-flight save of the same note', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const queue = new NoteSaveQueue(1200);
+  const calls: string[] = [];
+  let finishFirstSave!: () => void;
+  const firstSave = new Promise<void>((resolve) => { finishFirstSave = resolve; });
+
+  queue.schedule('a', async () => {
+    calls.push('a first');
+    await firstSave;
+  });
+  t.mock.timers.tick(1200);
+  await Promise.resolve();
+  queue.schedule('a', async () => { calls.push('a discarded draft'); });
+  queue.schedule('a', async () => { calls.push('a latest'); });
+  queue.schedule('b', async () => { calls.push('b'); });
+  t.mock.timers.tick(1200);
+  await Promise.resolve();
+  assert.deepEqual(calls, ['a first', 'b']);
+
+  finishFirstSave();
+  await queue.run('a', async () => { calls.push('a after save'); });
+  assert.deepEqual(calls, ['a first', 'b', 'a latest', 'a after save']);
+
+  queue.schedule('a', async () => { calls.push('a pending trash save'); });
+  await queue.run('a', async () => { calls.push('a delete'); });
+  t.mock.timers.tick(1200);
+  await Promise.resolve();
+  assert.deepEqual(calls, ['a first', 'b', 'a latest', 'a after save', 'a delete']);
+});
+
+test('Sync Now reports an earlier upload failure without dropping later pending edits', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const queue = new NoteSaveQueue(1200);
+  const uploads: string[] = [];
+  const offline = new Error('First upload failed');
+  const saveB = async () => { uploads.push('b'); };
+  queue.schedule('b', saveB);
+
+  await assert.rejects(queue.runBatch([
+    { key: 'a', save: async () => { uploads.push('a'); throw offline; } },
+    { key: 'b', save: saveB },
+  ]), offline);
+  t.mock.timers.tick(1200);
+  assert.deepEqual(uploads, ['a', 'b']);
+});
+
+test('realtime device identity is stable within a page but not copied from session storage', async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: { getItem: () => 'copied-origin-id' },
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+    else Reflect.deleteProperty(globalThis, 'sessionStorage');
+  });
+  const { getClientDeviceId, RealtimeSyncClient } = await import('../services/realtimeSync');
+  const client = new RealtimeSyncClient({
+    onStatusChange: () => {},
+    onRemoteNoteUpserted: async () => {},
+    onRemoteNoteDeleted: () => {},
+    onRemoteBatchAnchored: () => {},
+  });
+  assert.notEqual(getClientDeviceId(), 'copied-origin-id');
+  assert.equal(client.getDeviceId(), getClientDeviceId());
+});
+
+test('Trash prevents restoring locked notes without preventing permanent deletion', async () => {
+  const { TrashView } = await import('../components/TrashView');
+  const note = { ...createSeedNotes()[0], deletedAt: Date.now(), security: { sealed: true, locked: true } };
+  const markup = renderToStaticMarkup(createElement(TrashView, {
+    trashedNotes: [note],
+    onRestoreNote: () => {},
+    onRestoreAll: () => {},
+    onPermanentDelete: () => {},
+    onEmptyTrash: () => {},
+  }));
+  assert.match(markup, /<button[^>]*disabled=""[^>]*title="Restore sealed notes on a device with their key"/);
+  assert.match(markup, /<button[^>]*disabled=""[^>]*title="Restore this note on a device with its key"/);
+  assert.match(markup, /<button type="button" title="Delete permanently"/);
 });
 
 test('cloud refresh preserves a pending sealed edit only until a newer remote version arrives', async () => {

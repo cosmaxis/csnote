@@ -157,6 +157,7 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
           icon: <Trash2 className="w-3.5 h-3.5" />,
           tone: 'danger',
           dividerBefore: true,
+          disabled: note.security.locked,
           onSelect: () => onDeleteNote(note.id),
         },
       ],

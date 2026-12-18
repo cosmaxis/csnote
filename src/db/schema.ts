@@ -6,6 +6,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   serial,
   text,
   timestamp,
@@ -26,7 +27,7 @@ export const users = pgTable('users', {
 export const notes = pgTable(
   'notes',
   {
-    id: text('id').primaryKey(),
+    id: text('id').notNull(),
     userId: integer('user_id')
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
@@ -44,8 +45,11 @@ export const notes = pgTable(
     blobTier: text('blob_tier').notNull().default('postgres_inline'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
+    deletedAt: timestamp('deleted_at'),
+    trashStateKnown: boolean('trash_state_known').default(false).notNull(),
   },
   (table) => [
+    primaryKey({ columns: [table.userId, table.id] }),
     index('notes_user_updated_idx').on(table.userId, table.updatedAt),
     index('notes_user_category_idx').on(table.userId, table.category),
   ]

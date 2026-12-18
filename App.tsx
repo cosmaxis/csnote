@@ -43,7 +43,9 @@ import {
   sealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
 } from './core/pqVault';
-import { mergeRemoteNoteIdempotent, parseCloudNote } from './core/noteSync';
+import { createReconnectNoteDownload, mergeRemoteNoteIdempotent, parseCloudNote, removeExpiredCloudNotes } from './core/noteSync';
+import { NoteSaveQueue } from './core/noteSaveQueue';
+import { TRASH_RETENTION_MS } from './core/trashRetention';
 import {
   loadWorkspaceKeyPair,
   rotateWorkspaceKeyPair,
@@ -58,7 +60,7 @@ import {
 } from './core/seedWorkspace';
 import { analyzeNoteViaApi, askWorkspaceAiViaApi } from './services/aiClient';
 import {
-  deleteNoteFromFirestore,
+  deleteNoteFromCloud,
   listUserOtpShares,
   loadLocalOtpShares,
   loadUserSyncedNotes,
@@ -101,7 +103,6 @@ import { ImportExportModal } from './components/ImportExportModal';
 import { OfflineIndicator } from './components/PwaControls';
 import { ImportedNoteDraft } from './core/workspacePortability';
 
-const TRASH_RETENTION_MS = 30 * 86_400_000;
 
 const STORAGE_KEYS = {
   notes: 'cosmaxis-lattis-notes-v1',
@@ -263,7 +264,7 @@ function LattisWorkspaceApp() {
   const [activeShares, setActiveShares] = useState<OtpShareRecord[]>(() =>
     loadLocalOtpShares()
   );
-  const syncTimersRef = useRef(new Map<string, number>());
+  const [noteSaveQueue] = useState(() => new NoteSaveQueue(1200));
   const [pendingSealedUploads] = useState(() => {
     try {
       return new Map<string, number>(JSON.parse(sessionStorage.getItem('lattis-pending-sealed-uploads') ?? '[]'));
@@ -527,8 +528,18 @@ function LattisWorkspaceApp() {
         emailVerified: Boolean(user.emailVerified),
         syncStatus: 'syncing',
       };
-      const mergeCloudNote = (localNotes: Note[], remoteNote: Note) =>
-        mergeRemoteNoteIdempotent(localNotes, remoteNote, pendingSealedUploads.get(`${user.uid}:${remoteNote.id}`));
+      const mergeCloudNote = (localNotes: Note[], remoteNote: Note) => {
+        const merged = mergeRemoteNoteIdempotent(localNotes, remoteNote, pendingSealedUploads.get(`${user.uid}:${remoteNote.id}`));
+        if (merged === localNotes || !remoteNote.deletedAt || remoteNote.deletedAt > Date.now() - TRASH_RETENTION_MS) return merged;
+        return merged.filter((note) => note.id !== remoteNote.id);
+      };
+      const applyCloudNotes = ({ notes: remoteNotes, expiredTrash }: Awaited<ReturnType<typeof loadUserSyncedNotes>>) => {
+        if (revision !== authRevision) return;
+        if (remoteNotes.length || expiredTrash.length) {
+          setNotes((localNotes) => removeExpiredCloudNotes(remoteNotes.reduce(mergeCloudNote, localNotes), expiredTrash));
+        }
+      };
+      const reconnectDownload = createReconnectNoteDownload<Note, { id: string; updatedAt: number }>();
       setAccount(nextAccount);
 
       // Start authenticated multi-device WebSocket sync (/ws/sync)
@@ -548,7 +559,13 @@ function LattisWorkspaceApp() {
           }
         },
         onRemoteNoteDeleted: (deletedId) => {
+          if (revision !== authRevision) return;
+          reconnectDownload.recordDeletion(deletedId);
           setNotes((prev) => prev.filter((n) => n.id !== deletedId));
+        },
+        onReconnect: () => {
+          void reconnectDownload.load(() => loadUserSyncedNotes(user.uid, keyPair), applyCloudNotes)
+            .catch(() => undefined);
         },
         onRemoteBatchAnchored: (remoteBatch) => {
           setBatches((prev) =>
@@ -571,9 +588,7 @@ function LattisWorkspaceApp() {
         ]);
 
         if (revision !== authRevision) return;
-        if (cloudNotes.length > 0) {
-          setNotes((localNotes) => cloudNotes.reduce(mergeCloudNote, localNotes));
-        }
+        applyCloudNotes(cloudNotes);
 
         if (cloudBatches.length > 0) {
           setBatches((localBatches) => {
@@ -644,46 +659,46 @@ function LattisWorkspaceApp() {
     (note: Note, syncKeyPair = keyPair) => {
       if (!account?.emailVerified || note.security.locked) return;
       trackSealedUpload(account.uid, note, false);
-      const priorTimer = syncTimersRef.current.get(note.id);
-      if (priorTimer !== undefined) window.clearTimeout(priorTimer);
-      const timer = window.setTimeout(() => {
-        syncTimersRef.current.delete(note.id);
-        setAccount((prev) => (prev ? { ...prev, syncStatus: 'syncing' } : null));
-        syncNoteToCloud(account.uid, note, syncKeyPair, deviceIdRef.current)
-          .then(() => {
-            trackSealedUpload(account.uid, note, true);
-            setAccount((prev) =>
-              prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
-            );
-          })
-          .catch((error) => {
-            setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
-            if (error instanceof WorkspaceKeyChangedError) showStaleWorkspaceKeyNotice();
-          });
-      }, 1200);
-      syncTimersRef.current.set(note.id, timer);
+      const { uid } = account;
+      noteSaveQueue.schedule(`${uid}:${note.id}`, async () => {
+        setAccount((prev) => prev?.uid === uid ? { ...prev, syncStatus: 'syncing' } : prev);
+        try {
+          await syncNoteToCloud(uid, note, syncKeyPair, deviceIdRef.current);
+          trackSealedUpload(uid, note, true);
+          setAccount((prev) =>
+            prev?.uid === uid ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : prev
+          );
+        } catch (error) {
+          setAccount((prev) => prev?.uid === uid ? { ...prev, syncStatus: 'error' } : prev);
+          if (error instanceof WorkspaceKeyChangedError) showStaleWorkspaceKeyNotice();
+        }
+      });
     },
-    [account, keyPair, showStaleWorkspaceKeyNotice, trackSealedUpload]
+    [account, keyPair, noteSaveQueue, showStaleWorkspaceKeyNotice, trackSealedUpload]
   );
 
   const handleSyncAllToCloud = async () => {
     if (!account?.emailVerified) return;
     setAccount((prev) => (prev ? { ...prev, syncStatus: 'syncing' } : null));
     try {
-      const isPending = (note: Note) => Number(pendingSealedUploads.get(`${account.uid}:${note.id}`) === note.updatedAt);
+      const { uid } = account;
+      const isPending = (note: Note) => Number(pendingSealedUploads.get(`${uid}:${note.id}`) === note.updatedAt);
       const syncableNotes = notes.filter((note) => !note.security.locked)
         .sort((a, b) => isPending(b) - isPending(a)).slice(0, 50);
       let staleKeyError: WorkspaceKeyChangedError | undefined;
-      for (const note of syncableNotes) {
-        try {
-          await syncNoteToCloud(account.uid, note, keyPair, deviceIdRef.current);
-          trackSealedUpload(account.uid, note, true);
-        } catch (error) {
-          if (!(error instanceof WorkspaceKeyChangedError)) throw error;
-          trackSealedUpload(account.uid, note, false);
-          staleKeyError = error;
-        }
-      }
+      await noteSaveQueue.runBatch(syncableNotes.map((note) => ({
+        key: `${uid}:${note.id}`,
+        save: async () => {
+          try {
+            await syncNoteToCloud(uid, note, keyPair, deviceIdRef.current);
+            trackSealedUpload(uid, note, true);
+          } catch (error) {
+            if (!(error instanceof WorkspaceKeyChangedError)) throw error;
+            trackSealedUpload(uid, note, false);
+            staleKeyError = error;
+          }
+        },
+      })));
       if (staleKeyError) throw staleKeyError;
       setAccount((prev) =>
         prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
@@ -1142,11 +1157,12 @@ function LattisWorkspaceApp() {
 
   const handleRestoreNote = useCallback(
     (id: string) => {
-      let restoredTitle = 'Note';
+      const target = notes.find((note) => note.id === id);
+      if (!target || target.security.locked) return;
+      const restoredTitle = target.title || 'Untitled Note';
       setNotes((prev) =>
         prev.map((n) => {
-          if (n.id !== id) return n;
-          restoredTitle = n.title || 'Untitled Note';
+          if (n.id !== id || n.security.locked) return n;
           const restored: Note = {
             ...n,
             deletedAt: undefined,
@@ -1159,18 +1175,19 @@ function LattisWorkspaceApp() {
       setSelectedNoteId(id);
       showToast(`Restored "${restoredTitle}"`, 'success');
     },
-    [scheduleCloudNoteSync, showToast]
+    [notes, scheduleCloudNoteSync, showToast]
   );
 
   const handleDeleteNote = useCallback(
     (id: string) => {
       const target = notes.find((n) => n.id === id);
-      const deletedTitle = target?.title || 'Untitled Note';
+      if (!target || target.security.locked) return;
+      const deletedTitle = target.title || 'Untitled Note';
       const deletedAt = Date.now();
 
       setNotes((prev) => {
         const next = prev.map((n) => {
-          if (n.id !== id) return n;
+          if (n.id !== id || n.security.locked) return n;
           const trashed: Note = { ...n, deletedAt, updatedAt: deletedAt };
           scheduleCloudNoteSync(trashed);
           return trashed;
@@ -1191,30 +1208,35 @@ function LattisWorkspaceApp() {
   );
 
   const handleRestoreAllTrash = useCallback(() => {
-    const count = trashedNotes.length;
+    const count = trashedNotes.filter((note) => !note.security.locked).length;
     if (count === 0) return;
     const now = Date.now();
     setNotes((prev) =>
       prev.map((n) => {
-        if (!n.deletedAt) return n;
+        if (!n.deletedAt || n.security.locked) return n;
         const restored: Note = { ...n, deletedAt: undefined, updatedAt: now };
         scheduleCloudNoteSync(restored);
         return restored;
       })
     );
     showToast(`Restored ${count} ${count === 1 ? 'note' : 'notes'} from Trash`, 'success');
-  }, [trashedNotes.length, scheduleCloudNoteSync, showToast]);
+  }, [trashedNotes, scheduleCloudNoteSync, showToast]);
+
+  const deleteCloudNote = useCallback((id: string) => {
+    if (!account?.emailVerified) return;
+    const { uid } = account;
+    const key = `${uid}:${id}`;
+    void noteSaveQueue.run(key, () => deleteNoteFromCloud(uid, id, deviceIdRef.current)).catch(() => undefined);
+  }, [account, noteSaveQueue]);
 
   const handlePermanentDeleteNote = useCallback(
     (id: string) => {
       setNotes((prev) => prev.filter((n) => n.id !== id));
       setProposals((prev) => prev.filter((p) => p.noteId !== id));
-      if (account?.emailVerified) {
-        void deleteNoteFromFirestore(account.uid, id).catch(() => undefined);
-      }
+      deleteCloudNote(id);
       showToast('Permanently deleted note', 'danger');
     },
-    [account, showToast]
+    [deleteCloudNote, showToast]
   );
 
   const handleEmptyTrash = useCallback(() => {
@@ -1223,13 +1245,9 @@ function LattisWorkspaceApp() {
     const idSet = new Set(ids);
     setNotes((prev) => prev.filter((n) => !idSet.has(n.id)));
     setProposals((prev) => prev.filter((p) => !idSet.has(p.noteId)));
-    if (account?.emailVerified) {
-      for (const id of ids) {
-        void deleteNoteFromFirestore(account.uid, id).catch(() => undefined);
-      }
-    }
+    ids.forEach(deleteCloudNote);
     showToast(`Emptied Trash (${ids.length} ${ids.length === 1 ? 'note' : 'notes'} purged)`, 'danger');
-  }, [trashedNotes, account, showToast]);
+  }, [trashedNotes, deleteCloudNote, showToast]);
 
   const handleImportDrafts = useCallback(
     (drafts: ImportedNoteDraft[]) => {
