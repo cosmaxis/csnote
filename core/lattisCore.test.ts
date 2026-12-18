@@ -404,6 +404,28 @@ test('expired cloud Trash removes a stale active copy without removing a newer r
   assert.deepEqual(removeExpiredCloudNotes([restored, unrelated], expiredTrash), [restored, unrelated]);
 });
 
+test('reconnect hydration cannot reinsert a note permanently deleted during the download', async () => {
+  const { createReconnectNoteDownload, mergeRemoteNoteIdempotent } = await import('./noteSync');
+  const reconnect = createReconnectNoteDownload<Note, { id: string; updatedAt: number }>();
+  const [deleted, kept] = createSeedNotes();
+  let local = [deleted];
+  let finishDownload!: (snapshot: { notes: Note[]; expiredTrash: [] }) => void;
+  const pending = new Promise<{ notes: Note[]; expiredTrash: [] }>((resolve) => { finishDownload = resolve; });
+  const apply = ({ notes }: { notes: Note[] }) => {
+    local = notes.reduce((current, remote) => mergeRemoteNoteIdempotent(current, remote), local);
+  };
+
+  const refreshing = reconnect.load(() => pending, apply);
+  reconnect.recordDeletion(deleted.id);
+  local = local.filter((note) => note.id !== deleted.id);
+  finishDownload({ notes: [deleted, kept], expiredTrash: [] });
+  await refreshing;
+  assert.deepEqual(local, [kept]);
+
+  await reconnect.load(async () => ({ notes: [deleted], expiredTrash: [] }), apply);
+  assert.deepEqual(local, [deleted, kept]);
+});
+
 test('note saves debounce independently and do not overtake an in-flight save of the same note', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const queue = new NoteSaveQueue(1200);

@@ -43,7 +43,7 @@ import {
   sealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
 } from './core/pqVault';
-import { mergeRemoteNoteIdempotent, parseCloudNote, removeExpiredCloudNotes } from './core/noteSync';
+import { createReconnectNoteDownload, mergeRemoteNoteIdempotent, parseCloudNote, removeExpiredCloudNotes } from './core/noteSync';
 import { NoteSaveQueue } from './core/noteSaveQueue';
 import { TRASH_RETENTION_MS } from './core/trashRetention';
 import {
@@ -539,6 +539,7 @@ function LattisWorkspaceApp() {
           setNotes((localNotes) => removeExpiredCloudNotes(remoteNotes.reduce(mergeCloudNote, localNotes), expiredTrash));
         }
       };
+      const reconnectDownload = createReconnectNoteDownload<Note, { id: string; updatedAt: number }>();
       setAccount(nextAccount);
 
       // Start authenticated multi-device WebSocket sync (/ws/sync)
@@ -558,10 +559,13 @@ function LattisWorkspaceApp() {
           }
         },
         onRemoteNoteDeleted: (deletedId) => {
+          if (revision !== authRevision) return;
+          reconnectDownload.recordDeletion(deletedId);
           setNotes((prev) => prev.filter((n) => n.id !== deletedId));
         },
         onReconnect: () => {
-          void loadUserSyncedNotes(user.uid, keyPair).then(applyCloudNotes).catch(() => undefined);
+          void reconnectDownload.load(() => loadUserSyncedNotes(user.uid, keyPair), applyCloudNotes)
+            .catch(() => undefined);
         },
         onRemoteBatchAnchored: (remoteBatch) => {
           setBatches((prev) =>

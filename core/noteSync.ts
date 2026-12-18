@@ -153,6 +153,31 @@ export async function parseCloudNote(
   return note;
 }
 
+export function createReconnectNoteDownload<T extends { id: string }, U extends { id: string }>() {
+  const pendingDeletes = new Set<Set<string>>();
+  return {
+    recordDeletion(id: string) {
+      for (const deleted of pendingDeletes) deleted.add(id);
+    },
+    async load(
+      download: () => Promise<{ notes: T[]; expiredTrash: U[] }>,
+      apply: (snapshot: { notes: T[]; expiredTrash: U[] }) => void,
+    ) {
+      const deleted = new Set<string>();
+      pendingDeletes.add(deleted);
+      try {
+        const { notes, expiredTrash } = await download();
+        apply({
+          notes: notes.filter((note) => !deleted.has(note.id)),
+          expiredTrash: expiredTrash.filter((note) => !deleted.has(note.id)),
+        });
+      } finally {
+        pendingDeletes.delete(deleted);
+      }
+    },
+  };
+}
+
 export function removeExpiredCloudNotes(
   notes: Note[], expiredTrash: { id: string; updatedAt: number }[]
 ): Note[] {
