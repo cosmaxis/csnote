@@ -22,6 +22,7 @@ export type AiNoteStatus = 'raw' | 'pending_review' | 'organized';
 
 export interface NoteSecurityMeta {
   sealed: boolean;
+  locked?: boolean;
   cipherPayload?: string;
   ivBase64?: string;
   kemCiphertext?: string;

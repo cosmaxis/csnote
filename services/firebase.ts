@@ -8,7 +8,9 @@ import {
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../firebase-applet-config.json';
-import { Note, NoteCategory, OtpShareRecord } from '../types';
+import { Note, OtpShareRecord, PqKeyPairMeta } from '../types';
+import { parseCloudNote, serializeNoteForCloud } from '../core/noteSync';
+import { withCurrentWorkspaceKey } from './pqKeyStorage';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -32,10 +34,10 @@ export async function signOutAccount(): Promise<void> {
  * Fetches short-lived Firebase ID tokens on demand (never persisted to localStorage)
  * and sends Authorization: Bearer <idToken> to the Cloud SQL PostgreSQL Express API.
  */
-export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+export async function authFetch(input: string, init: RequestInit = {}, uid?: string): Promise<Response> {
   await auth.authStateReady();
   const user = auth.currentUser;
-  if (!user) {
+  if (!user || (uid !== undefined && user.uid !== uid)) {
     throw new Error('User must be signed in.');
   }
   const token = await user.getIdToken();
@@ -64,66 +66,36 @@ export async function registerOrUpdateUserProfile(
   }
 }
 
-export async function loadUserSyncedNotes(_uid: string): Promise<Note[]> {
-  const res = await authFetch('/api/notes', { method: 'GET' });
+export async function loadUserSyncedNotes(uid: string, keyPair: PqKeyPairMeta | null): Promise<Note[]> {
+  const res = await authFetch('/api/notes', { method: 'GET' }, uid);
   if (!res.ok) {
     throw new Error('Failed to load synced notes from PostgreSQL.');
   }
   const payload = await res.json();
   const rows = Array.isArray(payload.notes) ? payload.notes : [];
-  const now = Date.now();
-
-  return rows.map((data: Record<string, unknown>) => ({
-    id: String(data.id || `note-${now}`),
-    title: typeof data.title === 'string' ? data.title : '',
-    content: typeof data.content === 'string' ? data.content : '',
-    summary: typeof data.summary === 'string' ? data.summary : '',
-    category: Object.values(NoteCategory).includes(data.category as NoteCategory)
-      ? (data.category as NoteCategory)
-      : NoteCategory.UNCATEGORIZED,
-    tags: Array.isArray(data.tags) ? data.tags.map(String).slice(0, 12) : [],
-    pinned: Boolean(data.pinned),
-    aiStatus:
-      data.aiStatus === 'raw' || data.aiStatus === 'pending_review' || data.aiStatus === 'organized'
-        ? data.aiStatus
-        : 'organized',
-    sortRank: typeof data.sortRank === 'number' ? data.sortRank : undefined,
-    createdAt: data.createdAt ? new Date(String(data.createdAt)).getTime() : now,
-    updatedAt: data.updatedAt ? new Date(String(data.updatedAt)).getTime() : now,
-    security: {
-      sealed: Boolean(data.sealed),
-      contentDigest: typeof data.contentDigest === 'string' ? data.contentDigest : undefined,
-    },
-  }));
+  return Promise.all(rows.map((data: Record<string, unknown>) => parseCloudNote(data, keyPair)));
 }
 
 export async function syncNoteToCloud(
-  _uid: string,
+  uid: string,
   note: Note,
+  keyPair: PqKeyPairMeta | null,
   deviceId?: string
 ): Promise<void> {
   const safeId = encodeURIComponent(note.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128));
   const headers: Record<string, string> = {};
   if (deviceId) headers['x-lattis-device-id'] = deviceId;
-  const res = await authFetch(`/api/notes/${safeId}`, {
-    method: 'PUT',
-    headers,
-    body: JSON.stringify({
-      title: note.title,
-      content: note.content,
-      summary: note.summary,
-      category: note.category,
-      tags: note.tags,
-      pinned: note.pinned,
-      aiStatus: note.aiStatus,
-      sortRank: note.sortRank ?? null,
-      sealed: note.security.sealed,
-      contentDigest: note.security.contentDigest ?? null,
-    }),
-  });
-  if (!res.ok) {
-    throw new Error('Failed to sync note to PostgreSQL.');
-  }
+  const upload = async () => {
+    const res = await authFetch(`/api/notes/${safeId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(await serializeNoteForCloud(note, keyPair)),
+    }, uid);
+    if (!res.ok) throw new Error('Failed to sync note to PostgreSQL.');
+  };
+  if (!note.security.sealed) return upload();
+  if (!keyPair) throw new Error('The workspace key is unavailable.');
+  return withCurrentWorkspaceKey(keyPair.keyId, upload);
 }
 
 export async function deleteNoteFromCloud(
@@ -244,6 +216,5 @@ export async function revokeOtpShare(
 }
 
 // Backwards-compatible aliases
-export const syncNoteToFirestore = syncNoteToCloud;
 export const deleteNoteFromFirestore = deleteNoteFromCloud;
 export const saveOtpShareToFirestore = saveOtpShareToCloud;

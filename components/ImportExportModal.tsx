@@ -57,6 +57,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   if (!open) return null;
 
   const activeNotes = notes.filter((n) => !n.deletedAt);
+  const hasLockedNotes = activeNotes.some((n) => n.security.locked);
   const dateStamp = new Date().toISOString().slice(0, 10);
 
   const handleExportJson = () => {
@@ -167,11 +168,16 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                 {activeNotes.length} {activeNotes.length === 1 ? 'note' : 'notes'}
               </span>
             </div>
+            {hasLockedNotes && (
+              <p className="text-xs text-[var(--content-secondary)]">
+                This workspace contains locked notes. Export on a device that can decrypt them.
+              </p>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={handleExportJson}
-                disabled={activeNotes.length === 0}
+                disabled={activeNotes.length === 0 || hasLockedNotes}
                 className="p-3.5 rounded-xl bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] hover:border-[var(--accent)]/40 text-left transition-colors disabled:opacity-50 cursor-pointer space-y-1.5"
               >
                 <div className="flex items-center justify-between">
@@ -189,7 +195,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               <button
                 type="button"
                 onClick={handleExportMarkdown}
-                disabled={activeNotes.length === 0}
+                disabled={activeNotes.length === 0 || hasLockedNotes}
                 className="p-3.5 rounded-xl bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] hover:border-[var(--accent)]/40 text-left transition-colors disabled:opacity-50 cursor-pointer space-y-1.5"
               >
                 <div className="flex items-center justify-between">

@@ -8,6 +8,7 @@ import {
 import {
   buildStarknetMerkleBatch,
   generatePqWorkspaceKeyPair,
+  isNoteEligibleForStarknetBatch,
   sealNoteWithPqVault,
   unsealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
@@ -126,6 +127,21 @@ test('PQ Vault seals, unseals, anchors Starknet Merkle batch, and detects 1-bit 
   );
   assert.equal(tamperedCheck.valid, false);
   assert.notEqual(tamperedCheck.computedRoot, batch.merkleRoot);
+});
+
+test('a locked note cannot be verified or added to a new integrity batch', async () => {
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const note = createSeedNotes()[0];
+  const sealed = { ...note, security: await sealNoteWithPqVault(note, keyPair) };
+  const batch = await buildStarknetMerkleBatch([sealed], true);
+  const locked = { ...sealed, title: 'Locked note', content: '', security: { ...sealed.security, locked: true } };
+  const result = await verifyNoteAgainstStarknetBatch(locked, batch);
+  assert.equal(result.unavailable, true);
+  assert.match(result.reason, /device that can decrypt it/);
+  await assert.rejects(buildStarknetMerkleBatch([locked], true), /Seal at least one note/);
+  const mixed = [sealed, { ...locked, id: 'locked' }, { ...note, id: 'unsealed', security: { sealed: false } }];
+  assert.equal(mixed.filter(isNoteEligibleForStarknetBatch).length, 1);
+  assert.equal((await buildStarknetMerkleBatch(mixed, true)).leafCount, 1);
 });
 
 test('computeWordDiff accurately detects grammar edits', () => {
@@ -320,7 +336,7 @@ test('SlidingWindowRateLimiter enforces limits and recovers after window expiry'
 });
 
 test('mergeRemoteNoteIdempotent prevents duplicates and keeps newer local edits', async () => {
-  const { mergeRemoteNoteIdempotent } = await import('../services/realtimeSync');
+  const { mergeRemoteNoteIdempotent } = await import('./noteSync');
   const base = createSeedNotes()[0];
   const newerRemote: Note = { ...base, title: 'Updated Remote', updatedAt: base.updatedAt + 5000 };
   const olderRemote: Note = { ...base, title: 'Stale Remote', updatedAt: base.updatedAt - 5000 };
@@ -341,6 +357,166 @@ test('mergeRemoteNoteIdempotent prevents duplicates and keeps newer local edits'
   assert.equal(afterInsert.length, 2);
   const afterDuplicate = mergeRemoteNoteIdempotent(afterInsert, brandNew);
   assert.equal(afterDuplicate.length, 2);
+});
+
+test('cloud refresh preserves a pending sealed edit only until a newer remote version arrives', async () => {
+  const { mergeRemoteNoteIdempotent } = await import('./noteSync');
+  const base = createSeedNotes()[0];
+  const local: Note = { ...base, content: 'Pending edit', security: { sealed: true } };
+  const remote: Note = { ...base, updatedAt: local.updatedAt + 5000, security: { sealed: true } };
+  const notes = [local];
+  assert.equal(mergeRemoteNoteIdempotent(notes, { ...remote, updatedAt: local.updatedAt - 1 }, local.updatedAt), notes);
+  assert.equal(mergeRemoteNoteIdempotent(notes, { ...remote, updatedAt: local.updatedAt }, local.updatedAt), notes);
+  assert.deepEqual(mergeRemoteNoteIdempotent(notes, remote, local.updatedAt), [remote]);
+  const locked = { ...remote, content: '', security: { sealed: true, locked: true } };
+  assert.deepEqual(mergeRemoteNoteIdempotent(notes, locked, local.updatedAt), [locked]);
+  assert.equal(mergeRemoteNoteIdempotent(notes, remote)[0].content, remote.content);
+});
+
+test('an unsealed upload bypasses the workspace key check but a sealed upload does not', async (t) => {
+  const { auth, syncNoteToCloud } = await import('../services/firebase');
+  const { WorkspaceKeyChangedError } = await import('../services/pqKeyStorage');
+  const base = createSeedNotes()[0];
+  const key = await generatePqWorkspaceKeyPair();
+  await auth.authStateReady();
+  const currentUser = Object.getOwnPropertyDescriptor(auth, 'currentUser')!;
+  Object.defineProperty(auth, 'currentUser', { ...currentUser, value: { uid: 'test', getIdToken: async () => 'test' } });
+  t.after(() => Object.defineProperty(auth, 'currentUser', currentUser));
+
+  const indexedDB = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: {
+    open() {
+      const db = { close() {}, transaction: () => ({ objectStore: () => ({ get: () => request({ keyId: 'current' }) }) }) };
+      return request(db);
+    },
+  } });
+  t.after(() => {
+    if (indexedDB) Object.defineProperty(globalThis, 'indexedDB', indexedDB);
+    else Reflect.deleteProperty(globalThis, 'indexedDB');
+  });
+  function request<T>(result: T) {
+    const pending = { result, onsuccess: () => {} };
+    queueMicrotask(() => pending.onsuccess());
+    return pending;
+  }
+
+  const upload = t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    assert.equal(JSON.parse(String(init?.body)).content, base.content);
+    return new Response(null, { status: 204 });
+  });
+  await syncNoteToCloud('test', { ...base, security: { sealed: false } }, key);
+  await assert.rejects(syncNoteToCloud('test', { ...base, security: { sealed: true } }, key), WorkspaceKeyChangedError);
+  assert.equal(upload.mock.callCount(), 1);
+});
+
+test('sealed cloud sync persists the full PQ envelope, including edits, without plaintext', async () => {
+  const { canonicalizeSealedContent, parseCloudNote, serializeNoteForCloud } = await import('./noteSync');
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const base: Note = {
+    ...createSeedNotes()[0],
+    title: 'Private title marker',
+    content: 'Private note body marker '.repeat(20_000),
+    summary: 'Private summary marker',
+  };
+  const unsealed = await serializeNoteForCloud({ ...base, security: { sealed: false } }, null);
+  assert.equal(unsealed.content, base.content);
+  const note = {
+    ...base,
+    security: await sealNoteWithPqVault(base, keyPair),
+    summary: 'Edited private summary marker',
+  };
+  const payload = await serializeNoteForCloud(note, keyPair);
+  assert.equal(payload.contentDigest, null);
+  const wire = JSON.stringify(payload);
+  for (const value of [note.title, 'Private note body marker', base.summary, note.summary]) {
+    assert.ok(!wire.includes(value));
+  }
+  const stored = canonicalizeSealedContent(payload.content);
+  assert.ok(stored && stored.length > 200_000);
+  const row = { ...payload, id: note.id, content: stored };
+  const restored = await parseCloudNote(row, keyPair);
+  assert.equal(restored.security.sealed, true);
+  assert.equal(restored.security.locked, undefined);
+  assert.equal(restored.title, note.title);
+  assert.equal(restored.content, note.content);
+  assert.equal(restored.summary, note.summary);
+  assert.deepEqual(restored.tags, note.tags);
+  assert.notEqual(restored.security.contentDigest, note.security.contentDigest);
+
+  const otherKey = await generatePqWorkspaceKeyPair();
+  const locked = await parseCloudNote(row, otherKey);
+  assert.equal(locked.security.locked, true);
+  assert.equal(locked.security.contentDigest, undefined);
+  assert.equal(locked.content, '');
+  assert.equal(locked.security.cipherPayload, restored.security.cipherPayload);
+  assert.equal(canonicalizeSealedContent(note.content), null);
+  await assert.rejects(serializeNoteForCloud(note, null), /workspace key is unavailable/);
+});
+
+test('a legacy cloud row without ciphertext never replaces a readable local sealed note', async () => {
+  const { mergeRemoteNoteIdempotent, parseCloudNote } = await import('./noteSync');
+  const base = createSeedNotes()[0];
+  const local = { ...base, security: { sealed: true } };
+  const legacy = await parseCloudNote({
+    ...base, sealed: true, updatedAt: new Date(base.updatedAt + 1000).toISOString(),
+  }, null);
+  assert.equal(legacy.security.locked, true);
+  assert.equal(legacy.content, '');
+  assert.equal(mergeRemoteNoteIdempotent([local], legacy)[0].content, local.content);
+});
+
+test('cloud sync re-seals a readable local envelope made with the retired key after a reload', async () => {
+  const { decodeSealedNote, parseCloudNote, serializeNoteForCloud } = await import('./noteSync');
+  const retired = await generatePqWorkspaceKeyPair();
+  const current = await generatePqWorkspaceKeyPair();
+  const base = createSeedNotes()[0];
+  const note = { ...base, security: await sealNoteWithPqVault(base, retired) };
+  const payload = await serializeNoteForCloud(note, current);
+  assert.equal(decodeSealedNote(payload.content)?.kemKeyId, current.keyId);
+  const row = { ...payload, id: note.id };
+  assert.equal((await parseCloudNote(row, retired)).security.locked, true);
+  assert.equal((await parseCloudNote(row, current)).content, note.content);
+});
+
+test('historical plaintext rows are recoverable and are re-uploaded only as ciphertext', async () => {
+  const { parseCloudNote, sealedRowForDownload, serializeNoteForCloud } = await import('./noteSync');
+  const base = { ...createSeedNotes()[0], sealed: true, contentDigest: null };
+  const legacy = await parseCloudNote(sealedRowForDownload(base, true), null);
+  assert.equal(legacy.security.sealed, true);
+  assert.equal(legacy.security.locked, undefined);
+  assert.equal(legacy.content, base.content);
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const payload = await serializeNoteForCloud(legacy, keyPair);
+  assert.equal(payload.title, '');
+  assert.equal(payload.summary, '');
+  assert.notEqual(payload.content, base.content);
+  assert.equal((await parseCloudNote(sealedRowForDownload({ ...base, ...payload }, true), keyPair)).content, base.content);
+  const missing = { ...base, title: '', content: '', summary: '' };
+  assert.equal((await parseCloudNote(sealedRowForDownload(missing, true), keyPair)).security.locked, true);
+  const preview = await parseCloudNote(sealedRowForDownload({ ...base, content: 'Inline preview' }, false), keyPair);
+  assert.equal(preview.security.locked, true);
+  assert.equal(preview.content, '');
+  await assert.rejects(serializeNoteForCloud(preview, keyPair), /valid sealed envelope/);
+});
+
+test('workspace key encryption uses an authenticated, non-extractable wrapping key', async () => {
+  const { encryptWorkspaceKeyPair, decryptWorkspaceKeyPair } = await import('../services/pqKeyStorage');
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const record = await encryptWorkspaceKeyPair(keyPair);
+  assert.equal(record.key.extractable, false);
+  assert.equal(record.iv.length, 12);
+  assert.deepEqual(await decryptWorkspaceKeyPair(record), keyPair);
+  const tampered = new Uint8Array(record.ciphertext.slice(0));
+  tampered[0] ^= 1;
+  await assert.rejects(decryptWorkspaceKeyPair({ ...record, ciphertext: tampered.buffer }));
+});
+
+test('workspace portability refuses locked placeholders instead of silently losing note data', () => {
+  const unlocked = createSeedNotes()[0];
+  const locked = { ...unlocked, id: 'locked', title: 'Locked note', content: '', security: { sealed: true, locked: true } };
+  assert.throws(() => exportWorkspaceAsJson([unlocked, locked]), /Export on a device/);
+  assert.throws(() => exportWorkspaceAsMarkdownBundle([unlocked, locked]), /Export on a device/);
+  assert.throws(() => parseImportedJsonBackup(JSON.stringify([unlocked, locked])), /locked note placeholder/);
 });
 
 test('buildWorkspaceMemoryDigest groups timeline by day, computes 7-day pulse, and selects resume anchor', async () => {
@@ -474,8 +650,3 @@ test('workspacePortability exports & imports JSON and Markdown while excluding t
   assert.ok(importedSingle.tags.includes('security'));
   assert.ok(importedSingle.tags.includes('ops'));
 });
-
-
-
-
-

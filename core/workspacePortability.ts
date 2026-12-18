@@ -43,6 +43,7 @@ function normalizeTag(raw: string): string {
  */
 export function exportWorkspaceAsJson(notes: Note[]): string {
   const active = notes.filter((n) => !n.deletedAt);
+  requireReadableNotes(active);
   const payload: WorkspaceBackupPayload = {
     format: 'cosmaxis-lattis-backup',
     version: 1,
@@ -58,6 +59,7 @@ export function exportWorkspaceAsJson(notes: Note[]): string {
  */
 export function exportWorkspaceAsMarkdownBundle(notes: Note[]): string {
   const active = notes.filter((n) => !n.deletedAt);
+  requireReadableNotes(active);
   return active
     .map((n) => {
       const fm = [
@@ -80,6 +82,12 @@ export function exportWorkspaceAsMarkdownBundle(notes: Note[]): string {
       return parts.join('\n\n');
     })
     .join('\n\n<!-- cosmaxis-lattis-note-break -->\n\n');
+}
+
+function requireReadableNotes(notes: Note[]): void {
+  if (notes.some((note) => note.security.locked)) {
+    throw new Error('Export on a device that can decrypt all sealed notes.');
+  }
 }
 
 /**
@@ -171,6 +179,10 @@ export function parseImportedJsonBackup(jsonText: string): ImportedNoteDraft[] {
   for (const item of rawList) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
+    const security = obj.security as Note['security'] | undefined;
+    if (security?.locked === true) {
+      throw new Error('This backup contains a locked note placeholder. Export it again from a device that can decrypt it.');
+    }
     const title = typeof obj.title === 'string' ? obj.title.trim() : '';
     const content = typeof obj.content === 'string' ? obj.content : '';
     if (!title && !content.trim()) continue;

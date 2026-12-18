@@ -33,6 +33,7 @@ interface AccountModalProps {
   isOpen: boolean;
   onClose: () => void;
   account: UserAccountState;
+  hasPendingSealedUploads: boolean;
   pqKeyFingerprint: string;
   activeShares: OtpShareRecord[];
   authBusy: boolean;
@@ -48,6 +49,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   isOpen,
   onClose,
   account,
+  hasPendingSealedUploads,
   pqKeyFingerprint,
   activeShares,
   authBusy,
@@ -172,6 +174,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   <span>
                     {account.syncStatus === 'syncing'
                       ? 'Syncing workspace…'
+                      : hasPendingSealedUploads
+                      ? 'Sealed notes pending — use Sync Now to retry'
                       : account.syncStatus === 'error'
                       ? 'Sync paused (retry to reconnect)'
                       : 'Cloud Workspace Registered & Synced'}

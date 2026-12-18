@@ -4,6 +4,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { canonicalizeSealedContent } from './core/noteSync.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { checkDatabaseHealth } from './src/db/index.ts';
 import {
@@ -576,18 +577,26 @@ async function startServer() {
       }
 
       const body = req.body ?? {};
+      const sealed = Boolean(body.sealed);
+      const content = sealed
+        ? canonicalizeSealedContent(body.content)
+        : typeof body.content === 'string' ? body.content : '';
+      if (content === null) {
+        res.status(400).json({ error: 'Sealed notes require a valid PQ ciphertext envelope.' });
+        return;
+      }
       const saved = await upsertNoteForUid(uid, email, {
         id: noteId,
-        title: typeof body.title === 'string' ? body.title : '',
-        content: typeof body.content === 'string' ? body.content : '',
-        summary: typeof body.summary === 'string' ? body.summary : '',
-        category: typeof body.category === 'string' ? body.category : 'Uncategorized',
-        tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
+        title: !sealed && typeof body.title === 'string' ? body.title : '',
+        content,
+        summary: !sealed && typeof body.summary === 'string' ? body.summary : '',
+        category: !sealed && typeof body.category === 'string' ? body.category : 'Uncategorized',
+        tags: !sealed && Array.isArray(body.tags) ? body.tags.map(String) : [],
         pinned: Boolean(body.pinned),
         aiStatus: typeof body.aiStatus === 'string' ? body.aiStatus : 'organized',
         sortRank: typeof body.sortRank === 'number' ? body.sortRank : null,
-        sealed: Boolean(body.sealed),
-        contentDigest: typeof body.contentDigest === 'string' ? body.contentDigest : null,
+        sealed,
+        contentDigest: !sealed && typeof body.contentDigest === 'string' ? body.contentDigest : null,
       });
 
       const originDeviceId = String(req.header('x-lattis-device-id') || '').trim() || undefined;

@@ -313,6 +313,10 @@ export interface BuildBatchOptions {
   signerAddress?: string;
 }
 
+export function isNoteEligibleForStarknetBatch(note: Note): boolean {
+  return note.security.sealed && !note.security.locked && Boolean(note.security.contentDigest);
+}
+
 /**
  * Builds a deterministic hash-based Merkle tree over all sealed notes,
  * generating O(log N) inclusion proofs + real NIST FIPS 205 SLH-DSA signature,
@@ -324,7 +328,7 @@ export async function buildStarknetMerkleBatch(
   options: BuildBatchOptions = {}
 ): Promise<StarknetIntegrityBatch> {
   const sealedNotes = notes
-    .filter((n) => n.security.sealed && n.security.contentDigest)
+    .filter(isNoteEligibleForStarknetBatch)
     .sort((a, b) => a.id.localeCompare(b.id));
 
   if (sealedNotes.length === 0) {
@@ -433,6 +437,7 @@ export async function buildStarknetMerkleBatch(
 
 export interface ProofVerificationResult {
   valid: boolean;
+  unavailable?: boolean;
   expectedRoot: string;
   computedRoot: string;
   pqSignatureValid?: boolean;
@@ -444,6 +449,15 @@ export async function verifyNoteAgainstStarknetBatch(
   batch: StarknetIntegrityBatch,
   tamperTestContent?: string
 ): Promise<ProofVerificationResult> {
+  if (note.security.locked) {
+    return {
+      valid: false,
+      unavailable: true,
+      expectedRoot: batch.merkleRoot,
+      computedRoot: '0x0',
+      reason: 'Open this note on a device that can decrypt it to verify its content.',
+    };
+  }
   const proof = batch.proofs[note.id];
   if (!proof) {
     return {
