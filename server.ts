@@ -141,6 +141,7 @@ async function callExternalByokProvider(params: {
         }),
       });
       if (resp.status >= 300 && resp.status < 400) {
+        await resp.body?.cancel();
         throw new Error('Redirects are not allowed for external AI endpoints.');
       }
       const json = (await resp.json().catch(() => ({}))) as {
@@ -214,6 +215,7 @@ async function callExternalByokProvider(params: {
         body: JSON.stringify(requestBody),
       });
       if (resp.status >= 300 && resp.status < 400) {
+        await resp.body?.cancel();
         throw new Error('Redirects are not allowed for external AI endpoints.');
       }
       ok = resp.ok;

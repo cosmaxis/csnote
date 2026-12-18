@@ -283,6 +283,13 @@ export function postJsonPinnedHttps(params: {
     const parsed = new URL(params.url);
     const port = parsed.port ? Number(parsed.port) : 443;
 
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
     const req = https.request(
       {
         protocol: 'https:',
@@ -310,8 +317,9 @@ export function postJsonPinnedHttps(params: {
       (res) => {
         const status = res.statusCode ?? 0;
         if (status >= 300 && status < 400) {
-          res.resume();
-          reject(new Error('Redirects are not allowed for external AI endpoints.'));
+          res.destroy();
+          req.destroy();
+          fail(new Error('Redirects are not allowed for external AI endpoints.'));
           return;
         }
 
@@ -320,23 +328,28 @@ export function postJsonPinnedHttps(params: {
         res.on('data', (chunk: Buffer) => {
           totalBytes += chunk.length;
           if (totalBytes > MAX_RESPONSE_BYTES) {
-            req.destroy(new Error('External AI response exceeded size limit.'));
+            const limitErr = new Error('External AI response exceeded size limit.');
+            res.destroy(limitErr);
+            req.destroy(limitErr);
+            fail(limitErr);
             return;
           }
           chunks.push(chunk);
         });
         res.on('end', () => {
+          if (settled) return;
+          settled = true;
           resolve({
             status,
             ok: status >= 200 && status < 300,
             bodyText: Buffer.concat(chunks).toString('utf8'),
           });
         });
-        res.on('error', reject);
+        res.on('error', fail);
       }
     );
 
-    req.on('error', reject);
+    req.on('error', fail);
     req.write(params.body);
     req.end();
   });
