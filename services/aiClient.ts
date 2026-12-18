@@ -20,6 +20,9 @@ function buildAiHeaders(config: AiEngineConfig): Record<string, string> {
   if (config.model) {
     headers['x-ai-model'] = config.model;
   }
+  if (config.provider === 'custom_byop' && config.customBaseUrl?.trim()) {
+    headers['x-ai-base-url'] = config.customBaseUrl.trim();
+  }
   if (config.provider !== 'cosmaxis_gemini' && config.byokKey?.trim()) {
     headers['x-ai-key'] = config.byokKey.trim();
   }

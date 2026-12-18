@@ -15,12 +15,17 @@ import {
 import { computeWordDiff } from './diffUtils';
 import { createSeedNotes } from './seedWorkspace';
 import { decryptOtpShare, encryptNoteForOtpShare, generateOtpCode } from './otpShare';
-import { applyWordSuggestion, getWordSuggestions } from './wordSuggest';
+import { applyWordSuggestion, computeInlineGhostCompletion, getWordSuggestions } from './wordSuggest';
 import {
   detectCodeLanguage,
   parseNoteBlocksAuto,
   tokenizeCode,
 } from './codeAutoDetect';
+import {
+  hasRichMarkdownStructure,
+  parseInlineMarkdown,
+  parseMarkdownProseLines,
+} from './markdownFormat';
 import { Note, NoteCategory } from '../types';
 
 test('damerauLevenshtein handles transpositions and edits accurately', () => {
@@ -172,6 +177,16 @@ test('wordSuggest provides prefix completions, next-word predictions, and #tag c
 
   const tagSuggestions = getWordSuggestions('Tagged #st', 10, notes);
   assert.ok(tagSuggestions.some((s) => s.kind === 'tag' && s.word.startsWith('#st')));
+
+  // Everyday English prefix produces exact untyped suffix inline
+  const inlineGhost = computeInlineGhostCompletion('Because sa', 10, notes);
+  assert.ok(inlineGhost !== null, 'Expected inline ghost completion for "Because sa"');
+  assert.ok(inlineGhost!.suggestion.word.toLowerCase().startsWith('sa'));
+  assert.equal(`sa${inlineGhost!.suffix}`.toLowerCase(), inlineGhost!.suggestion.word.toLowerCase());
+
+  // Cursor mid-line before existing text returns null so ghost never collides with right-side text
+  const midLine = computeInlineGhostCompletion('Because sa hello', 10, notes);
+  assert.equal(midLine, null);
 });
 
 test('codeAutoDetect identifies raw fence-free code in Rust, Cairo, SQL, Python, JSON and ignores checklists', () => {
@@ -320,5 +335,108 @@ test('mergeRemoteNoteIdempotent prevents duplicates and keeps newer local edits'
   const afterDuplicate = mergeRemoteNoteIdempotent(afterInsert, brandNew);
   assert.equal(afterDuplicate.length, 2);
 });
+
+test('buildWorkspaceMemoryDigest groups timeline by day, computes 7-day pulse, and selects resume anchor', async () => {
+  const {
+    buildWorkspaceMemoryDigest,
+    classifyTimelineBucket,
+    formatRelativeMemoryTime,
+  } = await import('./memoryTimeline');
+
+  const now = new Date(2026, 11, 17, 15, 0, 0).getTime(); // Dec 17 2026, 15:00 local
+  const todayTs = now - 25 * 60_000; // 25m ago
+  const yesterdayTs = now - 26 * 3600_000; // Yesterday
+  const earlierTs = now - 12 * 86_400_000; // 12 days ago
+
+  assert.equal(classifyTimelineBucket(todayTs, now), 'today');
+  assert.equal(classifyTimelineBucket(yesterdayTs, now), 'yesterday');
+  assert.equal(classifyTimelineBucket(earlierTs, now), 'earlier');
+  assert.equal(formatRelativeMemoryTime(todayTs, now), '25m ago');
+
+  const seed = createSeedNotes().slice(0, 3);
+  const notes: Note[] = [
+    {
+      ...seed[0],
+      id: 'n-today',
+      title: 'Today Focus Note',
+      content: '- [ ] Ship memory timeline\n- [x] Fix OmniRoute fallback',
+      createdAt: todayTs - 600_000,
+      updatedAt: todayTs,
+      security: { ...seed[0].security, sealed: true, sealedAt: todayTs - 60_000 },
+    },
+    {
+      ...seed[1],
+      id: 'n-yesterday',
+      title: 'Yesterday Architecture Draft',
+      createdAt: yesterdayTs,
+      updatedAt: yesterdayTs,
+      security: { sealed: false },
+    },
+    {
+      ...seed[2],
+      id: 'n-earlier',
+      title: 'Archive Reference',
+      createdAt: earlierTs,
+      updatedAt: earlierTs,
+      security: { sealed: false },
+    },
+  ];
+
+  const digest = buildWorkspaceMemoryDigest({
+    notes,
+    proposals: [],
+    batches: [],
+    nowMs: now,
+  });
+
+  assert.equal(digest.resumeAnchor?.note.id, 'n-today');
+  assert.equal(digest.resumeAnchor?.openTaskCount, 1);
+  assert.equal(digest.resumeAnchor?.doneTaskCount, 1);
+  assert.equal(digest.pulse7Days.length, 7);
+  assert.equal(digest.pulse7Days[6].isToday, true);
+  assert.ok(digest.pulse7Days[6].count >= 1);
+  assert.deepEqual(
+    digest.groups.map((g) => g.bucket),
+    ['today', 'yesterday', 'earlier']
+  );
+  assert.equal(digest.stats.sealedNotes, 1);
+  assert.equal(digest.stats.openTasks, 1);
+  assert.equal(digest.stats.completedTasks, 1);
+});
+
+test('markdownFormat parses headings, clickable checkboxes, inline formatting, and detects rich markdown', () => {
+  const sample = [
+    '## Release Checklist',
+    '- [x] Audit **Cosmaxis** `ML-KEM-768` wrapper #security',
+    '- [ ] Ship *Starknet* registry',
+    '> Keep zero-knowledge isolation strict',
+  ].join('\n');
+
+  assert.equal(hasRichMarkdownStructure(sample), true);
+  assert.equal(hasRichMarkdownStructure('Just plain prose without formatting.'), false);
+
+  const nodes = parseMarkdownProseLines(sample, 10);
+  assert.equal(nodes[0].kind, 'heading');
+  assert.equal(nodes[0].lineIndex, 10);
+  assert.equal(nodes[1].kind, 'checkbox');
+  if (nodes[1].kind === 'checkbox') {
+    assert.equal(nodes[1].checked, true);
+    assert.equal(nodes[1].lineIndex, 11);
+    assert.ok(nodes[1].spans.some((s) => s.type === 'bold' && s.text === 'Cosmaxis'));
+    assert.ok(nodes[1].spans.some((s) => s.type === 'code' && s.text === 'ML-KEM-768'));
+    assert.ok(nodes[1].spans.some((s) => s.type === 'tag' && s.text === '#security'));
+  }
+  assert.equal(nodes[2].kind, 'checkbox');
+  if (nodes[2].kind === 'checkbox') {
+    assert.equal(nodes[2].checked, false);
+  }
+  assert.equal(nodes[3].kind, 'blockquote');
+
+  const inline = parseInlineMarkdown('See [Docs](https://cosmaxis.com) and ~~old~~');
+  assert.ok(inline.some((s) => s.type === 'link' && s.href === 'https://cosmaxis.com'));
+  assert.ok(inline.some((s) => s.type === 'strike' && s.text === 'old'));
+});
+
+
 
 

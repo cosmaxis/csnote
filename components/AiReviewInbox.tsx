@@ -180,7 +180,7 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
             <button
               type="button"
               onClick={onApproveAllPending}
-              className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="h-9 px-4 rounded-lg bg-[var(--action-approve)] hover:bg-[var(--action-approve-hover)] text-[var(--action-approve-text)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <CheckCheck className="w-4 h-4" />
               Approve All ({pendingProposals.length})
@@ -189,41 +189,54 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
         </div>
       </header>
 
-      {/* Error Alert */}
-      {scanError && (
-        <div
-          role="alert"
-          className="mx-5 md:mx-7 mt-4 px-4 py-3 rounded-lg bg-[var(--status-danger-muted)] border border-[var(--status-danger)]/30 flex items-start justify-between gap-3 text-xs text-[var(--status-danger)]"
-        >
-          <div className="flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{scanError}</span>
-          </div>
-          <button
-            type="button"
-            onClick={onDismissError}
-            aria-label="Dismiss AI error"
-            className="hover:opacity-75 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+      {/* Error & Undo Safety Bar — dedicated shrink-0 band above split pane to prevent any overlap */}
+      {(scanError || lastUndoBatch) && (
+        <div className="shrink-0 px-5 md:px-7 py-3 border-b border-[var(--border-subtle)] bg-[var(--surface-base)] space-y-2.5">
+          {scanError && (
+            <div
+              role="alert"
+              className="px-4 py-3 rounded-lg bg-[var(--status-danger-muted)] border border-[var(--status-danger)]/30 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--status-danger)]"
+            >
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{scanError}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenAiSettings}
+                  className="h-7 px-2.5 rounded-md bg-[var(--surface-default)] hover:bg-[var(--surface-raised)] border border-[var(--border-default)] text-[11px] font-medium text-[var(--content-primary)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="w-3 h-3 text-[var(--accent)]" />
+                  AI Settings
+                </button>
+                <button
+                  type="button"
+                  onClick={onDismissError}
+                  aria-label="Dismiss AI error"
+                  className="p-1 rounded hover:bg-black/15 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
 
-      {/* Undo Last Batch Safety Banner */}
-      {lastUndoBatch && (
-        <div className="mx-5 md:mx-7 mt-4 px-4 py-2.5 rounded-lg bg-[var(--surface-default)] border border-[var(--border-default)] flex items-center justify-between gap-3 text-xs">
-          <span className="text-[var(--content-secondary)]">
-            Applied <strong className="text-[var(--content-primary)]">{lastUndoBatch.label}</strong>
-          </span>
-          <button
-            type="button"
-            onClick={onUndoLastBatch}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] text-[var(--accent)] font-medium transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            Undo Batch
-          </button>
+          {lastUndoBatch && (
+            <div className="px-4 py-2.5 rounded-lg bg-[var(--surface-default)] border border-[var(--border-default)] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="text-[var(--content-secondary)]">
+                Applied <strong className="text-[var(--content-primary)]">{lastUndoBatch.label}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={onUndoLastBatch}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] text-[var(--accent)] font-medium transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                Undo Batch
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -344,7 +357,7 @@ export const AiReviewInbox: React.FC<AiReviewInboxProps> = ({
                     <button
                       type="button"
                       onClick={() => onApproveProposal(activeProposal.id)}
-                      className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      className="h-9 px-4 rounded-lg bg-[var(--action-approve)] hover:bg-[var(--action-approve-hover)] text-[var(--action-approve-text)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <Check className="w-4 h-4 stroke-[2.25]" />
                       Approve Selected

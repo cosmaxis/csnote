@@ -325,7 +325,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
               <button
                 type="button"
                 onClick={handleConfirmPlainWordsAnchor}
-                className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-4 rounded-lg bg-[var(--action-approve)] hover:bg-[var(--action-approve-hover)] text-[var(--action-approve-text)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
                 Approve &amp; Sign Anchor

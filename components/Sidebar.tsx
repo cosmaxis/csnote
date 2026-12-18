@@ -11,8 +11,11 @@ import {
   Search,
   Hash,
   X,
-  SlidersHorizontal,
   PowerOff,
+  Trash2,
+  Copy,
+  Filter,
+  FolderPlus,
 } from 'lucide-react';
 import {
   ALL_CATEGORIES,
@@ -30,6 +33,7 @@ import {
   ProviderLogo,
   StarknetLogo,
 } from './BrandIcons';
+import { ContextMenu, ContextMenuState } from './ContextMenu';
 
 interface SidebarProps {
   section: WorkspaceSection;
@@ -38,6 +42,9 @@ interface SidebarProps {
   onSelectFilter: (filter: NoteFilterView) => void;
   activeTag: string | null;
   onSelectTag: (tag: string | null) => void;
+  onDeleteTagGlobally: (tag: string) => void;
+  onCreateNoteInCategory: (category: NoteCategory) => void;
+  onCopyTag?: (tag: string) => void;
   counts: {
     all: number;
     pinned: number;
@@ -75,6 +82,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectFilter,
   activeTag,
   onSelectTag,
+  onDeleteTagGlobally,
+  onCreateNoteInCategory,
+  onCopyTag,
   counts,
   topTags,
   wallet,
@@ -94,6 +104,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
 }) => {
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   const handlePickView = (filter: NoteFilterView) => {
     onSelectSection('workspace');
@@ -112,6 +123,69 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onSelectFilter('all');
     onSelectTag(activeTag === tag ? null : tag);
     onCloseMobile();
+  };
+
+  const openTagContextMenu = (e: React.MouseEvent, tag: string, count: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      header: `#${tag} · ${count} ${count === 1 ? 'note' : 'notes'}`,
+      items: [
+        {
+          id: 'filter-tag',
+          label: `Filter by #${tag}`,
+          icon: <Filter className="w-3.5 h-3.5 text-[var(--accent)]" />,
+          onSelect: () => handlePickTag(tag),
+        },
+        {
+          id: 'copy-tag',
+          label: `Copy #${tag}`,
+          icon: <Copy className="w-3.5 h-3.5 text-[var(--content-secondary)]" />,
+          onSelect: () => {
+            void navigator.clipboard.writeText(`#${tag}`).catch(() => undefined);
+            onCopyTag?.(tag);
+          },
+        },
+        {
+          id: 'delete-tag',
+          label: `Delete #${tag} from all notes`,
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          tone: 'danger',
+          dividerBefore: true,
+          onSelect: () => onDeleteTagGlobally(tag),
+        },
+      ],
+    });
+  };
+
+  const openCategoryContextMenu = (e: React.MouseEvent, cat: NoteCategory) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      header: `Category · ${cat}`,
+      items: [
+        {
+          id: 'open-cat',
+          label: `View ${cat}`,
+          icon: <CategoryIcon category={cat} size={14} />,
+          onSelect: () => handlePickView(cat),
+        },
+        {
+          id: 'new-in-cat',
+          label: `New note in ${cat}`,
+          icon: <FolderPlus className="w-3.5 h-3.5 text-[var(--status-success)]" />,
+          tone: 'success',
+          onSelect: () => {
+            onCreateNoteInCategory(cat);
+            onCloseMobile();
+          },
+        },
+      ],
+    });
   };
 
   const makeDropHandlers = (targetKey: string, action: (noteId: string) => void) => ({
@@ -319,7 +393,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium cosmaxis-edge'
                 : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
             }`}
-            title="Drop any note here to seal it with ML-KEM-768"
+            title="Drop any note here to encrypt (PQ Seal) with ML-KEM-768"
           >
             <span className="flex items-center gap-2.5 whitespace-nowrap">
               <StarknetLogo size={16} className="shrink-0 text-[var(--status-success)]" />
@@ -331,7 +405,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        {/* Categories (Interactive Drag-and-Drop Targets with Official Icons) */}
+        {/* Categories (Interactive Drag-and-Drop + Right-Click Targets with Official Icons) */}
         <div>
           <div className="px-2.5 mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--content-tertiary)]">
             <span>Categories</span>
@@ -348,6 +422,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={cat}
                   type="button"
                   onClick={() => handlePickView(cat)}
+                  onContextMenu={(e) => openCategoryContextMenu(e, cat)}
                   {...makeDropHandlers(`cat:${cat}`, (noteId) =>
                     onDropNoteToCategory(noteId, cat)
                   )}
@@ -372,34 +447,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        {/* Tags */}
+        {/* Tags (Hover × to Delete + Right-Click Context Menu) */}
         {topTags.length > 0 && (
           <div>
-            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[var(--content-tertiary)]">
-              Tags
+            <div className="px-2.5 mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--content-tertiary)]">
+              <span>Tags</span>
+              <span className="text-[10px] opacity-75">Right-click</span>
             </div>
             <div className="space-y-0.5">
-              {topTags.slice(0, 8).map(({ tag, count }) => {
+              {topTags.slice(0, 10).map(({ tag, count }) => {
                 const active = section === 'workspace' && activeTag === tag;
                 return (
-                  <button
+                  <div
                     key={tag}
-                    type="button"
-                    onClick={() => handlePickTag(tag)}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12.5px] transition-colors cursor-pointer ${
+                    onContextMenu={(e) => openTagContextMenu(e, tag, count)}
+                    className={`group/tagrow flex items-center justify-between rounded-lg text-[12.5px] transition-colors ${
                       active
                         ? 'bg-[var(--accent-muted)] text-[var(--accent)] font-medium'
                         : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
                     }`}
                   >
-                    <span className="flex items-center gap-2 truncate">
+                    <button
+                      type="button"
+                      onClick={() => handlePickTag(tag)}
+                      className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-left cursor-pointer"
+                    >
                       <Hash className="w-3 h-3 shrink-0 opacity-60" />
                       <span className="truncate">{tag}</span>
-                    </span>
-                    <span className="font-mono text-[11px] tabular-nums text-[var(--content-tertiary)]">
-                      {count}
-                    </span>
-                  </button>
+                    </button>
+                    <div className="flex items-center gap-1 pr-2 shrink-0">
+                      <span className="font-mono text-[11px] tabular-nums text-[var(--content-tertiary)] group-hover/tagrow:hidden">
+                        {count}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteTagGlobally(tag);
+                        }}
+                        aria-label={`Delete tag #${tag} from all notes`}
+                        title={`Delete #${tag} from all notes`}
+                        className="hidden group-hover/tagrow:flex w-5 h-5 rounded items-center justify-center text-[var(--content-tertiary)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-muted)] transition-colors cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -469,6 +562,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </button>
       </div>
+
+      {/* Right-Click Context Menu for Sidebar Tags & Categories */}
+      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </div>
   );
 

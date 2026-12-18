@@ -5,9 +5,16 @@ import {
   Plus,
   Inbox,
   Shield,
+  ShieldCheck,
   Layers,
   LayoutDashboard,
   X,
+  CheckCircle2,
+  Sparkles,
+  AlertTriangle,
+  AlertCircle,
+  Info,
+  Trash2,
 } from 'lucide-react';
 import {
   ALL_CATEGORIES,
@@ -106,8 +113,8 @@ function loadJson<T>(key: string, fallback: () => T): T {
 
 const DEFAULT_AI_CONFIG: AiEngineConfig = {
   enabled: true,
-  provider: 'cosmaxis_gemini',
-  model: 'gemini-4-hydrogen',
+  provider: 'cosmaxis_omniroute',
+  model: 'pro',
 };
 
 interface ErrorBoundaryProps {
@@ -175,9 +182,16 @@ function LattisWorkspaceApp() {
     }
   });
 
-  // AI Engine Config (BYOK key kept in memory only, never persisted to localStorage)
+  // AI Engine Config (non-secret settings in localStorage; BYOK key in tab-scoped sessionStorage so reloads keep it)
   const [aiConfig, setAiConfig] = useState<AiEngineConfig>(() => {
     const saved = loadJson<Partial<AiEngineConfig>>(STORAGE_KEYS.aiConfig, () => ({}));
+    let sessionKey: string | undefined;
+    try {
+      const rawKey = window.sessionStorage.getItem('cosmaxis-lattis-session-byok-v1');
+      if (rawKey && rawKey.trim()) sessionKey = rawKey.trim();
+    } catch {
+      // ignore restricted sessionStorage
+    }
     return {
       enabled: typeof saved.enabled === 'boolean' ? saved.enabled : DEFAULT_AI_CONFIG.enabled,
       provider:
@@ -185,10 +199,13 @@ function LattisWorkspaceApp() {
         saved.provider === 'openai' ||
         saved.provider === 'anthropic' ||
         saved.provider === 'openrouter' ||
+        saved.provider === 'custom_byop' ||
         saved.provider === 'cosmaxis_gemini'
           ? saved.provider
           : DEFAULT_AI_CONFIG.provider,
       model: typeof saved.model === 'string' && saved.model ? saved.model : DEFAULT_AI_CONFIG.model,
+      customBaseUrl: typeof saved.customBaseUrl === 'string' ? saved.customBaseUrl : undefined,
+      byokKey: sessionKey,
     };
   });
   const [serverGeminiConfigured, setServerGeminiConfigured] = useState(false);
@@ -243,7 +260,10 @@ function LattisWorkspaceApp() {
   const [isSealingAll, setIsSealingAll] = useState(false);
   const [isAnchoring, setIsAnchoring] = useState(false);
   const [lastUndoBatch, setLastUndoBatch] = useState<UndoBatchSnapshot | null>(null);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    tone: 'success' | 'security' | 'ai' | 'warning' | 'danger' | 'info';
+  } | null>(null);
 
   // Live Starknet Sepolia Testnet + Real-Time WebSocket Sync State
   const [sepoliaStatus, setSepoliaStatus] = useState<SepoliaLiveStatus | null>(null);
@@ -252,26 +272,93 @@ function LattisWorkspaceApp() {
   const deviceIdRef = useRef<string>(getClientDeviceId());
   const realtimeClientRef = useRef<RealtimeSyncClient | null>(null);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
-  }, []);
+  const showToast = useCallback(
+    (
+      msg: string,
+      explicitTone?: 'success' | 'security' | 'ai' | 'warning' | 'danger' | 'info'
+    ) => {
+      let tone: 'success' | 'security' | 'ai' | 'warning' | 'danger' | 'info' =
+        explicitTone || 'info';
+      if (!explicitTone) {
+        const lower = msg.toLowerCase();
+        if (
+          lower.includes('sealed') ||
+          lower.includes('ml-kem') ||
+          lower.includes('encrypt') ||
+          lower.includes('anchored') ||
+          lower.includes('merkle') ||
+          lower.includes('otp')
+        ) {
+          tone = 'security';
+        } else if (
+          lower.includes('fail') ||
+          lower.includes('error') ||
+          lower.includes('deleted') ||
+          lower.includes('rejected') ||
+          lower.includes('revoked') ||
+          lower.includes('missing')
+        ) {
+          tone = 'danger';
+        } else if (
+          lower.includes('disabled') ||
+          lower.includes('offline') ||
+          lower.includes('warning') ||
+          lower.includes('provide')
+        ) {
+          tone = 'warning';
+        } else if (
+          lower.includes('ai ') ||
+          lower.includes('proposal') ||
+          lower.includes('refined') ||
+          lower.includes('queu')
+        ) {
+          tone = 'ai';
+        } else if (
+          lower.includes('approved') ||
+          lower.includes('done') ||
+          lower.includes('copied') ||
+          lower.includes('saved') ||
+          lower.includes('synced') ||
+          lower.includes('moved') ||
+          lower.includes('signed in') ||
+          lower.includes('verified')
+        ) {
+          tone = 'success';
+        }
+      }
+      setToast({ message: msg, tone });
+    },
+    []
+  );
 
   useEffect(() => {
-    if (!toastMessage) return;
-    const t = window.setTimeout(() => setToastMessage(null), 3200);
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3600);
     return () => window.clearTimeout(t);
-  }, [toastMessage]);
+  }, [toast]);
 
-  // Check server health for configured AI providers
+  // Check server health for configured AI providers and auto-select OmniRoute when Managed Gemini isn't configured
   useEffect(() => {
     fetch('/api/health')
       .then((r) => r.json())
       .then((data) => {
-        if (typeof data?.aiConfigured === 'boolean') {
-          setServerGeminiConfigured(data.aiConfigured);
-        }
-        if (typeof data?.omnirouteConfigured === 'boolean') {
-          setServerOmnirouteConfigured(data.omnirouteConfigured);
+        const geminiOk = Boolean(data?.aiConfigured);
+        const omniOk = Boolean(data?.omnirouteConfigured);
+        setServerGeminiConfigured(geminiOk);
+        setServerOmnirouteConfigured(omniOk);
+
+        if (omniOk) {
+          setAiConfig((prev) => {
+            if (!geminiOk && prev.provider === 'cosmaxis_gemini') {
+              return { ...prev, provider: 'cosmaxis_omniroute', model: 'pro' };
+            }
+            // If user clicked Custom Provider previously without entering a URL or key, auto-route to active OmniRoute
+            if (prev.provider === 'custom_byop' && !prev.byokKey?.trim() && !prev.customBaseUrl?.trim()) {
+              return { ...prev, provider: 'cosmaxis_omniroute', model: 'pro' };
+            }
+            return prev;
+          });
+          setScanError(null);
         }
       })
       .catch(() => {
@@ -291,7 +378,7 @@ function LattisWorkspaceApp() {
     }
   }, [isDark]);
 
-  // Persist non-secret AI settings only (exclude byokKey)
+  // Persist non-secret AI settings in localStorage, and keep BYOK key in tab-scoped sessionStorage (survives reload, clears on tab close)
   useEffect(() => {
     try {
       localStorage.setItem(
@@ -300,12 +387,18 @@ function LattisWorkspaceApp() {
           enabled: aiConfig.enabled,
           provider: aiConfig.provider,
           model: aiConfig.model,
+          customBaseUrl: aiConfig.customBaseUrl,
         })
       );
+      if (aiConfig.byokKey?.trim()) {
+        window.sessionStorage.setItem('cosmaxis-lattis-session-byok-v1', aiConfig.byokKey.trim());
+      } else {
+        window.sessionStorage.removeItem('cosmaxis-lattis-session-byok-v1');
+      }
     } catch {
       // ignore
     }
-  }, [aiConfig.enabled, aiConfig.provider, aiConfig.model]);
+  }, [aiConfig.enabled, aiConfig.provider, aiConfig.model, aiConfig.customBaseUrl, aiConfig.byokKey]);
 
   // Initialize or auto-upgrade to REAL NIST FIPS 203 ML-KEM-768 + FIPS 205 SLH-DSA keypair
   useEffect(() => {
@@ -958,9 +1051,84 @@ function LattisWorkspaceApp() {
         void deleteNoteFromFirestore(account.uid, id).catch(() => undefined);
       }
       setMobileShowEditor(false);
-      showToast('Note deleted');
+      showToast('Note deleted', 'danger');
     },
     [selectedNoteId, account, showToast]
+  );
+
+  const handleDeleteTagGlobally = useCallback(
+    (tag: string) => {
+      const affected = notes.filter((n) => n.tags.includes(tag)).length;
+      setNotes((prev) =>
+        prev.map((n) => {
+          if (!n.tags.includes(tag)) return n;
+          const updated: Note = {
+            ...n,
+            tags: n.tags.filter((t) => t !== tag),
+            updatedAt: Date.now(),
+          };
+          scheduleCloudNoteSync(updated);
+          return updated;
+        })
+      );
+      if (activeTag === tag) {
+        setActiveTag(null);
+      }
+      showToast(
+        `Deleted #${tag} from ${affected} ${affected === 1 ? 'note' : 'notes'}`,
+        'danger'
+      );
+    },
+    [notes, activeTag, scheduleCloudNoteSync, showToast]
+  );
+
+  const handleCreateNoteInCategory = useCallback(
+    (category: NoteCategory) => {
+      const now = Date.now();
+      const newNote: Note = {
+        id: `note-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        title: '',
+        content: '',
+        summary: '',
+        category,
+        tags: [],
+        pinned: false,
+        createdAt: now,
+        updatedAt: now,
+        aiStatus: category === NoteCategory.UNCATEGORIZED ? 'raw' : 'organized',
+        security: { sealed: false },
+      };
+      setNotes((prev) => [newNote, ...prev]);
+      scheduleCloudNoteSync(newNote);
+      setSelectedNoteId(newNote.id);
+      setActiveFilter(category);
+      setActiveTag(null);
+      setSection('workspace');
+      setMobileShowEditor(true);
+      showToast(`Created new note in ${category}`, 'success');
+    },
+    [scheduleCloudNoteSync, showToast]
+  );
+
+  const handleCopyNoteMarkdown = useCallback(
+    async (note: Note) => {
+      const md = [
+        `# ${note.title || 'Untitled Note'}`,
+        note.summary ? `> ${note.summary}` : '',
+        note.tags.length > 0 ? `Tags: ${note.tags.map((t) => `#${t}`).join(' ')}` : '',
+        '',
+        note.content,
+      ]
+        .filter(Boolean)
+        .join('\n');
+      try {
+        await navigator.clipboard.writeText(md);
+      } catch {
+        // ignore clipboard restriction
+      }
+      showToast(`Copied "${note.title || 'Untitled Note'}" as Markdown`, 'success');
+    },
+    [showToast]
   );
 
   // Interactive Drag & Drop + Action-First Dashboard Handlers
@@ -975,7 +1143,7 @@ function LattisWorkspaceApp() {
             ? 'organized'
             : target.aiStatus,
       });
-      showToast(`Moved "${target.title || 'Note'}" to ${category}`);
+      showToast(`Moved "${target.title || 'Note'}" to ${category}`, 'success');
     },
     [notes, handleUpdateNote, showToast]
   );
@@ -1556,6 +1724,9 @@ function LattisWorkspaceApp() {
             setActiveTag(t);
             setMobileShowEditor(false);
           }}
+          onDeleteTagGlobally={handleDeleteTagGlobally}
+          onCreateNoteInCategory={handleCreateNoteInCategory}
+          onCopyTag={(t) => showToast(`Copied #${t}`, 'success')}
           counts={sidebarStats.counts}
           topTags={sidebarStats.topTags}
           wallet={wallet}
@@ -1584,6 +1755,8 @@ function LattisWorkspaceApp() {
             <DashboardView
               notes={notes}
               proposals={proposals}
+              batches={batches}
+              wallet={wallet}
               aiConfig={aiConfig}
               account={account}
               analyzingNoteId={activeAnalyzingId}
@@ -1600,7 +1773,10 @@ function LattisWorkspaceApp() {
                 setSection('workspace');
                 setMobileShowEditor(false);
               }}
-              onOpenInbox={() => setSection('inbox')}
+              onOpenInbox={(proposalId) => {
+                if (proposalId) setSelectedProposalId(proposalId);
+                setSection('inbox');
+              }}
               onOpenVault={() => setSection('vault')}
               onOpenAiSettings={(tab = 'engine') => {
                 setAiSettingsTab(tab);
@@ -1638,6 +1814,20 @@ function LattisWorkspaceApp() {
                     setMobileShowEditor(true);
                   }}
                   onReorderNote={handleReorderNote}
+                  onTogglePinNote={(n) => {
+                    handleUpdateNote(n.id, { pinned: !n.pinned });
+                    showToast(
+                      n.pinned
+                        ? `Unpinned "${n.title || 'Note'}"`
+                        : `Pinned "${n.title || 'Note'}"`,
+                      'info'
+                    );
+                  }}
+                  onMoveNoteCategory={handleQuickCategorizeNote}
+                  onSealNote={(n) => void handleSealSingleNote(n)}
+                  onShareNote={(n) => setShareTargetNote(n)}
+                  onDeleteNote={handleDeleteNote}
+                  onCopyNote={(n) => void handleCopyNoteMarkdown(n)}
                   aiEnabled={aiConfig.enabled}
                   onOpenCommandSearch={() => setCommandOpen(true)}
                   onOpenCapture={() => setCaptureOpen(true)}
@@ -1660,6 +1850,12 @@ function LattisWorkspaceApp() {
                   isSealing={selectedNote ? isSealingNoteId === selectedNote.id : false}
                   onUpdateNote={handleUpdateNote}
                   onDeleteNote={handleDeleteNote}
+                  onDeleteTagGlobally={handleDeleteTagGlobally}
+                  onSelectTagFilter={(tag) => {
+                    setActiveTag(tag);
+                    setActiveFilter('all');
+                    setSection('workspace');
+                  }}
                   onAnalyzeNote={(n, instr) => void handleAnalyzeSingleNote(n, false, instr)}
                   onOpenInboxForNote={(noteId) => {
                     const match = proposals.find(
@@ -1674,6 +1870,7 @@ function LattisWorkspaceApp() {
                     setAiSettingsOpen(true);
                   }}
                   onSealNote={(n) => void handleSealSingleNote(n)}
+                  onShowToast={showToast}
                   onBackMobile={() => setMobileShowEditor(false)}
                   onOpenCapture={() => setCaptureOpen(true)}
                 />
@@ -1923,24 +2120,69 @@ function LattisWorkspaceApp() {
         onImportSharedNote={handleImportSharedNote}
       />
 
-      {/* Quiet Toast Feedback */}
-      {toastMessage && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-[68px] lg:bottom-auto lg:top-4 right-4 z-50 max-w-sm px-4 py-2.5 rounded-xl bg-[var(--surface-raised)] border border-[var(--border-default)] cosmaxis-edge shadow-xl text-xs text-[var(--content-primary)] flex items-center gap-3"
-        >
-          <span className="flex-1">{toastMessage}</span>
-          <button
-            type="button"
-            onClick={() => setToastMessage(null)}
-            aria-label="Dismiss notification"
-            className="text-[var(--content-tertiary)] hover:text-[var(--content-primary)] cursor-pointer"
+      {/* Rich Semantic Toast Feedback — colored icon badge + border, bottom-right */}
+      {toast && (() => {
+        const toneMeta = {
+          security: {
+            wrap: 'border-emerald-500/45 bg-[var(--surface-raised)]',
+            badge: 'bg-emerald-500/15 text-emerald-500 dark:text-emerald-400',
+            icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+          },
+          success: {
+            wrap: 'border-emerald-500/40 bg-[var(--surface-raised)]',
+            badge: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+            icon: <CheckCircle2 className="w-4 h-4 shrink-0" />,
+          },
+          ai: {
+            wrap: 'border-[#5b9df9]/45 bg-[var(--surface-raised)]',
+            badge: 'bg-[#5b9df9]/15 text-[#1d5bbf] dark:text-[#8ebff6]',
+            icon: <Sparkles className="w-4 h-4 shrink-0" />,
+          },
+          warning: {
+            wrap: 'border-amber-500/45 bg-[var(--surface-raised)]',
+            badge: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+            icon: <AlertTriangle className="w-4 h-4 shrink-0" />,
+          },
+          danger: {
+            wrap: 'border-rose-500/45 bg-[var(--surface-raised)]',
+            badge: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
+            icon: toast.message.toLowerCase().includes('delet') ? (
+              <Trash2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ),
+          },
+          info: {
+            wrap: 'border-[var(--accent)]/40 bg-[var(--surface-raised)]',
+            badge: 'bg-[var(--accent-muted)] text-[var(--accent)]',
+            icon: <Info className="w-4 h-4 shrink-0" />,
+          },
+        }[toast.tone];
+
+        return (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`fixed bottom-[70px] lg:bottom-5 right-4 lg:right-5 z-50 max-w-md pl-2.5 pr-3 py-2.5 rounded-xl border cosmaxis-edge shadow-2xl text-xs text-[var(--content-primary)] flex items-center gap-2.5 ${toneMeta.wrap}`}
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+            <span
+              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${toneMeta.badge}`}
+              aria-hidden="true"
+            >
+              {toneMeta.icon}
+            </span>
+            <span className="flex-1 font-medium leading-snug">{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Dismiss notification"
+              className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--content-tertiary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-overlay)] cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })()}
     </div>
   );
 }

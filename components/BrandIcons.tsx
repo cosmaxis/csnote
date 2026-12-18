@@ -197,6 +197,17 @@ export const CliLogo: React.FC<IconProps> = ({ className = '', size = 15 }) => (
   <Terminal size={size} className={className} />
 );
 
+/** Custom OpenAI-compatible BYOP server mark */
+export const CustomByopLogo: React.FC<IconProps> = ({ className = '', size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect x="3" y="4" width="18" height="6" rx="2" stroke="#80c99f" strokeWidth="1.6" />
+    <rect x="3" y="14" width="18" height="6" rx="2" stroke="#8ebff6" strokeWidth="1.6" />
+    <circle cx="7" cy="7" r="1" fill="#80c99f" />
+    <circle cx="7" cy="17" r="1" fill="#8ebff6" />
+    <path d="M12 10V14" stroke="#8ebff6" strokeWidth="1.5" strokeLinecap="round" />
+  </svg>
+);
+
 export const ProviderLogo: React.FC<{ provider: AiProviderId; size?: number; className?: string }> = ({
   provider,
   size = 18,
@@ -213,6 +224,8 @@ export const ProviderLogo: React.FC<{ provider: AiProviderId; size?: number; cla
       return <AnthropicLogo size={size} className={className} />;
     case 'openrouter':
       return <OpenRouterLogo size={size} className={className} />;
+    case 'custom_byop':
+      return <CustomByopLogo size={size} className={className} />;
   }
 };
 

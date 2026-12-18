@@ -14,15 +14,19 @@ import {
   X,
   Share2,
   Wand2,
-  CornerDownRight,
   Code2,
-  FileText,
+  PenLine,
   Braces,
+  Eye,
+  Filter,
+  Hash,
 } from 'lucide-react';
-import { ALL_CATEGORIES, Note, NoteCategory, WordSuggestion } from '../types';
+import { Note, NoteCategory } from '../types';
 import { formatRelativeTime } from './NoteStream';
-import { CategoryIcon } from './BrandIcons';
-import { applyWordSuggestion, getWordSuggestions } from '../core/wordSuggest';
+import { CategoryDropdown } from './CategoryDropdown';
+import { GhostSuggestTextarea } from './GhostSuggestTextarea';
+import { HighlightCopyPopover } from './HighlightCopyPopover';
+import { ContextMenu, ContextMenuState } from './ContextMenu';
 import {
   ALL_CODE_LANGUAGES,
   CodeToken,
@@ -32,6 +36,11 @@ import {
   parseNoteBlocksAuto,
   tokenizeCode,
 } from '../core/codeAutoDetect';
+import {
+  hasRichMarkdownStructure,
+  InlineSpan,
+  parseMarkdownProseLines,
+} from '../core/markdownFormat';
 
 interface NoteEditorProps {
   note: Note | null;
@@ -42,11 +51,14 @@ interface NoteEditorProps {
   isSealing: boolean;
   onUpdateNote: (id: string, patch: Partial<Note>) => void;
   onDeleteNote: (id: string) => void;
+  onDeleteTagGlobally: (tag: string) => void;
+  onSelectTagFilter: (tag: string) => void;
   onAnalyzeNote: (note: Note, instruction?: string) => void;
   onOpenInboxForNote: (noteId: string) => void;
   onOpenShareNote: (note: Note) => void;
   onOpenAiSettings: () => void;
   onSealNote: (note: Note) => void;
+  onShowToast?: (message: string, tone?: 'success' | 'security' | 'ai' | 'warning' | 'danger' | 'info') => void;
   onBackMobile?: () => void;
   onOpenCapture: () => void;
 }
@@ -68,6 +80,76 @@ const TOKEN_COLOR_MAP: Record<CodeToken['type'], string> = {
   plain: 'text-[var(--content-primary)]',
 };
 
+const InlineMarkdownSpans: React.FC<{
+  spans: InlineSpan[];
+  onClickTag?: (tag: string) => void;
+}> = ({ spans, onClickTag }) => (
+  <>
+    {spans.map((span, idx) => {
+      switch (span.type) {
+        case 'bold':
+          return (
+            <strong key={idx} className="font-semibold text-[var(--content-primary)]">
+              {span.text}
+            </strong>
+          );
+        case 'italic':
+          return (
+            <em key={idx} className="italic text-[var(--content-primary)]/90">
+              {span.text}
+            </em>
+          );
+        case 'strike':
+          return (
+            <del key={idx} className="line-through text-[var(--content-tertiary)]">
+              {span.text}
+            </del>
+          );
+        case 'code':
+          return (
+            <code
+              key={idx}
+              className="font-mono text-[0.86em] px-1.5 py-0.5 rounded-md bg-[var(--surface-raised)] border border-[var(--border-subtle)] text-[#a78bfa]"
+            >
+              {span.text}
+            </code>
+          );
+        case 'tag': {
+          const cleanTag = span.text.replace(/^#/, '');
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClickTag?.(cleanTag);
+              }}
+              className="font-mono text-[0.88em] text-[var(--accent)] hover:underline cursor-pointer"
+            >
+              {span.text}
+            </button>
+          );
+        }
+        case 'link':
+          return (
+            <a
+              key={idx}
+              href={span.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="text-[var(--accent)] underline underline-offset-2 hover:opacity-85"
+            >
+              {span.label}
+            </a>
+          );
+        default:
+          return <React.Fragment key={idx}>{span.text}</React.Fragment>;
+      }
+    })}
+  </>
+);
+
 export const NoteEditor: React.FC<NoteEditorProps> = ({
   note,
   allNotes,
@@ -77,11 +159,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   isSealing,
   onUpdateNote,
   onDeleteNote,
+  onDeleteTagGlobally,
+  onSelectTagFilter,
   onAnalyzeNote,
   onOpenInboxForNote,
   onOpenShareNote,
   onOpenAiSettings,
   onSealNote,
+  onShowToast,
   onBackMobile,
   onOpenCapture,
 }) => {
@@ -91,26 +176,32 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [newTagInput, setNewTagInput] = useState('');
   const [refineOpen, setRefineOpen] = useState(false);
   const [refineInstruction, setRefineInstruction] = useState('');
-  const [cursorPos, setCursorPos] = useState(0);
-  const [editorMode, setEditorMode] = useState<'write' | 'blocks'>('write');
+  const [editorMode, setEditorMode] = useState<'write' | 'blocks'>('blocks');
   const [langOverrides, setLangOverrides] = useState<Record<string, DetectedLanguage>>({});
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setConfirmDelete(false);
     setNewTagInput('');
     setRefineOpen(false);
     setRefineInstruction('');
-    setCursorPos(0);
     setLangOverrides({});
-    // Default to Smart Blocks view for Code notes so syntax highlighting is immediately visible
-    setEditorMode(note?.category === NoteCategory.CODE ? 'blocks' : 'write');
-  }, [note?.id]);
+    setContextMenu(null);
 
-  const wordSuggestions = useMemo<WordSuggestion[]>(() => {
-    if (!note) return [];
-    return getWordSuggestions(note.content, cursorPos, allNotes, 5);
-  }, [note?.content, cursorPos, allNotes, note]);
+    if (!note) {
+      setEditorMode('write');
+      return;
+    }
+
+    const blocks = parseNoteBlocksAuto(note.content);
+    const hasCode = blocks.some((b) => b.kind === 'code');
+    // Auto-open in Smart View whenever a note has Markdown structure (checklists, headings, bold, lists, or code)
+    const shouldRenderFormatted =
+      note.category === NoteCategory.CODE || hasRichMarkdownStructure(note.content, hasCode);
+    setEditorMode(shouldRenderFormatted ? 'blocks' : 'write');
+  }, [note?.id]);
 
   const parsedBlocks = useMemo<DocumentBlock[]>(() => {
     if (!note) return [];
@@ -130,7 +221,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             Select a note or capture a new thought
           </h2>
           <p className="text-sm text-[var(--content-secondary)] leading-relaxed">
-            Dump raw ideas or paste code freely—Cosmaxis Lattis auto-detects code in any language without triple backticks and queues AI polish for your approval.
+            Dump raw ideas or paste code freely—Cosmaxis Lattis auto-formats Markdown checklists, headings, and code in any language without triple backticks.
           </p>
           <div className="pt-2">
             <button
@@ -163,6 +254,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     try {
       await navigator.clipboard.writeText(md);
       setCopied(true);
+      onShowToast?.('Copied full note as Markdown', 'success');
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       // Clipboard blocked in restricted context
@@ -173,6 +265,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     try {
       await navigator.clipboard.writeText(code);
       setCopiedBlockId(blockId);
+      onShowToast?.('Code snippet copied to clipboard', 'success');
       window.setTimeout(() => setCopiedBlockId(null), 1600);
     } catch {
       // ignore
@@ -187,6 +280,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     const after = lines.slice(block.endLine + 1);
     const next = [...before, `\`\`\`${lang}`, ...body, '```', ...after].join('\n');
     onUpdateNote(note.id, { content: next });
+    onShowToast?.(`Saved explicit \`\`\`${lang} Markdown block`, 'success');
   };
 
   const handleAddTag = (e: React.FormEvent) => {
@@ -206,21 +300,47 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const handleRemoveTag = (tag: string) => {
     onUpdateNote(note.id, { tags: note.tags.filter((t) => t !== tag) });
+    onShowToast?.(`Removed #${tag} from note`, 'info');
   };
 
-  const handleAcceptSuggestion = (suggestion: WordSuggestion) => {
-    const { nextText, nextCursorPos } = applyWordSuggestion(
-      note.content,
-      cursorPos,
-      suggestion
-    );
-    onUpdateNote(note.id, { content: nextText });
-    setCursorPos(nextCursorPos);
-    window.requestAnimationFrame(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(nextCursorPos, nextCursorPos);
-      }
+  const handleOpenTagContextMenu = (e: React.MouseEvent, tag: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      header: `Tag #${tag}`,
+      items: [
+        {
+          id: 'filter-tag',
+          label: `Filter notes by #${tag}`,
+          icon: <Filter className="w-3.5 h-3.5 text-[var(--accent)]" />,
+          onSelect: () => onSelectTagFilter(tag),
+        },
+        {
+          id: 'copy-tag',
+          label: `Copy #${tag}`,
+          icon: <Copy className="w-3.5 h-3.5 text-[var(--content-secondary)]" />,
+          onSelect: () => {
+            void navigator.clipboard.writeText(`#${tag}`).catch(() => undefined);
+            onShowToast?.(`Copied #${tag}`, 'success');
+          },
+        },
+        {
+          id: 'remove-from-note',
+          label: 'Remove from this note',
+          icon: <X className="w-3.5 h-3.5 text-[var(--status-warning)]" />,
+          dividerBefore: true,
+          onSelect: () => handleRemoveTag(tag),
+        },
+        {
+          id: 'delete-globally',
+          label: `Delete #${tag} from all notes`,
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          tone: 'danger',
+          onSelect: () => onDeleteTagGlobally(tag),
+        },
+      ],
     });
   };
 
@@ -234,16 +354,32 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const checklistLines = note.content
     .split('\n')
     .map((line, idx) => ({ line, idx }))
-    .filter(({ line }) => /^\s*-\s*\[[ xX]\]\s+/.test(line));
+    .filter(({ line }) => /^\s*[-*]\s*\[[ xX]\]\s+/.test(line));
 
   const toggleChecklistLine = (lineIdx: number) => {
     const lines = note.content.split('\n');
     const target = lines[lineIdx];
     if (!target) return;
-    lines[lineIdx] = /^\s*-\s*\[[xX]\]/.test(target)
-      ? target.replace(/-\s*\[[xX]\]/, '- [ ]')
-      : target.replace(/-\s*\[\s\]/, '- [x]');
+    lines[lineIdx] = /^\s*[-*]\s*\[[xX]\]/.test(target)
+      ? target.replace(/([-*]\s*)\[[xX]\]/, '$1[ ]')
+      : target.replace(/([-*]\s*)\[\s\]/, '$1[x]');
     onUpdateNote(note.id, { content: lines.join('\n') });
+  };
+
+  const handleAddHighlightAsTask = (snippet: string) => {
+    const clean = snippet.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const prefix = note.content.trimEnd();
+    const nextContent = prefix ? `${prefix}\n- [ ] ${clean}` : `- [ ] ${clean}`;
+    onUpdateNote(note.id, { content: nextContent });
+    onShowToast?.('Added highlighted text as a checklist task', 'success');
+  };
+
+  const switchToWriteAndFocus = () => {
+    setEditorMode('write');
+    window.setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 30);
   };
 
   return (
@@ -262,32 +398,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             </button>
           )}
 
-          <div className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md bg-[var(--surface-default)] border border-[var(--border-subtle)] hover:border-[var(--border-default)]">
-            <CategoryIcon category={note.category} size={14} />
-            <label htmlFor="editor-category-select" className="sr-only">
-              Note category
-            </label>
-            <select
-              id="editor-category-select"
-              value={note.category}
-              onChange={(e) =>
-                onUpdateNote(note.id, { category: e.target.value as NoteCategory })
-              }
-              className="bg-transparent text-xs font-medium text-[var(--content-primary)] focus:outline-none cursor-pointer"
-            >
-              {ALL_CATEGORIES.map((cat) => (
-                <option
-                  key={cat}
-                  value={cat}
-                  className="bg-[var(--surface-raised)] text-[var(--content-primary)]"
-                >
-                  {cat}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Icon-Rich Custom Category Dropdown */}
+          <CategoryDropdown
+            value={note.category}
+            onChange={(cat) => onUpdateNote(note.id, { category: cat })}
+            ariaLabel="Note category"
+          />
 
-          {/* Write vs Auto-Detected Smart Code Blocks Mode Switch */}
+          {/* Smart View (Auto-Formatted Markdown + Code) vs Write (Cursor Tab) */}
           <div
             role="tablist"
             aria-label="Editor view mode"
@@ -296,37 +414,38 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             <button
               type="button"
               role="tab"
-              aria-selected={editorMode === 'write'}
-              onClick={() => setEditorMode('write')}
-              className={`h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                editorMode === 'write'
-                  ? 'bg-[var(--surface-raised)] text-[var(--content-primary)]'
-                  : 'text-[var(--content-tertiary)] hover:text-[var(--content-primary)]'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5 shrink-0" />
-              <span>Write</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-label={`Smart Blocks${detectedCodeBlocks.length > 0 ? ` (${detectedCodeBlocks.length})` : ''}`}
+              aria-label={`Smart View${detectedCodeBlocks.length > 0 ? ` (${detectedCodeBlocks.length} code)` : ''}`}
               aria-selected={editorMode === 'blocks'}
               onClick={() => setEditorMode('blocks')}
+              title="Smart View: auto-formats Markdown headings, interactive checklists, bold text, and syntax-highlighted code blocks without ``` fences"
               className={`h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 editorMode === 'blocks'
                   ? 'bg-[var(--surface-raised)] text-[var(--accent)]'
                   : 'text-[var(--content-tertiary)] hover:text-[var(--content-primary)]'
               }`}
             >
-              <Code2 className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden 2xl:inline">Smart Blocks</span>
-              <span className="2xl:hidden">Blocks</span>
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span>Smart View</span>
               {detectedCodeBlocks.length > 0 && (
                 <span className="font-mono text-[10px] tabular-nums opacity-85">
                   ({detectedCodeBlocks.length})
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={editorMode === 'write'}
+              onClick={() => setEditorMode('write')}
+              title="Write mode: edit raw Markdown with Cursor-style inline Tab ghost autocomplete"
+              className={`h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                editorMode === 'write'
+                  ? 'bg-[var(--surface-raised)] text-[var(--content-primary)]'
+                  : 'text-[var(--content-tertiary)] hover:text-[var(--content-primary)]'
+              }`}
+            >
+              <PenLine className="w-3.5 h-3.5 shrink-0" />
+              <span>Write</span>
             </button>
           </div>
 
@@ -410,10 +529,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             disabled={isSealing}
             title={
               note.security.sealed
-                ? 'Re-seal updated content with ML-KEM-768 + AES-256-GCM'
-                : 'Encrypt & seal with ML-KEM-768 + AES-256-GCM'
+                ? 'Post-Quantum Encrypted (ML-KEM-768 + AES-256-GCM). Click to re-encrypt updated content for tamper-proof Starknet anchoring.'
+                : 'PQ Seal: Encrypts this note locally with ML-KEM-768 + AES-256-GCM so cloud servers cannot read it, and hashes it for Starknet tamper-proof verification.'
             }
-            aria-label={note.security.sealed ? 'Re-seal with PQ Vault' : 'Seal with PQ Vault'}
+            aria-label={note.security.sealed ? 'Re-encrypt with PQ Seal' : 'Encrypt with PQ Seal'}
             className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               note.security.sealed
                 ? 'bg-[var(--status-success-muted)] border-[var(--status-success)]/30 text-[var(--status-success)]'
@@ -427,7 +546,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             ) : (
               <Shield className="w-3.5 h-3.5" />
             )}
-            <span className="hidden 2xl:inline">{note.security.sealed ? 'PQ Sealed' : 'Seal'}</span>
+            <span className="hidden 2xl:inline">
+              {note.security.sealed ? 'PQ Sealed' : 'Encrypt'}
+            </span>
           </button>
 
           <button
@@ -446,9 +567,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
           <button
             type="button"
-            onClick={handleCopyMarkdown}
+            onClick={() => void handleCopyMarkdown()}
             aria-label="Copy note as Markdown"
-            title="Copy Markdown"
+            title="Copy full note as Markdown"
             className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)] transition-colors cursor-pointer"
           >
             {copied ? (
@@ -532,8 +653,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         </div>
       )}
 
-      {/* Scrollable Writing Canvas */}
-      <div className="flex-1 overflow-y-auto px-5 md:px-10 py-7">
+      {/* Scrollable Writing & Smart Formatted Canvas */}
+      <div ref={canvasRef} className="flex-1 overflow-y-auto px-5 md:px-10 py-7">
         <div className="max-w-[68ch] mx-auto space-y-5">
           {/* Title Input */}
           <input
@@ -545,19 +666,29 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             className="w-full bg-transparent font-display text-2xl md:text-[28px] font-semibold tracking-tight text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] focus:outline-none"
           />
 
-          {/* Quiet Inline Metadata & Tags Row */}
+          {/* Interactive Tags & PQ Digest Row (Right-click or click × to delete) */}
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-[var(--content-tertiary)] pb-3 border-b border-[var(--border-subtle)]">
             {note.tags.map((tag) => (
               <span
                 key={tag}
-                className="inline-flex items-center gap-1 text-[var(--content-secondary)] font-mono"
+                onContextMenu={(e) => handleOpenTagContextMenu(e, tag)}
+                title="Click × to remove, or right-click for more tag actions"
+                className="group/tag inline-flex items-center gap-1 text-[var(--content-secondary)] hover:text-[var(--content-primary)] font-mono transition-colors"
               >
-                #{tag}
+                <button
+                  type="button"
+                  onClick={() => onSelectTagFilter(tag)}
+                  className="inline-flex items-center gap-0.5 hover:text-[var(--accent)] cursor-pointer"
+                >
+                  <Hash className="w-3 h-3 opacity-60" />
+                  <span>{tag}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => handleRemoveTag(tag)}
                   aria-label={`Remove tag ${tag}`}
-                  className="hover:text-[var(--status-danger)] cursor-pointer"
+                  title={`Remove #${tag} from note`}
+                  className="w-4 h-4 rounded flex items-center justify-center text-[var(--content-tertiary)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-muted)] transition-colors cursor-pointer"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -574,8 +705,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               />
             </form>
             {note.security.sealed && note.security.contentDigest && (
-              <span className="ml-auto font-mono text-[11px] tabular-nums text-[var(--status-success)]">
-                ML-KEM-768 · {note.security.contentDigest.slice(0, 10)}…
+              <span
+                className="ml-auto inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-[var(--status-success)]"
+                title="Encrypted locally with Post-Quantum ML-KEM-768 + AES-256-GCM"
+              >
+                <ShieldCheck className="w-3 h-3 shrink-0" />
+                <span>ML-KEM-768 · {note.security.contentDigest.slice(0, 10)}…</span>
               </span>
             )}
           </div>
@@ -635,131 +770,222 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 onClick={() => setEditorMode('blocks')}
                 className="h-7 px-2.5 rounded-md bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-[11px] font-medium text-[var(--accent)] cursor-pointer whitespace-nowrap"
               >
-                View Highlighted Blocks
+                Open Smart View
               </button>
             </div>
           )}
 
-          {/* Quick Interactive Checklist Strip */}
-          {checklistLines.length > 0 && (
-            <div className="p-3.5 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-[var(--content-tertiary)]">
-                <span>Interactive Checklist</span>
-                <span className="font-mono tabular-nums">
-                  {checklistLines.filter(({ line }) => /^\s*-\s*\[[xX]\]/.test(line)).length}/
-                  {checklistLines.length} done
-                </span>
-              </div>
-              <div className="space-y-1.5">
-                {checklistLines.map(({ line, idx }) => {
-                  const checked = /^\s*-\s*\[[xX]\]/.test(line);
-                  const label = line.replace(/^\s*-\s*\[[ xX]\]\s*/, '');
-                  return (
-                    <label
-                      key={idx}
-                      className="flex items-start gap-2.5 text-[13.5px] cursor-pointer group"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleChecklistLine(idx)}
-                        className="mt-1 rounded border-[var(--border-strong)] accent-[var(--accent)] cursor-pointer"
-                      />
-                      <span
-                        className={
-                          checked
-                            ? 'line-through text-[var(--content-tertiary)]'
-                            : 'text-[var(--content-primary)]'
-                        }
-                      >
-                        {label}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {editorMode === 'write' ? (
-            <>
-              {/* Live Sub-ms Auto-Suggest Words Bar (Works 100% Offline) */}
-              {wordSuggestions.length > 0 && (
-                <div
-                  aria-label="Word auto-suggestions"
-                  className="flex flex-wrap items-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-[var(--surface-default)] border border-[var(--border-subtle)]"
-                >
-                  <span className="text-[11px] text-[var(--content-tertiary)] inline-flex items-center gap-1 mr-1">
-                    <CornerDownRight className="w-3 h-3 text-[var(--accent)]" />
-                    <span>Suggest:</span>
-                  </span>
-                  {wordSuggestions.map((sug, idx) => (
-                    <button
-                      key={`${sug.kind}-${sug.word}`}
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        handleAcceptSuggestion(sug);
-                      }}
-                      className={`h-6 px-2 rounded text-xs font-mono transition-colors cursor-pointer ${
-                        idx === 0
-                          ? 'bg-[var(--accent-muted)] text-[var(--accent)] border border-[var(--accent)]/35'
-                          : 'bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] text-[var(--content-secondary)] hover:text-[var(--content-primary)]'
-                      }`}
-                    >
-                      {sug.label}
-                      {idx === 0 && (
-                        <span className="ml-1.5 text-[9px] opacity-70 uppercase">Tab</span>
-                      )}
-                    </button>
-                  ))}
+            <div className="space-y-4">
+              {/* Quick Interactive Checklist Strip when editing raw Markdown */}
+              {checklistLines.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-[var(--content-tertiary)]">
+                    <span>Interactive Checklist</span>
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-mono tabular-nums">
+                        {checklistLines.filter(({ line }) => /^\s*[-*]\s*\[[xX]\]/.test(line)).length}/
+                        {checklistLines.length} done
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setEditorMode('blocks')}
+                        className="text-[var(--accent)] hover:underline cursor-pointer"
+                      >
+                        Format view →
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    {checklistLines.map(({ line, idx }) => {
+                      const checked = /^\s*[-*]\s*\[[xX]\]/.test(line);
+                      const label = line.replace(/^\s*[-*]\s*\[[ xX]\]\s*/, '');
+                      return (
+                        <label
+                          key={idx}
+                          className="flex items-start gap-2.5 text-[13.5px] cursor-pointer group"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleChecklistLine(idx)}
+                            className="mt-1 rounded border-[var(--border-strong)] accent-[var(--action-approve)] cursor-pointer"
+                          />
+                          <span
+                            className={
+                              checked
+                                ? 'line-through text-[var(--content-tertiary)]'
+                                : 'text-[var(--content-primary)]'
+                            }
+                          >
+                            {label}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
-              {/* Main Distraction-Free Prose / Code Editor */}
-              <textarea
-                ref={textareaRef}
+              <GhostSuggestTextarea
+                textareaRef={textareaRef}
                 value={note.content}
-                onChange={(e) => {
-                  onUpdateNote(note.id, { content: e.target.value });
-                  setCursorPos(e.target.selectionStart ?? e.target.value.length);
-                }}
-                onClick={(e) =>
-                  setCursorPos(e.currentTarget.selectionStart ?? note.content.length)
-                }
-                onKeyUp={(e) =>
-                  setCursorPos(e.currentTarget.selectionStart ?? note.content.length)
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Tab' && wordSuggestions.length > 0) {
-                    e.preventDefault();
-                    handleAcceptSuggestion(wordSuggestions[0]);
-                  }
-                }}
-                placeholder="Dump your thoughts or paste code in any language—no ``` needed (press Tab for word suggestions)…"
-                aria-label="Note content"
+                onChange={(nextVal) => onUpdateNote(note.id, { content: nextVal })}
+                allNotes={allNotes}
+                isMono={note.category === NoteCategory.CODE}
                 rows={18}
-                className={`w-full min-h-[360px] bg-transparent resize-y focus:outline-none text-[15px] leading-[1.7] text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] ${
-                  note.category === NoteCategory.CODE ? 'font-mono text-[13.5px]' : ''
-                }`}
+                ariaLabel="Note content"
+                placeholder="Dump your thoughts or paste code in any language—no ``` needed (press Tab to accept inline ghost suggestions)…"
               />
-            </>
+            </div>
           ) : (
-            /* Smart Blocks Mode: Auto-Detected Syntax-Highlighted Code + Prose */
-            <div className="space-y-4" aria-label="Smart auto-detected blocks view">
+            /* Smart View: Rich Formatted Markdown (Headings, Interactive Checklists, Bold/Code) + Auto-Detected Code Blocks */
+            <div className="space-y-4" aria-label="Smart View formatted note">
               {parsedBlocks.length === 0 ? (
-                <p className="text-sm text-[var(--content-tertiary)] py-6">
-                  Empty note. Switch to <strong>Write</strong> to start typing or paste code in any language.
-                </p>
+                <div className="py-8 text-center space-y-2 rounded-xl border border-dashed border-[var(--border-subtle)]">
+                  <p className="text-sm text-[var(--content-tertiary)]">
+                    Empty note. Start writing with Cursor-style Tab autocomplete.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={switchToWriteAndFocus}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-primary)] cursor-pointer"
+                  >
+                    <PenLine className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    Start Writing
+                  </button>
+                </div>
               ) : (
                 parsedBlocks.map((block) => {
                   if (block.kind === 'prose') {
+                    const mdLines = parseMarkdownProseLines(block.content, block.startLine);
                     return (
-                      <div
-                        key={block.id}
-                        className="whitespace-pre-wrap text-[15px] leading-[1.75] text-[var(--content-primary)]"
-                      >
-                        {block.content}
+                      <div key={block.id} className="space-y-1.5">
+                        {mdLines.map((node) => {
+                          switch (node.kind) {
+                            case 'blank':
+                              return <div key={node.lineIndex} className="h-2" />;
+                            case 'divider':
+                              return (
+                                <hr
+                                  key={node.lineIndex}
+                                  className="my-4 border-[var(--border-subtle)]"
+                                />
+                              );
+                            case 'heading': {
+                              const sizeClass =
+                                node.level === 1
+                                  ? 'text-xl font-semibold mt-4 mb-1.5'
+                                  : node.level === 2
+                                  ? 'text-[17px] font-semibold mt-4 mb-1'
+                                  : 'text-[15px] font-semibold mt-3 mb-0.5 text-[var(--content-primary)]/95';
+                              return (
+                                <div
+                                  key={node.lineIndex}
+                                  className={`font-display tracking-tight text-[var(--content-primary)] ${sizeClass}`}
+                                >
+                                  <InlineMarkdownSpans
+                                    spans={node.spans}
+                                    onClickTag={onSelectTagFilter}
+                                  />
+                                </div>
+                              );
+                            }
+                            case 'checkbox':
+                              return (
+                                <div
+                                  key={node.lineIndex}
+                                  className="flex items-start gap-2.5 py-1 px-2 -mx-2 rounded-lg hover:bg-[var(--surface-default)] transition-colors group/chk"
+                                >
+                                  <button
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={node.checked}
+                                    aria-label={node.text}
+                                    onClick={() => toggleChecklistLine(node.lineIndex)}
+                                    className={`mt-0.5 w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+                                      node.checked
+                                        ? 'bg-[var(--action-approve)] border-[var(--action-approve)] text-[var(--action-approve-text)]'
+                                        : 'border-[var(--border-strong)] bg-[var(--surface-default)] hover:border-[var(--action-approve)]'
+                                    }`}
+                                  >
+                                    {node.checked && <Check className="w-3 h-3 stroke-[3]" />}
+                                  </button>
+                                  <span
+                                    className={`text-[15px] leading-[1.6] select-text ${
+                                      node.checked
+                                        ? 'line-through text-[var(--content-tertiary)]'
+                                        : 'text-[var(--content-primary)]'
+                                    }`}
+                                  >
+                                    <InlineMarkdownSpans
+                                      spans={node.spans}
+                                      onClickTag={onSelectTagFilter}
+                                    />
+                                  </span>
+                                </div>
+                              );
+                            case 'bullet':
+                              return (
+                                <div
+                                  key={node.lineIndex}
+                                  className="flex items-start gap-2.5 pl-1 text-[15px] leading-[1.7] text-[var(--content-primary)]"
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className="mt-[10px] w-1.5 h-1.5 rounded-full bg-[var(--accent)]/80 shrink-0"
+                                  />
+                                  <span className="flex-1">
+                                    <InlineMarkdownSpans
+                                      spans={node.spans}
+                                      onClickTag={onSelectTagFilter}
+                                    />
+                                  </span>
+                                </div>
+                              );
+                            case 'numbered':
+                              return (
+                                <div
+                                  key={node.lineIndex}
+                                  className="flex items-start gap-2.5 pl-1 text-[15px] leading-[1.7] text-[var(--content-primary)]"
+                                >
+                                  <span className="font-mono text-xs tabular-nums text-[var(--accent)] mt-1 shrink-0 min-w-[1.25rem]">
+                                    {node.marker}
+                                  </span>
+                                  <span className="flex-1">
+                                    <InlineMarkdownSpans
+                                      spans={node.spans}
+                                      onClickTag={onSelectTagFilter}
+                                    />
+                                  </span>
+                                </div>
+                              );
+                            case 'blockquote':
+                              return (
+                                <blockquote
+                                  key={node.lineIndex}
+                                  className="px-3.5 py-2 rounded-lg bg-[var(--surface-default)] border border-[var(--border-subtle)] text-[14.5px] leading-relaxed text-[var(--content-secondary)] italic"
+                                >
+                                  <InlineMarkdownSpans
+                                    spans={node.spans}
+                                    onClickTag={onSelectTagFilter}
+                                  />
+                                </blockquote>
+                              );
+                            default:
+                              return (
+                                <p
+                                  key={node.lineIndex}
+                                  className="text-[15px] leading-[1.75] text-[var(--content-primary)]"
+                                >
+                                  <InlineMarkdownSpans
+                                    spans={node.spans}
+                                    onClickTag={onSelectTagFilter}
+                                  />
+                                </p>
+                              );
+                          }
+                        })}
                       </div>
                     );
                   }
@@ -841,19 +1067,36 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 })
               )}
 
-              <div className="pt-2">
+              <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--content-tertiary)]">
+                <span>Highlight any text to copy or turn into a task</span>
                 <button
                   type="button"
-                  onClick={() => setEditorMode('write')}
-                  className="text-xs text-[var(--accent)] hover:underline cursor-pointer"
+                  onClick={switchToWriteAndFocus}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--surface-default)] hover:bg-[var(--surface-raised)] border border-[var(--border-subtle)] text-[var(--accent)] font-medium cursor-pointer"
                 >
-                  Switch to Write mode to edit raw text →
+                  <PenLine className="w-3.5 h-3.5" />
+                  Edit in Write mode
                 </button>
               </div>
             </div>
           )}
         </div>
       </div>
+
+      {/* Floating Highlight-to-Copy Selection Bar */}
+      <HighlightCopyPopover
+        containerRef={canvasRef}
+        onCopied={(snippet) =>
+          onShowToast?.(
+            `Copied "${snippet.length > 36 ? `${snippet.slice(0, 36)}…` : snippet}"`,
+            'success'
+          )
+        }
+        onAddAsTask={handleAddHighlightAsTask}
+      />
+
+      {/* Right-Click Context Menu for Editor Tags */}
+      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </article>
   );
 };

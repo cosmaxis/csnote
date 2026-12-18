@@ -35,11 +35,16 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-type ExternalProviderId = 'cosmaxis_omniroute' | 'openai' | 'anthropic' | 'openrouter';
+type ExternalProviderId =
+  | 'cosmaxis_omniroute'
+  | 'openai'
+  | 'anthropic'
+  | 'openrouter'
+  | 'custom_byop';
 type AllProviderId = 'cosmaxis_gemini' | ExternalProviderId;
 
-// Hardcoded allowlisted external provider HTTPS endpoints (prevents SSRF completely)
-const EXTERNAL_PROVIDER_ENDPOINTS: Record<ExternalProviderId, string> = {
+// Hardcoded allowlisted external provider HTTPS endpoints
+const EXTERNAL_PROVIDER_ENDPOINTS: Record<Exclude<ExternalProviderId, 'custom_byop'>, string> = {
   cosmaxis_omniroute: 'https://omniroute.cosmaxis.com/v1/chat/completions',
   openai: 'https://api.openai.com/v1/chat/completions',
   anthropic: 'https://api.anthropic.com/v1/messages',
@@ -51,7 +56,45 @@ const DEFAULT_PROVIDER_MODELS: Record<ExternalProviderId, string> = {
   openai: 'gpt-4o-mini',
   anthropic: 'claude-3-5-sonnet-latest',
   openrouter: 'openai/gpt-4o-mini',
+  custom_byop: 'pro',
 };
+
+function validateCustomByopEndpoint(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new Error('Enter your Custom BYOP Base URL (HTTPS) in AI Engine Settings.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Custom BYOP URL must be a valid HTTPS URL.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Custom BYOP endpoint must use HTTPS.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isBlockedHost =
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.startsWith('127.') ||
+    host.startsWith('10.') ||
+    host.startsWith('169.254.') ||
+    host.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    /^\[?(fc|fd|fe80)/i.test(host);
+  if (isBlockedHost) {
+    throw new Error('Private/local network addresses are blocked for security.');
+  }
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  if (normalizedPath.endsWith('/chat/completions')) {
+    return `${parsed.origin}${normalizedPath}`;
+  }
+  return `${parsed.origin}${normalizedPath}/chat/completions`;
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -90,10 +133,14 @@ async function callExternalByokProvider(params: {
   provider: ExternalProviderId;
   apiKey: string;
   model: string;
+  customBaseUrl?: string;
   systemInstruction: string;
   userPrompt: string;
 }): Promise<{ text: string; resolvedModel: string }> {
-  const endpoint = EXTERNAL_PROVIDER_ENDPOINTS[params.provider];
+  const endpoint =
+    params.provider === 'custom_byop'
+      ? validateCustomByopEndpoint(params.customBaseUrl || '')
+      : EXTERNAL_PROVIDER_ENDPOINTS[params.provider];
   const safeModel =
     params.model && /^[a-zA-Z0-9._:/-]{2,80}$/.test(params.model)
       ? params.model
@@ -247,26 +294,55 @@ const ASK_RESPONSE_SCHEMA = {
   required: ['answer', 'citedNoteIds'],
 };
 
-function parseProviderHeader(req: express.Request): {
+function parseProviderHeader(
+  req: express.Request,
+  allowServerOmnirouteFallback = true
+): {
   provider: AllProviderId;
   model: string;
   byokKey: string;
+  customBaseUrl: string;
+  autoFallback: boolean;
 } {
-  const rawProvider = String(req.header('x-ai-provider') || 'cosmaxis_gemini').toLowerCase();
-  const provider: AllProviderId =
+  const rawProvider = String(req.header('x-ai-provider') || 'cosmaxis_omniroute').toLowerCase();
+  let provider: AllProviderId =
     rawProvider === 'cosmaxis_omniroute' ||
     rawProvider === 'openai' ||
     rawProvider === 'anthropic' ||
-    rawProvider === 'openrouter'
+    rawProvider === 'openrouter' ||
+    rawProvider === 'custom_byop'
       ? rawProvider
       : 'cosmaxis_gemini';
-  const model = String(req.header('x-ai-model') || '').trim();
+  let model = String(req.header('x-ai-model') || '').trim();
   const headerKey = String(req.header('x-ai-key') || '').trim();
+  const customBaseUrl = String(req.header('x-ai-base-url') || '').trim();
+  let autoFallback = false;
+
+  // Seamless fallback:
+  // 1) Managed Gemini requested when GEMINI_API_KEY is unset -> route via server OmniRoute ("pro")
+  // 2) Custom BYOP with empty key + empty URL or pointing to omniroute.cosmaxis.com -> use server OmniRoute secret
+  const serverOmniKey = process.env.OMNIROUTE_API_KEY?.trim() || '';
+  if (allowServerOmnirouteFallback && serverOmniKey) {
+    if (provider === 'cosmaxis_gemini' && !process.env.GEMINI_API_KEY?.trim()) {
+      provider = 'cosmaxis_omniroute';
+      model = 'pro';
+      autoFallback = true;
+    } else if (
+      provider === 'custom_byop' &&
+      !headerKey &&
+      (!customBaseUrl || /^https:\/\/omniroute\.cosmaxis\.com(\/|$)/i.test(customBaseUrl))
+    ) {
+      provider = 'cosmaxis_omniroute';
+      model = model || 'pro';
+      autoFallback = true;
+    }
+  }
+
   const byokKey =
     provider === 'cosmaxis_omniroute'
-      ? headerKey || process.env.OMNIROUTE_API_KEY?.trim() || ''
+      ? headerKey || serverOmniKey
       : headerKey;
-  return { provider, model, byokKey };
+  return { provider, model, byokKey, customBaseUrl, autoFallback };
 }
 
 async function startServer() {
@@ -310,11 +386,12 @@ async function startServer() {
       omnirouteConfigured: Boolean(process.env.OMNIROUTE_API_KEY?.trim()),
       starknetNetwork: 'Starknet Sepolia Testnet',
       supportedProviders: [
-        'cosmaxis_gemini',
         'cosmaxis_omniroute',
+        'cosmaxis_gemini',
         'openai',
         'anthropic',
         'openrouter',
+        'custom_byop',
       ],
     });
   });
@@ -620,7 +697,7 @@ async function startServer() {
 
   app.post('/api/ai/test', async (req, res) => {
     const startedAt = Date.now();
-    const { provider, model, byokKey } = parseProviderHeader(req);
+    const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, true);
 
     try {
       if (provider === 'cosmaxis_gemini') {
@@ -628,7 +705,7 @@ async function startServer() {
         if (!ai) {
           res.status(503).json({
             error:
-              'Cosmaxis Managed Gemini is not configured yet. Add GEMINI_API_KEY in Settings > Secrets, or switch to Cosmaxis OmniRoute / BYOK.',
+              'Cosmaxis Managed Gemini is not configured yet. Add GEMINI_API_KEY in Settings > Secrets, or switch to Cosmaxis OmniRoute / Custom BYOP.',
           });
           return;
         }
@@ -662,6 +739,7 @@ async function startServer() {
         provider,
         apiKey: byokKey,
         model,
+        customBaseUrl,
         systemInstruction: 'Return strictly valid JSON with keys status and message.',
         userPrompt: 'Ping test from Cosmaxis Lattis. Confirm readiness concisely.',
       });
@@ -693,7 +771,7 @@ async function startServer() {
       return;
     }
 
-    const { provider, model, byokKey } = parseProviderHeader(req);
+    const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, true);
 
     const systemInstruction =
       'You are the Cosmaxis Lattis editorial intelligence engine. Your job is to take raw, unstructured human notes and prepare a reviewable proposal: fix grammar and spelling, beautify structure cleanly (use headings, bullet points, or "- [ ]" checklists where appropriate, preserve code snippets accurately), choose the single best category (Architecture, Tasks, Ideas, Code, Meetings, or Reference), suggest 2-4 lowercase kebab-case tags, and write a sharp 1-2 sentence executive summary. Never invent facts not present in the note. If the user provides a custom refinement instruction, follow it faithfully while preserving factual accuracy.';
@@ -715,7 +793,9 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
             error:
               provider === 'cosmaxis_omniroute'
                 ? 'Provide your Cosmaxis OmniRoute API key in AI Engine Settings (or set OMNIROUTE_API_KEY in server secrets).'
-                : `Provide your ${provider.toUpperCase()} API key in AI Engine Settings to use BYOK mode.`,
+                : provider === 'custom_byop'
+                  ? 'Enter your Custom Provider API key in AI Engine Settings (or select Cosmaxis OmniRoute for zero-setup server routing).'
+                  : `Enter your ${provider.toUpperCase()} API key in AI Engine Settings to use BYOK mode.`,
           });
           return;
         }
@@ -723,6 +803,7 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
           provider,
           apiKey: byokKey,
           model,
+          customBaseUrl,
           systemInstruction,
           userPrompt: promptInput,
         });
@@ -793,7 +874,7 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
       return;
     }
 
-    const { provider, model, byokKey } = parseProviderHeader(req);
+    const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, true);
 
     const contextBlock = payloadNotes
       .slice(0, 40)
@@ -826,7 +907,9 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
             error:
               provider === 'cosmaxis_omniroute'
                 ? 'Provide your Cosmaxis OmniRoute API key in AI Engine Settings (or set OMNIROUTE_API_KEY in server secrets).'
-                : `Provide your ${provider.toUpperCase()} API key in AI Engine Settings to use BYOK mode.`,
+                : provider === 'custom_byop'
+                  ? 'Enter your Custom Provider API key in AI Engine Settings (or select Cosmaxis OmniRoute for zero-setup server routing).'
+                  : `Enter your ${provider.toUpperCase()} API key in AI Engine Settings to use BYOK mode.`,
           });
           return;
         }
@@ -834,6 +917,7 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
           provider,
           apiKey: byokKey,
           model,
+          customBaseUrl,
           systemInstruction,
           userPrompt: promptInput,
         });

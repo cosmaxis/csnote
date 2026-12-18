@@ -27,6 +27,9 @@
 
   --status-success: #16794b;
   --status-success-muted: #e6f5ed;
+  --action-approve: #16a34a;
+  --action-approve-hover: #15803d;
+  --action-approve-text: #ffffff;
   --status-warning: #9a6310;
   --status-warning-muted: #fdf3e1;
   --status-danger: #c0393b;
@@ -74,6 +77,9 @@ html.dark {
 
   --status-success: #80c99f;
   --status-success-muted: rgba(128, 201, 159, 0.14);
+  --action-approve: #22c55e;
+  --action-approve-hover: #4ade80;
+  --action-approve-text: #052e16;
   --status-warning: #e8ba72;
   --status-warning-muted: rgba(232, 186, 114, 0.14);
   --status-danger: #e37e7c;
@@ -161,6 +167,15 @@ mark.lattis-hit {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--border-strong);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 *:focus-visible {

@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { X, Sparkles, Plus, Shield, CornerDownRight } from 'lucide-react';
-import { Note, WordSuggestion } from '../types';
-import { applyWordSuggestion, getWordSuggestions } from '../core/wordSuggest';
+import React, { useState, useEffect, useRef } from 'react';
+import { X, Sparkles, Plus, Shield } from 'lucide-react';
+import { Note } from '../types';
+import { GhostSuggestTextarea } from './GhostSuggestTextarea';
 
 interface CaptureModalProps {
   open: boolean;
@@ -27,7 +27,6 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
 }) => {
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [cursorPos, setCursorPos] = useState(0);
   const [queueForAi, setQueueForAi] = useState(aiEnabled);
   const [sealImmediately, setSealImmediately] = useState(true);
   const [validationError, setValidationError] = useState('');
@@ -44,24 +43,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
     }
   }, [open]);
 
-  const wordSuggestions = useMemo<WordSuggestion[]>(() => {
-    if (!open) return [];
-    return getWordSuggestions(content, cursorPos, allNotes, 4);
-  }, [open, content, cursorPos, allNotes]);
-
   if (!open) return null;
-
-  const handleAcceptSuggestion = (sug: WordSuggestion) => {
-    const { nextText, nextCursorPos } = applyWordSuggestion(content, cursorPos, sug);
-    setContent(nextText);
-    setCursorPos(nextCursorPos);
-    window.requestAnimationFrame(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(nextCursorPos, nextCursorPos);
-      }
-    });
-  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,7 +64,6 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
 
     setTitle('');
     setContent('');
-    setCursorPos(0);
     setValidationError('');
     onClose();
   };
@@ -145,61 +126,24 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
             />
           </div>
 
-          <div className="space-y-2">
+          <div>
             <label htmlFor="capture-content-input" className="sr-only">
               Raw thought content
             </label>
-            <textarea
-              ref={textareaRef}
+            <GhostSuggestTextarea
               id="capture-content-input"
+              textareaRef={textareaRef}
               value={content}
-              onChange={(e) => {
-                setContent(e.target.value);
-                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              onChange={(nextVal) => {
+                setContent(nextVal);
                 if (validationError) setValidationError('');
               }}
-              onClick={(e) =>
-                setCursorPos(e.currentTarget.selectionStart ?? content.length)
-              }
-              onKeyUp={(e) =>
-                setCursorPos(e.currentTarget.selectionStart ?? content.length)
-              }
-              onKeyDown={(e) => {
-                if (e.key === 'Tab' && wordSuggestions.length > 0) {
-                  e.preventDefault();
-                  handleAcceptSuggestion(wordSuggestions[0]);
-                }
-              }}
+              allNotes={allNotes}
+              compact
               rows={6}
-              placeholder="Dump whatever you remember—press Tab to accept instant word suggestions…"
-              className="w-full px-3.5 py-3 rounded-lg bg-[var(--surface-base)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-sm leading-relaxed text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] resize-none"
+              ariaLabel="Raw thought content"
+              placeholder="Dump whatever you remember—press Tab to accept inline ghost suggestions…"
             />
-
-            {wordSuggestions.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] text-[var(--content-tertiary)] inline-flex items-center gap-1">
-                  <CornerDownRight className="w-3 h-3 text-[var(--accent)]" />
-                  Suggest:
-                </span>
-                {wordSuggestions.map((sug, idx) => (
-                  <button
-                    key={`${sug.kind}-${sug.word}`}
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      handleAcceptSuggestion(sug);
-                    }}
-                    className={`h-6 px-2 rounded text-xs font-mono cursor-pointer ${
-                      idx === 0
-                        ? 'bg-[var(--accent-muted)] text-[var(--accent)]'
-                        : 'bg-[var(--surface-raised)] text-[var(--content-secondary)] hover:text-[var(--content-primary)]'
-                    }`}
-                  >
-                    {sug.label}
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
 
           {validationError && (

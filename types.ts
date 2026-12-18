@@ -222,13 +222,16 @@ export type AiProviderId =
   | 'cosmaxis_omniroute'
   | 'openai'
   | 'anthropic'
-  | 'openrouter';
+  | 'openrouter'
+  | 'custom_byop';
 
 export interface AiEngineConfig {
   enabled: boolean;
   provider: AiProviderId;
   model: string;
-  /** External BYOK key (OmniRoute/OpenAI/Anthropic/OpenRouter). Held in memory/session only, never localStorage. */
+  /** Optional HTTPS OpenAI-compatible base URL for custom BYOP endpoints (e.g. https://api.groq.com/openai/v1) */
+  customBaseUrl?: string;
+  /** External BYOK key (OmniRoute/OpenAI/Anthropic/OpenRouter/Custom). Held in memory/session only, never localStorage. */
   byokKey?: string;
 }
 

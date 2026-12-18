@@ -89,6 +89,14 @@ const PROVIDER_CATALOG: Array<{
     ],
     requiresByokKey: true,
   },
+  {
+    id: 'custom_byop',
+    name: 'Custom Provider (BYOP)',
+    subtitle: 'Any HTTPS OpenAI-compatible endpoint (Groq, DeepSeek, LiteLLM, vLLM)',
+    defaultModel: 'pro',
+    models: ['pro'],
+    requiresByokKey: true,
+  },
 ];
 
 const CLI_SNIPPETS = [
@@ -315,11 +323,30 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
                 {/* Model, Key & Live Connectivity Test */}
                 <div className="p-4 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-3">
                   {selectedMeta.endpointLabel && (
-                    <div className="text-[11px] font-mono text-[var(--text-tertiary)] flex items-center justify-between gap-2">
+                    <div className="text-[11px] font-mono text-[var(--text-tertiary)] flex flex-wrap items-center justify-between gap-2">
                       <span>Endpoint: {selectedMeta.endpointLabel}</span>
                       {config.provider === 'cosmaxis_omniroute' && serverOmnirouteConfigured && (
-                        <span className="text-[var(--semantic-success)]">Server secret configured</span>
+                        <span className="text-[var(--semantic-success)] font-sans font-medium">
+                          Server key active · Ready with zero setup
+                        </span>
                       )}
+                    </div>
+                  )}
+
+                  {config.provider === 'custom_byop' && (
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-[var(--text-secondary)]">
+                        Custom OpenAI-Compatible Base URL (HTTPS)
+                      </label>
+                      <input
+                        type="url"
+                        value={config.customBaseUrl || ''}
+                        onChange={(e) =>
+                          onChangeConfig({ ...config, customBaseUrl: e.target.value })
+                        }
+                        placeholder="https://omniroute.cosmaxis.com/v1 or https://api.groq.com/openai/v1"
+                        className="w-full h-9 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] focus:border-[var(--accent-primary)] text-xs font-mono text-[var(--text-primary)] outline-none"
+                      />
                     </div>
                   )}
 
@@ -328,7 +355,9 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
                       <label className="text-xs font-medium text-[var(--text-secondary)]">
                         Model Name
                       </label>
-                      {config.provider === 'cosmaxis_omniroute' || config.provider === 'openrouter' ? (
+                      {config.provider === 'cosmaxis_omniroute' ||
+                      config.provider === 'openrouter' ||
+                      config.provider === 'custom_byop' ? (
                         <input
                           type="text"
                           value={config.model}
@@ -357,13 +386,21 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
                       <div className="space-y-1">
                         <label className="text-xs font-medium text-[var(--text-secondary)]">
                           {config.provider === 'cosmaxis_omniroute'
-                            ? 'OmniRoute API Key (session memory)'
-                            : `Your ${selectedMeta.name.split(' ')[0]} API Key`}
+                            ? serverOmnirouteConfigured
+                              ? 'Override Key (optional — server key active)'
+                              : 'OmniRoute API Key (session memory)'
+                            : config.provider === 'custom_byop'
+                              ? 'Provider API Key (session memory)'
+                              : `Your ${selectedMeta.name.split(' ')[0]} API Key`}
                         </label>
                         <div className="relative">
                           <input
                             type={showKey ? 'text' : 'password'}
-                            placeholder="sk-..."
+                            placeholder={
+                              config.provider === 'cosmaxis_omniroute' && serverOmnirouteConfigured
+                                ? 'Using configured server secret…'
+                                : 'sk-...'
+                            }
                             value={config.byokKey || ''}
                             onChange={(e) =>
                               onChangeConfig({ ...config, byokKey: e.target.value })
@@ -388,12 +425,16 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
                             className={
                               serverGeminiConfigured
                                 ? 'text-[var(--semantic-success)]'
-                                : 'text-[var(--semantic-warning)]'
+                                : serverOmnirouteConfigured
+                                  ? 'text-[var(--accent-primary)]'
+                                  : 'text-[var(--semantic-warning)]'
                             }
                           >
                             {serverGeminiConfigured
                               ? 'Managed Gemini Ready'
-                              : 'Awaiting server secret (or choose OmniRoute / BYOK)'}
+                              : serverOmnirouteConfigured
+                                ? 'Auto-routes via Server OmniRoute ("pro")'
+                                : 'Awaiting server secret (or choose OmniRoute / BYOP)'}
                           </strong>
                         </p>
                       </div>
@@ -405,7 +446,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
                     <div className="flex items-center gap-2 text-[11px] text-[var(--text-tertiary)]">
                       <Shield size={13} className="text-[var(--semantic-success)] shrink-0" />
                       <span>
-                        Keys stay in browser memory only (never localStorage or logs) and route strictly to allowlisted HTTPS hosts.
+                        Keys stay in tab session storage (survives page refresh, clears when tab closes; never written to localStorage or server logs).
                       </span>
                     </div>
                     <button

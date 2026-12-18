@@ -3,16 +3,22 @@ import {
   Search,
   X,
   Pin,
+  Shield,
   ShieldCheck,
   Sparkles,
   Clock,
   SlidersHorizontal,
   Plus,
   GripVertical,
+  Copy,
+  Share2,
+  Trash2,
+  FolderOpen,
 } from 'lucide-react';
-import { SearchHit, SearchSegment, SortOrder } from '../types';
+import { ALL_CATEGORIES, Note, NoteCategory, SearchHit, SearchSegment, SortOrder } from '../types';
 import { getSuggestedSearchOperators } from '../core/lattisSearch';
 import { CategoryIcon } from './BrandIcons';
+import { ContextMenu, ContextMenuState } from './ContextMenu';
 
 interface NoteStreamProps {
   heading: string;
@@ -25,6 +31,12 @@ interface NoteStreamProps {
   selectedNoteId: string | null;
   onSelectNote: (id: string) => void;
   onReorderNote: (draggedId: string, targetId: string) => void;
+  onTogglePinNote: (note: Note) => void;
+  onMoveNoteCategory: (noteId: string, category: NoteCategory) => void;
+  onSealNote: (note: Note) => void;
+  onShareNote: (note: Note) => void;
+  onDeleteNote: (id: string) => void;
+  onCopyNote?: (note: Note) => void;
   aiEnabled: boolean;
   onOpenCommandSearch: () => void;
   onOpenCapture: () => void;
@@ -69,6 +81,12 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
   selectedNoteId,
   onSelectNote,
   onReorderNote,
+  onTogglePinNote,
+  onMoveNoteCategory,
+  onSealNote,
+  onShareNote,
+  onDeleteNote,
+  onCopyNote,
   aiEnabled,
   onOpenCommandSearch,
   onOpenCapture,
@@ -78,6 +96,72 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
   const operators = getSuggestedSearchOperators();
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  const openNoteContextMenu = (e: React.MouseEvent, note: Note) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const moveTargets = ALL_CATEGORIES.filter((cat) => cat !== note.category).slice(0, 5);
+
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      header: note.title || 'Untitled Note',
+      items: [
+        {
+          id: 'open',
+          label: 'Open Note',
+          icon: <FolderOpen className="w-3.5 h-3.5 text-[var(--accent)]" />,
+          onSelect: () => onSelectNote(note.id),
+        },
+        {
+          id: 'pin',
+          label: note.pinned ? 'Unpin Note' : 'Pin Note',
+          icon: <Pin className="w-3.5 h-3.5 text-[var(--accent)]" />,
+          onSelect: () => onTogglePinNote(note),
+        },
+        {
+          id: 'seal',
+          label: note.security.sealed ? 'Re-encrypt (PQ Seal)' : 'Encrypt (PQ Seal)',
+          icon: note.security.sealed ? (
+            <ShieldCheck className="w-3.5 h-3.5 text-[var(--status-success)]" />
+          ) : (
+            <Shield className="w-3.5 h-3.5 text-[var(--status-success)]" />
+          ),
+          tone: 'success',
+          onSelect: () => onSealNote(note),
+        },
+        {
+          id: 'share',
+          label: 'Share with 6-digit OTP',
+          icon: <Share2 className="w-3.5 h-3.5 text-[var(--accent)]" />,
+          onSelect: () => onShareNote(note),
+        },
+        {
+          id: 'copy',
+          label: 'Copy Markdown',
+          icon: <Copy className="w-3.5 h-3.5 text-[var(--content-secondary)]" />,
+          onSelect: () => onCopyNote?.(note),
+        },
+        ...moveTargets.map((cat, idx) => ({
+          id: `move-${cat}`,
+          label: `Move to ${cat}`,
+          icon: <CategoryIcon category={cat} size={14} />,
+          dividerBefore: idx === 0,
+          onSelect: () => onMoveNoteCategory(note.id, cat),
+        })),
+        {
+          id: 'delete',
+          label: 'Delete Note',
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          tone: 'danger',
+          dividerBefore: true,
+          onSelect: () => onDeleteNote(note.id),
+        },
+      ],
+    });
+  };
 
   return (
     <section
@@ -171,13 +255,15 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
           </div>
         </div>
 
-        {/* Query Speed & Operator Quick Filters */}
-        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--content-tertiary)]">
-          <span className="font-mono tabular-nums whitespace-nowrap">
-            {hits.length} {hits.length === 1 ? 'note' : 'notes'}
-            {query.trim() ? ` · ${elapsedMs.toFixed(2)}ms` : ' · Drag to reorder or file'}
-          </span>
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        {/* Clean Stacked Status + Wrapped Quick Filters (Zero Horizontal Scrollbar!) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--content-tertiary)]">
+            <span className="font-mono tabular-nums truncate">
+              {hits.length} {hits.length === 1 ? 'note' : 'notes'}
+              {query.trim() ? ` · ${elapsedMs.toFixed(2)}ms` : ' · Drag or right-click'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
             {operators.slice(0, 3).map((op) => {
               const active = query.toLowerCase().includes(op.syntax);
               return (
@@ -191,10 +277,10 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
                         : `${query.trim()} ${op.syntax}`.trim()
                     )
                   }
-                  className={`font-mono text-[11px] px-1.5 py-0.5 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`font-mono text-[11px] px-2 py-0.5 rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
-                      ? 'bg-[var(--accent-muted)] text-[var(--accent)]'
-                      : 'hover:bg-[var(--surface-raised)] text-[var(--content-tertiary)] hover:text-[var(--content-primary)]'
+                      ? 'bg-[var(--accent-muted)] border-[var(--accent)]/40 text-[var(--accent)]'
+                      : 'bg-[var(--surface-default)] border-[var(--border-subtle)] hover:bg-[var(--surface-raised)] text-[var(--content-tertiary)] hover:text-[var(--content-primary)]'
                   }`}
                 >
                   {op.syntax}
@@ -205,7 +291,7 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
         </div>
       </div>
 
-      {/* Note List Stream (Draggable for Reordering & Sidebar Filing) */}
+      {/* Note List Stream (Draggable + Right-Click Context Menu) */}
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
         {hits.length === 0 ? (
           <div className="px-6 py-14 text-center space-y-3">
@@ -248,6 +334,7 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
               <div
                 key={note.id}
                 draggable
+                onContextMenu={(e) => openNoteContextMenu(e, note)}
                 onDragStart={(e) => {
                   e.dataTransfer.setData('text/lattis-note-id', note.id);
                   e.dataTransfer.effectAllowed = 'move';
@@ -365,6 +452,9 @@ export const NoteStream: React.FC<NoteStreamProps> = ({
           })
         )}
       </div>
+
+      {/* Right-Click Context Menu for Note Cards */}
+      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </section>
   );
 };
