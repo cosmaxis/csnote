@@ -415,6 +415,19 @@ test('a legacy cloud row without ciphertext never replaces a readable local seal
   assert.equal(mergeRemoteNoteIdempotent([local], legacy)[0].content, local.content);
 });
 
+test('cloud sync re-seals a readable local envelope made with the retired key after a reload', async () => {
+  const { decodeSealedNote, parseCloudNote, serializeNoteForCloud } = await import('./noteSync');
+  const retired = await generatePqWorkspaceKeyPair();
+  const current = await generatePqWorkspaceKeyPair();
+  const base = createSeedNotes()[0];
+  const note = { ...base, security: await sealNoteWithPqVault(base, retired) };
+  const payload = await serializeNoteForCloud(note, current);
+  assert.equal(decodeSealedNote(payload.content)?.kemKeyId, current.keyId);
+  const row = { ...payload, id: note.id };
+  assert.equal((await parseCloudNote(row, retired)).security.locked, true);
+  assert.equal((await parseCloudNote(row, current)).content, note.content);
+});
+
 test('historical plaintext rows are recoverable and are re-uploaded only as ciphertext', async () => {
   const { parseCloudNote, sealedRowForDownload, serializeNoteForCloud } = await import('./noteSync');
   const base = { ...createSeedNotes()[0], sealed: true, contentDigest: null };

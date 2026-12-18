@@ -10,6 +10,7 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import { Note, OtpShareRecord, PqKeyPairMeta } from '../types';
 import { parseCloudNote, serializeNoteForCloud } from '../core/noteSync';
+import { withCurrentWorkspaceKey } from './pqKeyStorage';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -84,14 +85,17 @@ export async function syncNoteToCloud(
   const safeId = encodeURIComponent(note.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128));
   const headers: Record<string, string> = {};
   if (deviceId) headers['x-lattis-device-id'] = deviceId;
-  const res = await authFetch(`/api/notes/${safeId}`, {
-    method: 'PUT',
-    headers,
-    body: JSON.stringify(await serializeNoteForCloud(note, keyPair)),
-  }, uid);
-  if (!res.ok) {
-    throw new Error('Failed to sync note to PostgreSQL.');
-  }
+  const upload = async () => {
+    const res = await authFetch(`/api/notes/${safeId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(await serializeNoteForCloud(note, keyPair)),
+    }, uid);
+    if (!res.ok) throw new Error('Failed to sync note to PostgreSQL.');
+  };
+  if (keyPair) await withCurrentWorkspaceKey(keyPair.keyId, upload);
+  else if (note.security.sealed) throw new Error('The workspace key is unavailable.');
+  else await upload();
 }
 
 export async function deleteNoteFromCloud(

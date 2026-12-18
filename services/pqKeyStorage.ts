@@ -7,12 +7,38 @@ const STORE = 'keys';
 const WORKSPACE_KEY = 'workspace';
 
 interface EncryptedKeyPair {
+  keyId?: string;
   key: CryptoKey;
   iv: Uint8Array<ArrayBuffer>;
   ciphertext: ArrayBuffer;
 }
 
 let initializing: Promise<PqKeyPairMeta> | undefined;
+let keyChannel: BroadcastChannel | undefined;
+
+export class WorkspaceKeyChangedError extends Error {
+  constructor() {
+    super('The workspace key changed. Reload this tab to continue sealing or syncing notes.');
+  }
+}
+
+function getKeyChannel(): BroadcastChannel | undefined {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+  return keyChannel ??= new BroadcastChannel(DATABASE);
+}
+
+export function subscribeToWorkspaceKeyChanges(onChange: (keyId: string) => void): () => void {
+  const channel = getKeyChannel();
+  const listener = (event: MessageEvent) => {
+    if (typeof event.data === 'string') onChange(event.data);
+  };
+  channel?.addEventListener('message', listener);
+  return () => channel?.removeEventListener('message', listener);
+}
+
+function withKeyLock<T>(mode: LockMode, action: () => Promise<T>): Promise<T> {
+  return globalThis.navigator?.locks?.request(DATABASE, { mode }, action) ?? action();
+}
 
 function openKeyStore(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -28,6 +54,24 @@ function readRecord(db: IDBDatabase): Promise<EncryptedKeyPair | undefined> {
     const request = db.transaction(STORE).objectStore(STORE).get(WORKSPACE_KEY);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
+  });
+}
+
+async function requireCurrentKey(db: IDBDatabase, keyId: string): Promise<void> {
+  const record = await readRecord(db);
+  const current = record && (record.keyId ?? (await decryptWorkspaceKeyPair(record)).keyId);
+  if (current !== keyId) throw new WorkspaceKeyChangedError();
+}
+
+export function withCurrentWorkspaceKey<T>(keyId: string, action: () => Promise<T>): Promise<T> {
+  return withKeyLock('shared', async () => {
+    const db = await openKeyStore();
+    try {
+      await requireCurrentKey(db, keyId);
+    } finally {
+      db.close();
+    }
+    return action();
   });
 }
 
@@ -60,7 +104,7 @@ export async function encryptWorkspaceKeyPair(keyPair: PqKeyPairMeta): Promise<E
   const plaintext = new TextEncoder().encode(JSON.stringify(keyPair));
   try {
     const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
-    return { key, iv, ciphertext };
+    return { keyId: keyPair.keyId, key, iv, ciphertext };
   } finally {
     plaintext.fill(0);
   }
@@ -109,12 +153,20 @@ export function loadWorkspaceKeyPair(): Promise<PqKeyPairMeta> {
   });
 }
 
-export async function storeWorkspaceKeyPair(keyPair: PqKeyPairMeta): Promise<void> {
+export async function rotateWorkspaceKeyPair(keyPair: PqKeyPairMeta, previousKeyId: string): Promise<void> {
   const encrypted = await encryptWorkspaceKeyPair(keyPair);
-  const db = await openKeyStore();
+  await withKeyLock('exclusive', async () => {
+    const db = await openKeyStore();
+    try {
+      await requireCurrentKey(db, previousKeyId);
+      await writeRecord(db, encrypted, true);
+    } finally {
+      db.close();
+    }
+  });
   try {
-    await writeRecord(db, encrypted, true);
-  } finally {
-    db.close();
+    getKeyChannel()?.postMessage(keyPair.keyId);
+  } catch {
+    // The IndexedDB check still blocks writes if the notice cannot be sent.
   }
 }

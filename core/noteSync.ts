@@ -68,6 +68,7 @@ export async function serializeNoteForCloud(note: Note, keyPair: PqKeyPairMeta |
   let content = note.content;
   if (sealed) {
     if (!locked && (!readEnvelope({ ...security }) ||
+      (keyPair && security.kemKeyId !== keyPair.keyId) ||
       security.contentDigest !== await computeCanonicalNoteDigest(note))) {
       if (!keyPair) throw new Error('The workspace key is unavailable.');
       security = await sealNoteWithPqVault(note, keyPair);
