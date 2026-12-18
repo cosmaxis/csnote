@@ -58,15 +58,50 @@ export class SlidingWindowRateLimiter {
       limit: this.maxRequests,
     };
   }
+
+  public peek(key: string, now = Date.now()): {
+    allowed: boolean;
+    remaining: number;
+    retryAfterSec: number;
+    limit: number;
+  } {
+    const cutoff = now - this.windowMs;
+    const active = (this.buckets.get(key) ?? []).filter((ts) => ts > cutoff);
+    if (active.length >= this.maxRequests) {
+      const oldestActive = active[0] ?? now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldestActive + this.windowMs - now) / 1000));
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSec,
+        limit: this.maxRequests,
+      };
+    }
+    return {
+      allowed: true,
+      remaining: Math.max(0, this.maxRequests - active.length),
+      retryAfterSec: 0,
+      limit: this.maxRequests,
+    };
+  }
+
+  public reset(key: string): void {
+    this.buckets.delete(key);
+  }
 }
 
-function getClientIp(req: Request): string {
-  const forwarded = req.header('x-forwarded-for');
-  if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) return first.slice(0, 64);
-  }
-  return (req.socket?.remoteAddress || 'unknown').slice(0, 64);
+export function resolveTrustProxy(raw?: string): boolean | number | string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'false' || lower === '0') return false;
+  if (lower === 'true') return true;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  return trimmed;
+}
+
+export function getClientIp(req: Request): string {
+  return (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
 }
 
 export function createRateLimitMiddleware(options: {

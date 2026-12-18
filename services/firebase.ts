@@ -162,10 +162,12 @@ export async function fetchOtpShare(shareId: string): Promise<OtpShareRecord | n
 
   const res = await fetch(`/api/shares/${encodeURIComponent(shareId)}`);
   if (res.status === 404) return null;
+  const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error('Failed to fetch encrypted share.');
+    throw new Error(
+      typeof payload.error === 'string' ? payload.error : 'Failed to fetch encrypted share.'
+    );
   }
-  const payload = await res.json();
   const data = payload.share;
   if (!data) return null;
 
@@ -174,7 +176,42 @@ export async function fetchOtpShare(shareId: string): Promise<OtpShareRecord | n
     ownerId: String(data.ownerUid || ''),
     ownerName: String(data.ownerName || 'Cosmaxis User'),
     titleHint: String(data.titleHint || 'Encrypted Note'),
-    otpHash: String(data.otpHash || ''),
+    otpHash: '',
+    saltHex: String(data.saltHex || ''),
+    ivBase64: '',
+    encryptedPayload: '',
+    expiresAtMs: Number(data.expiresAtMs || 0),
+    createdAtMs: data.createdAt ? new Date(String(data.createdAt)).getTime() : Date.now(),
+    storageMode: 'postgres',
+  };
+}
+
+export async function unlockOtpShareFromCloud(
+  shareId: string,
+  otpHash: string
+): Promise<OtpShareRecord> {
+  const res = await fetch(`/api/shares/${encodeURIComponent(shareId)}/unlock`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ otpHash }),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      typeof payload.error === 'string' ? payload.error : 'Failed to unlock encrypted share.'
+    );
+  }
+  const data = payload.share;
+  if (!data) {
+    throw new Error('Encrypted share payload was empty.');
+  }
+
+  return {
+    shareId: String(data.shareId),
+    ownerId: String(data.ownerUid || ''),
+    ownerName: String(data.ownerName || 'Cosmaxis User'),
+    titleHint: String(data.titleHint || 'Encrypted Note'),
+    otpHash: '',
     saltHex: String(data.saltHex || ''),
     ivBase64: String(data.ivBase64 || ''),
     encryptedPayload: String(data.encryptedPayload || ''),

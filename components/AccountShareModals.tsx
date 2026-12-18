@@ -15,13 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import { Note, OtpShareRecord, SharedNotePayload, UserAccountState } from '../types';
-import { decryptOtpShare, encryptNoteForOtpShare } from '../core/otpShare';
+import { decryptOtpShare, encryptNoteForOtpShare, hashOtp } from '../core/otpShare';
 import {
   fetchOtpShare,
   loadLocalOtpShares,
   revokeOtpShare,
   saveLocalOtpShare,
   saveOtpShareToFirestore,
+  unlockOtpShareFromCloud,
 } from '../services/firebase';
 import { CategoryIcon, CosmaxisLogo, GoogleLogo } from './BrandIcons';
 
@@ -548,13 +549,15 @@ export const OtpUnlockModal: React.FC<OtpUnlockModalProps> = ({
           setRecord(found);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
         const localFallback = loadLocalOtpShares().find((s) => s.shareId === shareId);
         if (localFallback) {
           setRecord(localFallback);
         } else {
-          setError('Could not retrieve encrypted share record.');
+          setError(
+            err instanceof Error ? err.message : 'Could not retrieve encrypted share record.'
+          );
         }
       })
       .finally(() => {
@@ -574,7 +577,16 @@ export const OtpUnlockModal: React.FC<OtpUnlockModalProps> = ({
     setUnlocking(true);
     setError(null);
     try {
-      const payload = await decryptOtpShare(record, otpInput);
+      let targetRecord = record;
+      if (record.storageMode === 'postgres' && !record.encryptedPayload) {
+        const cleanOtp = otpInput.replace(/\s+/g, '').trim();
+        if (!/^\d{6}$/.test(cleanOtp)) {
+          throw new Error('Enter a valid 6-digit OTP code.');
+        }
+        const verifier = await hashOtp(cleanOtp, record.saltHex);
+        targetRecord = await unlockOtpShareFromCloud(record.shareId, verifier);
+      }
+      const payload = await decryptOtpShare(targetRecord, otpInput);
       setUnlocked(payload);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to unlock note.');

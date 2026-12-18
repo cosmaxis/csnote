@@ -68,11 +68,28 @@ export function generateShareId(): string {
   return `sh_${suffix}`;
 }
 
+const OTP_HASH_PBKDF2_ITERATIONS = 100_000;
+
 export async function hashOtp(otp: string, saltHex: string): Promise<string> {
   const cleanOtp = otp.replace(/\s+/g, '').trim();
-  const data = encoder.encode(`lattis-otp-v1:${saltHex}:${cleanOtp}`);
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
-  return bytesToHex(new Uint8Array(digest));
+  const keyMaterial = await globalThis.crypto.subtle.importKey(
+    'raw',
+    encoder.encode(`lattis-otp-v2:${cleanOtp}`),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const derivedBits = await globalThis.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: encoder.encode(`lattis-otp-verify-salt:${saltHex}`) as BufferSource,
+      iterations: OTP_HASH_PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(derivedBits));
 }
 
 async function deriveAesKeyFromOtp(otp: string, saltHex: string): Promise<CryptoKey> {
@@ -170,9 +187,11 @@ export async function decryptOtpShare(
     throw new Error('Enter a valid 6-digit OTP code.');
   }
 
-  const candidateHash = await hashOtp(cleanOtp, record.saltHex);
-  if (!timingSafeEqualString(candidateHash, record.otpHash)) {
-    throw new Error('Invalid 6-digit OTP code. Please verify with the sender.');
+  if (record.otpHash) {
+    const candidateHash = await hashOtp(cleanOtp, record.saltHex);
+    if (!timingSafeEqualString(candidateHash, record.otpHash)) {
+      throw new Error('Invalid 6-digit OTP code. Please verify with the sender.');
+    }
   }
 
   try {
@@ -189,6 +208,6 @@ export async function decryptOtpShare(
     const parsed = JSON.parse(decoder.decode(plaintextBuffer)) as SharedNotePayload;
     return parsed;
   } catch {
-    throw new Error('Decryption failed. The OTP code or encrypted payload is invalid.');
+    throw new Error('Invalid 6-digit OTP code. Please verify with the sender.');
   }
 }

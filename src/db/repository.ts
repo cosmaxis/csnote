@@ -283,6 +283,13 @@ export interface PersistedOtpShareInput {
   expiresAtMs: number;
 }
 
+export class OtpShareConflictError extends Error {
+  constructor(message = 'Share ID is already owned by another user.') {
+    super(message);
+    this.name = 'OtpShareConflictError';
+  }
+}
+
 export async function saveOtpSharePg(input: PersistedOtpShareInput) {
   try {
     const safeId = input.shareId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
@@ -302,15 +309,27 @@ export async function saveOtpSharePg(input: PersistedOtpShareInput) {
       .onConflictDoUpdate({
         target: otpShares.shareId,
         set: {
+          ownerName: input.ownerName.slice(0, 120),
           titleHint: input.titleHint.slice(0, 160),
+          otpHash: input.otpHash.slice(0, 128),
+          saltHex: input.saltHex.slice(0, 128),
+          ivBase64: input.ivBase64.slice(0, 128),
           encryptedPayload: input.encryptedPayload.slice(0, 120000),
           expiresAtMs: Math.round(input.expiresAtMs),
         },
+        where: eq(otpShares.ownerUid, input.ownerUid),
       })
       .returning();
 
+    if (!row) {
+      throw new OtpShareConflictError();
+    }
+
     return row;
   } catch (error) {
+    if (error instanceof OtpShareConflictError) {
+      throw error;
+    }
     console.error('PostgreSQL saveOtpSharePg failed:', error);
     throw new Error('Failed to save encrypted share.', { cause: error });
   }
