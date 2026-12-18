@@ -28,6 +28,8 @@ export interface DatabaseHealthResult {
 export interface HealthCheckClient {
   query: (sql: string) => Promise<unknown>;
   release: (err?: Error | boolean) => void;
+  on?: (event: 'error', listener: (err: Error) => void) => unknown;
+  removeListener?: (event: 'error', listener: (err: Error) => void) => unknown;
 }
 
 export interface HealthCheckPool {
@@ -58,10 +60,15 @@ export async function checkDatabaseHealth(options?: {
   let timedOut = false;
   let acquiredClient: HealthCheckClient | undefined;
   let released = false;
+  let clientError: Error | undefined;
+  const onClientError = (err: Error) => {
+    clientError = err;
+  };
 
   const releaseClient = (destroy: boolean) => {
     if (acquiredClient && !released) {
       released = true;
+      acquiredClient.removeListener?.('error', onClientError);
       acquiredClient.release(destroy);
     }
   };
@@ -74,6 +81,7 @@ export async function checkDatabaseHealth(options?: {
         .then(() => (targetPool as { connect: () => Promise<HealthCheckClient> }).connect())
         .then(async (client) => {
           acquiredClient = client;
+          client.on?.('error', onClientError);
           if (timedOut) {
             releaseClient(true);
             return {
@@ -83,6 +91,13 @@ export async function checkDatabaseHealth(options?: {
           }
           try {
             await client.query('SELECT 1');
+            if (clientError) {
+              releaseClient(true);
+              return {
+                ok: false as const,
+                error: clientError.message || 'Database client connection error.',
+              };
+            }
             releaseClient(timedOut);
             return { ok: true as const };
           } catch (err: unknown) {

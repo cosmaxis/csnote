@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import type { Pool } from 'pg';
 import {
   buildDrizzleDbCredentials,
@@ -214,4 +215,27 @@ test('checkDatabaseHealth releases pool client cleanly on success and destroys h
   assert.equal(timeoutRes.ok, false);
   assert.match(timeoutRes.error ?? '', /timed out/i);
   assert.deepEqual(hungReleaseCalls, [true]);
+
+  // Checked-out client emitting 'error' during health check must not crash the process
+  const errorReleaseCalls: Array<Error | boolean | undefined> = [];
+  const emitter = new EventEmitter();
+  const connectErrorEventPool = {
+    query: async () => ({ rows: [] }),
+    connect: async () =>
+      Object.assign(emitter, {
+        query: async () => {
+          emitter.emit('error', new Error('connection terminated unexpectedly'));
+          throw new Error('connection terminated unexpectedly');
+        },
+        release: (err?: Error | boolean) => {
+          errorReleaseCalls.push(err);
+        },
+      }),
+  };
+
+  const errEventRes = await checkDatabaseHealth({ pool: connectErrorEventPool, timeoutMs: 500 });
+  assert.equal(errEventRes.ok, false);
+  assert.match(errEventRes.error ?? '', /connection terminated unexpectedly/);
+  assert.deepEqual(errorReleaseCalls, [true]);
+  assert.equal(emitter.listenerCount('error'), 0);
 });
