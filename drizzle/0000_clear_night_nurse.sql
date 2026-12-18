@@ -1,4 +1,4 @@
-CREATE TABLE "blob_objects" (
+CREATE TABLE IF NOT EXISTS "blob_objects" (
 	"blob_key" text PRIMARY KEY NOT NULL,
 	"owner_uid" text NOT NULL,
 	"content_type" text DEFAULT 'application/octet-stream' NOT NULL,
@@ -10,7 +10,7 @@ CREATE TABLE "blob_objects" (
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "notes" (
+CREATE TABLE IF NOT EXISTS "notes" (
 	"id" text PRIMARY KEY NOT NULL,
 	"user_id" integer NOT NULL,
 	"title" text DEFAULT '' NOT NULL,
@@ -29,7 +29,7 @@ CREATE TABLE "notes" (
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "otp_shares" (
+CREATE TABLE IF NOT EXISTS "otp_shares" (
 	"share_id" text PRIMARY KEY NOT NULL,
 	"owner_uid" text NOT NULL,
 	"owner_name" text NOT NULL,
@@ -42,7 +42,7 @@ CREATE TABLE "otp_shares" (
 	"created_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "starknet_batches" (
+CREATE TABLE IF NOT EXISTS "starknet_batches" (
 	"batch_id" text PRIMARY KEY NOT NULL,
 	"owner_uid" text NOT NULL,
 	"merkle_root" text NOT NULL,
@@ -65,7 +65,7 @@ CREATE TABLE "starknet_batches" (
 	"created_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "users" (
+CREATE TABLE IF NOT EXISTS "users" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"uid" text NOT NULL,
 	"email" text NOT NULL,
@@ -78,9 +78,13 @@ CREATE TABLE "users" (
 	CONSTRAINT "users_uid_unique" UNIQUE("uid")
 );
 --> statement-breakpoint
-ALTER TABLE "notes" ADD CONSTRAINT "notes_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "blob_objects_owner_idx" ON "blob_objects" USING btree ("owner_uid");--> statement-breakpoint
-CREATE INDEX "notes_user_updated_idx" ON "notes" USING btree ("user_id","updated_at");--> statement-breakpoint
-CREATE INDEX "notes_user_category_idx" ON "notes" USING btree ("user_id","category");--> statement-breakpoint
-CREATE INDEX "otp_shares_owner_idx" ON "otp_shares" USING btree ("owner_uid");--> statement-breakpoint
-CREATE INDEX "starknet_batches_owner_idx" ON "starknet_batches" USING btree ("owner_uid","anchored_at_ms");
+DO $$ BEGIN
+ ALTER TABLE "notes" ADD CONSTRAINT "notes_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
+EXCEPTION
+ WHEN duplicate_object THEN null;
+END $$;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "blob_objects_owner_idx" ON "blob_objects" USING btree ("owner_uid");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "notes_user_updated_idx" ON "notes" USING btree ("user_id","updated_at");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "notes_user_category_idx" ON "notes" USING btree ("user_id","category");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "otp_shares_owner_idx" ON "otp_shares" USING btree ("owner_uid");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "starknet_batches_owner_idx" ON "starknet_batches" USING btree ("owner_uid","anchored_at_ms");
