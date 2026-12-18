@@ -23,7 +23,12 @@ export function resolvePgSslConfig(
   env: NodeJS.ProcessEnv = process.env,
   urlSslMode?: string | null
 ): PgSslConfig {
-  const raw = (env['SQL_SSL'] ?? env['PGSSLMODE'] ?? urlSslMode ?? '').trim().toLowerCase();
+  const raw = (
+    env['SQL_SSL']?.trim() ||
+    env['PGSSLMODE']?.trim() ||
+    urlSslMode?.trim() ||
+    ''
+  ).toLowerCase();
 
   // node-postgres does not support opportunistic TLS downgrade for allow/prefer;
   // treat them as non-enforced SSL unless SQL_SSL explicitly requires TLS.
@@ -40,7 +45,9 @@ export function resolvePgSslConfig(
     const rawCa = env['SQL_SSL_CA']?.trim();
     const sslOptions: ConnectionOptions = {
       rejectUnauthorized,
-      ...(raw === 'verify-ca' && rejectUnauthorized
+      // Only skip hostname verification for verify-ca when pinned to a custom CA;
+      // without a custom CA, skipping hostname checks would trust any public-CA cert.
+      ...(raw === 'verify-ca' && rejectUnauthorized && rawCa
         ? { checkServerIdentity: () => undefined }
         : {}),
       ...(rawCa ? { ca: rawCa.replace(/\\n/g, '\n') } : {}),
@@ -94,13 +101,17 @@ function parseDatabaseUrlParams(
 
   const urlSslMode = parsed.searchParams.get('sslmode');
   const ssl = resolvePgSslConfig(env, urlSslMode);
+  const queryHost = parsed.searchParams.get('host')?.trim();
+  const unbracketedHost = parsed.hostname.replace(/^\[(.*)\]$/, '$1');
+  const host = queryHost || unbracketedHost;
   const port = parsed.port ? parsePgPort(parsed.port) : undefined;
-  const database = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
   const user = parsed.username ? decodeURIComponent(parsed.username) : undefined;
   const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
+  const pathDb = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+  const database = pathDb || env['PGDATABASE']?.trim() || user || 'postgres';
 
   return {
-    host: parsed.hostname,
+    host,
     ...(port !== undefined ? { port } : {}),
     ...(user !== undefined ? { user } : {}),
     ...(password !== undefined ? { password } : {}),

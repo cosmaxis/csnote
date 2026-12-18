@@ -44,6 +44,10 @@ test('resolvePgSslConfig supports verify-ca without hostname enforcement, no-ver
     assert.equal(typeof verifyCa.checkServerIdentity, 'function');
     assert.equal(verifyCa.checkServerIdentity?.('10.0.0.5', {} as never), undefined);
   }
+
+  // Without custom CA, verify-ca must keep default hostname verification
+  const verifyCaNoCustomCa = resolvePgSslConfig({ SQL_SSL: 'verify-ca' });
+  assert.deepEqual(verifyCaNoCustomCa, { rejectUnauthorized: true });
 });
 
 test('resolvePgSslConfig rejects invalid SSL settings', () => {
@@ -107,6 +111,22 @@ test('parsePgPort, buildPgPoolConfig, and buildDrizzleDbCredentials handle DATAB
   assert.equal(pgNativeConfig.host, '127.0.0.1');
   assert.equal(pgNativeConfig.port, 5434);
   assert.equal(pgNativeConfig.database, 'csnote_local');
+
+  // Empty SQL_SSL inherits sslmode from DATABASE_URL; IPv6 host is unbracketed; missing DB defaults to user
+  const ipv6Config = buildDrizzleDbCredentials({
+    DATABASE_URL: 'postgresql://alice:pw@[::1]:5432?sslmode=require',
+    SQL_SSL: '',
+  });
+  assert.equal(ipv6Config.host, '::1');
+  assert.equal(ipv6Config.database, 'alice');
+  assert.deepEqual(ipv6Config.ssl, { rejectUnauthorized: true });
+
+  // Cloud SQL Unix socket via ?host= query parameter
+  const cloudSqlConfig = buildPgPoolConfig({
+    DATABASE_URL: 'postgresql://app:pw@localhost/csnote?host=/cloudsql/proj:us-central1:inst',
+  });
+  assert.equal(cloudSqlConfig.host, '/cloudsql/proj:us-central1:inst');
+  assert.equal(cloudSqlConfig.database, 'csnote');
 });
 
 test('isDatabaseConfigured detects DATABASE_URL, SQL_* or native PG* env vars', () => {
