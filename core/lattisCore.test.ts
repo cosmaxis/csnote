@@ -428,6 +428,14 @@ test('workspace key encryption uses an authenticated, non-extractable wrapping k
   await assert.rejects(decryptWorkspaceKeyPair({ ...record, ciphertext: tampered.buffer }));
 });
 
+test('workspace portability refuses locked placeholders instead of silently losing note data', () => {
+  const unlocked = createSeedNotes()[0];
+  const locked = { ...unlocked, id: 'locked', title: 'Locked note', content: '', security: { sealed: true, locked: true } };
+  assert.throws(() => exportWorkspaceAsJson([unlocked, locked]), /Export on a device/);
+  assert.throws(() => exportWorkspaceAsMarkdownBundle([unlocked, locked]), /Export on a device/);
+  assert.throws(() => parseImportedJsonBackup(JSON.stringify([unlocked, locked])), /locked note placeholder/);
+});
+
 test('buildWorkspaceMemoryDigest groups timeline by day, computes 7-day pulse, and selects resume anchor', async () => {
   const {
     buildWorkspaceMemoryDigest,
@@ -559,5 +567,4 @@ test('workspacePortability exports & imports JSON and Markdown while excluding t
   assert.ok(importedSingle.tags.includes('security'));
   assert.ok(importedSingle.tags.includes('ops'));
 });
-
 
