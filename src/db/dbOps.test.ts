@@ -43,7 +43,7 @@ test('PostgreSQL isolates identical seed IDs and persists Trash across reads', {
   assert.equal(aliceNote.title, 'Alice edited');
   assert.deepEqual(aliceNote.deletedAt, deletedAt);
   assert.equal(bobNote.title, 'Bob');
-  assert.equal(bobNote.deletedAt, null);
+  assert.equal(bobNote.deletedAt, undefined);
   await upsertNoteForUid(alice, aliceEmail, seed);
   assert.deepEqual((await listNotesForUid(alice))[0].deletedAt, deletedAt);
   await upsertNoteForUid(alice, aliceEmail, { ...seed, deletedAt: null });

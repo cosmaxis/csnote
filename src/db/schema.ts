@@ -46,6 +46,7 @@ export const notes = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
     deletedAt: timestamp('deleted_at'),
+    trashStateKnown: boolean('trash_state_known').default(false).notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.userId, table.id] }),

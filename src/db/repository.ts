@@ -96,6 +96,7 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
         createdAt: notes.createdAt,
         updatedAt: notes.updatedAt,
         deletedAt: notes.deletedAt,
+        trashStateKnown: notes.trashStateKnown,
       })
       .from(notes)
       .innerJoin(users, eq(notes.userId, users.id))
@@ -132,9 +133,10 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
       })
     );
 
-    return hydrated.map(({ row, contentAvailable }) =>
-      row.sealed ? sealedRowForDownload(row, contentAvailable) : row
-    );
+    return hydrated.map(({ row, contentAvailable }) => {
+      const visible = row.sealed ? sealedRowForDownload(row, contentAvailable) : row;
+      return noteSyncPayload(visible);
+    });
   } catch (error) {
     console.error('PostgreSQL listNotesForUid failed:', error);
     throw new Error('Failed to load synced notes. Please try again later.', { cause: error });
@@ -209,6 +211,7 @@ export async function upsertNoteForUid(
         blobKey,
         blobTier,
         deletedAt: note.deletedAt,
+        trashStateKnown: note.deletedAt !== undefined,
       })
       .onConflictDoUpdate({
         target: [notes.userId, notes.id],
@@ -227,18 +230,24 @@ export async function upsertNoteForUid(
           blobTier,
           updatedAt: new Date(),
           deletedAt: note.deletedAt,
+          trashStateKnown: note.deletedAt === undefined ? undefined : true,
         },
       })
       .returning();
 
-    return {
+    return noteSyncPayload({
       ...saved,
       content: fullContent,
-    };
+    });
   } catch (error) {
     console.error('PostgreSQL upsertNoteForUid failed:', error);
     throw new Error('Failed to sync note to database.', { cause: error });
   }
+}
+
+function noteSyncPayload<T extends { deletedAt: Date | null; trashStateKnown: boolean }>(row: T) {
+  const { trashStateKnown, ...note } = row;
+  return { ...note, deletedAt: trashStateKnown ? note.deletedAt : undefined };
 }
 
 export async function deleteNoteForUid(uid: string, noteId: string) {

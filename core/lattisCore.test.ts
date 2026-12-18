@@ -373,6 +373,11 @@ test('cloud note sync keeps Trash and restore state through hydration and remote
   assert.equal(trashed.deletedAt, deletedAt);
   assert.equal(mergeRemoteNoteIdempotent([base], trashed)[0].deletedAt, deletedAt);
 
+  const legacy = await parseCloudNote({
+    ...base, updatedAt: new Date(deletedAt + 1000).toISOString(),
+  }, null);
+  assert.equal(mergeRemoteNoteIdempotent([trashed], legacy)[0].deletedAt, deletedAt);
+
   const restorePayload = await serializeNoteForCloud(base, null);
   assert.equal(restorePayload.deletedAt, null);
   const restored = await parseCloudNote({
