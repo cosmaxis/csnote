@@ -794,7 +794,9 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                 <div
                   role="status"
                   className={`p-3.5 rounded-lg border text-xs space-y-1.5 ${
-                    verifyResult.result.valid
+                    verifyResult.result.unavailable
+                      ? 'bg-[var(--surface-raised)] border-[var(--border-default)] text-[var(--content-secondary)]'
+                      : verifyResult.result.valid
                       ? 'bg-[var(--status-success-muted)] border-[var(--status-success)]/30 text-[var(--status-success)]'
                       : 'bg-[var(--status-danger-muted)] border-[var(--status-danger)]/30 text-[var(--status-danger)]'
                   }`}
@@ -806,15 +808,19 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                       <ShieldAlert className="w-4 h-4 shrink-0" />
                     )}
                     <span>
-                      {verifyResult.result.valid
+                      {verifyResult.result.unavailable
+                        ? 'Verification unavailable'
+                        : verifyResult.result.valid
                         ? `Verified: "${verifyResult.noteTitle}"`
                         : `Tamper Detected on "${verifyResult.noteTitle}"`}
                     </span>
                   </div>
                   <p className="opacity-90">{verifyResult.result.reason}</p>
-                  <div className="font-mono text-[11px] opacity-85 break-all">
-                    Computed Root: {verifyResult.result.computedRoot}
-                  </div>
+                  {!verifyResult.result.unavailable && (
+                    <div className="font-mono text-[11px] opacity-85 break-all">
+                      Computed Root: {verifyResult.result.computedRoot}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

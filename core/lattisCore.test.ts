@@ -128,6 +128,18 @@ test('PQ Vault seals, unseals, anchors Starknet Merkle batch, and detects 1-bit 
   assert.notEqual(tamperedCheck.computedRoot, batch.merkleRoot);
 });
 
+test('a locked note cannot be verified or added to a new integrity batch', async () => {
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const note = createSeedNotes()[0];
+  const sealed = { ...note, security: await sealNoteWithPqVault(note, keyPair) };
+  const batch = await buildStarknetMerkleBatch([sealed], true);
+  const locked = { ...sealed, title: 'Locked note', content: '', security: { ...sealed.security, locked: true } };
+  const result = await verifyNoteAgainstStarknetBatch(locked, batch);
+  assert.equal(result.unavailable, true);
+  assert.match(result.reason, /device that can decrypt it/);
+  await assert.rejects(buildStarknetMerkleBatch([locked], true), /Seal at least one note/);
+});
+
 test('computeWordDiff accurately detects grammar edits', () => {
   const tokens = computeWordDiff('we gotta fix evry bug', 'we need to fix every bug');
   assert.ok(tokens.some((t) => t.type === 'removed' && t.value.includes('gotta')));
@@ -567,4 +579,3 @@ test('workspacePortability exports & imports JSON and Markdown while excluding t
   assert.ok(importedSingle.tags.includes('security'));
   assert.ok(importedSingle.tags.includes('ops'));
 });
-
