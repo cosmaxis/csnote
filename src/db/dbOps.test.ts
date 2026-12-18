@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Pool } from 'pg';
 import {
+  buildDrizzleDbCredentials,
   buildPgPoolConfig,
   isDatabaseConfigured,
   parsePgPort,
@@ -9,12 +10,14 @@ import {
 } from './config.ts';
 import { checkDatabaseHealth } from './index.ts';
 
-test('resolvePgSslConfig disables SSL by default and for disabled values', () => {
+test('resolvePgSslConfig disables SSL by default and for disabled/opportunistic values', () => {
   assert.equal(resolvePgSslConfig({}), false);
   assert.equal(resolvePgSslConfig({ SQL_SSL: 'false' }), false);
   assert.equal(resolvePgSslConfig({ SQL_SSL: '0' }), false);
   assert.equal(resolvePgSslConfig({ SQL_SSL: 'disable' }), false);
   assert.equal(resolvePgSslConfig({ PGSSLMODE: 'disable' }), false);
+  assert.equal(resolvePgSslConfig({ PGSSLMODE: 'prefer' }), false);
+  assert.equal(resolvePgSslConfig({ PGSSLMODE: 'allow' }), false);
 });
 
 test('resolvePgSslConfig enables SSL with strict certificate verification by default', () => {
@@ -23,22 +26,24 @@ test('resolvePgSslConfig enables SSL with strict certificate verification by def
   assert.deepEqual(resolvePgSslConfig({ PGSSLMODE: 'verify-full' }), { rejectUnauthorized: true });
 });
 
-test('resolvePgSslConfig supports no-verify, rejectUnauthorized=false, and inline CA', () => {
+test('resolvePgSslConfig supports verify-ca without hostname enforcement, no-verify, and inline CA', () => {
   assert.deepEqual(resolvePgSslConfig({ SQL_SSL: 'no-verify' }), { rejectUnauthorized: false });
   assert.deepEqual(
     resolvePgSslConfig({ SQL_SSL: 'require', SQL_SSL_REJECT_UNAUTHORIZED: 'false' }),
     { rejectUnauthorized: false }
   );
-  assert.deepEqual(
-    resolvePgSslConfig({
-      SQL_SSL: 'verify-ca',
-      SQL_SSL_CA: '-----BEGIN CERTIFICATE-----\\nABC\\n-----END CERTIFICATE-----',
-    }),
-    {
-      rejectUnauthorized: true,
-      ca: '-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----',
-    }
-  );
+
+  const verifyCa = resolvePgSslConfig({
+    SQL_SSL: 'verify-ca',
+    SQL_SSL_CA: '-----BEGIN CERTIFICATE-----\\nABC\\n-----END CERTIFICATE-----',
+  });
+  assert.notEqual(verifyCa, false);
+  if (verifyCa !== false) {
+    assert.equal(verifyCa.rejectUnauthorized, true);
+    assert.equal(verifyCa.ca, '-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----');
+    assert.equal(typeof verifyCa.checkServerIdentity, 'function');
+    assert.equal(verifyCa.checkServerIdentity?.('10.0.0.5', {} as never), undefined);
+  }
 });
 
 test('resolvePgSslConfig rejects invalid SSL settings', () => {
@@ -49,18 +54,36 @@ test('resolvePgSslConfig rejects invalid SSL settings', () => {
   );
 });
 
-test('parsePgPort and buildPgPoolConfig construct expected pg pool configs', () => {
+test('parsePgPort, buildPgPoolConfig, and buildDrizzleDbCredentials handle DATABASE_URL, SQL_*, and PG*', () => {
   assert.equal(parsePgPort(undefined), undefined);
   assert.equal(parsePgPort('5432'), 5432);
   assert.throws(() => parsePgPort('0'), /Invalid SQL_PORT/);
   assert.throws(() => parsePgPort('70000'), /Invalid SQL_PORT/);
 
-  const urlConfig = buildPgPoolConfig({
+  // DATABASE_URL takes precedence over partial SQL_HOST and preserves custom CA even with sslmode in URL
+  const urlEnv = {
+    DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/csnote?sslmode=verify-full',
+    SQL_HOST: 'stale-host',
+    SQL_SSL_CA: '-----BEGIN CERTIFICATE-----\\nCUSTOM\\n-----END CERTIFICATE-----',
+  };
+  const urlConfig = buildPgPoolConfig(urlEnv);
+  assert.equal(urlConfig.connectionString, undefined);
+  assert.equal(urlConfig.host, 'db.example.com');
+  assert.equal(urlConfig.port, 5432);
+  assert.equal(urlConfig.database, 'csnote');
+  assert.deepEqual(urlConfig.ssl, {
+    rejectUnauthorized: true,
+    ca: '-----BEGIN CERTIFICATE-----\nCUSTOM\n-----END CERTIFICATE-----',
+  });
+
+  // Drizzle credentials preserve SSL for DATABASE_URL too
+  const drizzleCreds = buildDrizzleDbCredentials({
     DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/csnote',
     SQL_SSL: 'require',
   });
-  assert.equal(urlConfig.connectionString, 'postgresql://user:pass@db.example.com:5432/csnote');
-  assert.deepEqual(urlConfig.ssl, { rejectUnauthorized: true });
+  assert.equal(drizzleCreds.host, 'db.example.com');
+  assert.equal(drizzleCreds.database, 'csnote');
+  assert.deepEqual(drizzleCreds.ssl, { rejectUnauthorized: true });
 
   const hostConfig = buildPgPoolConfig({
     SQL_HOST: '10.0.0.5',
@@ -74,12 +97,23 @@ test('parsePgPort and buildPgPoolConfig construct expected pg pool configs', () 
   assert.equal(hostConfig.port, 5433);
   assert.equal(hostConfig.database, 'csnote');
   assert.equal(hostConfig.ssl, false);
+
+  const pgNativeConfig = buildPgPoolConfig({
+    PGHOST: '127.0.0.1',
+    PGPORT: '5434',
+    PGDATABASE: 'csnote_local',
+    PGUSER: 'postgres',
+  });
+  assert.equal(pgNativeConfig.host, '127.0.0.1');
+  assert.equal(pgNativeConfig.port, 5434);
+  assert.equal(pgNativeConfig.database, 'csnote_local');
 });
 
-test('isDatabaseConfigured detects DATABASE_URL or SQL_HOST + SQL_DB_NAME', () => {
+test('isDatabaseConfigured detects DATABASE_URL, SQL_* or native PG* env vars', () => {
   assert.equal(isDatabaseConfigured({}), false);
   assert.equal(isDatabaseConfigured({ SQL_HOST: 'localhost' }), false);
   assert.equal(isDatabaseConfigured({ SQL_HOST: 'localhost', SQL_DB_NAME: 'csnote' }), true);
+  assert.equal(isDatabaseConfigured({ PGHOST: 'localhost', PGDATABASE: 'csnote' }), true);
   assert.equal(isDatabaseConfigured({ DATABASE_URL: 'postgresql://localhost/csnote' }), true);
 });
 

@@ -1,8 +1,9 @@
+import type { ConnectionOptions } from 'node:tls';
 import type { PoolConfig } from 'pg';
 
-export type PgSslConfig = false | { rejectUnauthorized: boolean; ca?: string };
+export type PgSslConfig = false | ConnectionOptions;
 
-const SSL_DISABLED_VALUES = new Set(['', 'false', '0', 'disable', 'off']);
+const SSL_DISABLED_VALUES = new Set(['', 'false', '0', 'disable', 'off', 'allow', 'prefer']);
 const SSL_ENABLED_VALUES = new Set(['true', '1', 'require', 'verify-ca', 'verify-full']);
 
 function parseRejectUnauthorized(rawValue: string | undefined): boolean {
@@ -18,9 +19,14 @@ function parseRejectUnauthorized(rawValue: string | undefined): boolean {
   );
 }
 
-export function resolvePgSslConfig(env: NodeJS.ProcessEnv = process.env): PgSslConfig {
-  const raw = (env['SQL_SSL'] ?? env['PGSSLMODE'] ?? '').trim().toLowerCase();
+export function resolvePgSslConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  urlSslMode?: string | null
+): PgSslConfig {
+  const raw = (env['SQL_SSL'] ?? env['PGSSLMODE'] ?? urlSslMode ?? '').trim().toLowerCase();
 
+  // node-postgres does not support opportunistic TLS downgrade for allow/prefer;
+  // treat them as non-enforced SSL unless SQL_SSL explicitly requires TLS.
   if (SSL_DISABLED_VALUES.has(raw)) {
     return false;
   }
@@ -32,17 +38,18 @@ export function resolvePgSslConfig(env: NodeJS.ProcessEnv = process.env): PgSslC
   if (SSL_ENABLED_VALUES.has(raw)) {
     const rejectUnauthorized = parseRejectUnauthorized(env['SQL_SSL_REJECT_UNAUTHORIZED']);
     const rawCa = env['SQL_SSL_CA']?.trim();
-    if (rawCa) {
-      return {
-        rejectUnauthorized,
-        ca: rawCa.replace(/\\n/g, '\n'),
-      };
-    }
-    return { rejectUnauthorized };
+    const sslOptions: ConnectionOptions = {
+      rejectUnauthorized,
+      ...(raw === 'verify-ca' && rejectUnauthorized
+        ? { checkServerIdentity: () => undefined }
+        : {}),
+      ...(rawCa ? { ca: rawCa.replace(/\\n/g, '\n') } : {}),
+    };
+    return sslOptions;
   }
 
   throw new Error(
-    `Invalid SQL_SSL/PGSSLMODE value: "${raw}". Expected one of: false, disable, true, require, verify-ca, verify-full, no-verify.`
+    `Invalid SQL_SSL/PGSSLMODE value: "${raw}". Expected one of: false, disable, allow, prefer, true, require, verify-ca, verify-full, no-verify.`
   );
 }
 
@@ -60,30 +67,97 @@ export function isDatabaseConfigured(env: NodeJS.ProcessEnv = process.env): bool
   if (env['DATABASE_URL']?.trim()) {
     return true;
   }
-  return Boolean(env['SQL_HOST']?.trim() && env['SQL_DB_NAME']?.trim());
+  const host = env['SQL_HOST']?.trim() || env['PGHOST']?.trim();
+  const dbName = env['SQL_DB_NAME']?.trim() || env['PGDATABASE']?.trim();
+  return Boolean(host && dbName);
+}
+
+export interface PgConnectionParams {
+  host: string;
+  port?: number;
+  user?: string;
+  password?: string;
+  database: string;
+  ssl: PgSslConfig;
+}
+
+function parseDatabaseUrlParams(
+  rawUrl: string,
+  env: NodeJS.ProcessEnv
+): PgConnectionParams {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid DATABASE_URL: must be a valid PostgreSQL connection URL.');
+  }
+
+  const urlSslMode = parsed.searchParams.get('sslmode');
+  const ssl = resolvePgSslConfig(env, urlSslMode);
+  const port = parsed.port ? parsePgPort(parsed.port) : undefined;
+  const database = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+  const user = parsed.username ? decodeURIComponent(parsed.username) : undefined;
+  const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
+
+  return {
+    host: parsed.hostname,
+    ...(port !== undefined ? { port } : {}),
+    ...(user !== undefined ? { user } : {}),
+    ...(password !== undefined ? { password } : {}),
+    database,
+    ssl,
+  };
+}
+
+export function buildDrizzleDbCredentials(
+  env: NodeJS.ProcessEnv = process.env
+): PgConnectionParams {
+  const connectionString = env['DATABASE_URL']?.trim();
+  if (connectionString) {
+    return parseDatabaseUrlParams(connectionString, env);
+  }
+
+  const host = env['SQL_HOST']?.trim() || env['PGHOST']?.trim() || '';
+  const database = env['SQL_DB_NAME']?.trim() || env['PGDATABASE']?.trim() || '';
+  const user = (env['SQL_ADMIN_USER'] || env['SQL_USER'] || env['PGUSER'])?.trim();
+  const password = env['SQL_ADMIN_PASSWORD'] || env['SQL_PASSWORD'] || env['PGPASSWORD'];
+  const port = parsePgPort(env['SQL_PORT'] ?? env['PGPORT']);
+  const ssl = resolvePgSslConfig(env);
+
+  return {
+    host,
+    ...(port !== undefined ? { port } : {}),
+    ...(user !== undefined ? { user } : {}),
+    ...(password !== undefined ? { password } : {}),
+    database,
+    ssl,
+  };
 }
 
 export function buildPgPoolConfig(env: NodeJS.ProcessEnv = process.env): PoolConfig {
-  const ssl = resolvePgSslConfig(env);
   const connectionString = env['DATABASE_URL']?.trim();
-
-  if (connectionString && !env['SQL_HOST']?.trim()) {
+  if (connectionString) {
+    const params = parseDatabaseUrlParams(connectionString, env);
     return {
-      connectionString,
-      ssl,
+      ...params,
       max: 10,
       connectionTimeoutMillis: 15000,
     };
   }
 
-  const port = parsePgPort(env['SQL_PORT']);
+  const host = env['SQL_HOST']?.trim() || env['PGHOST']?.trim();
+  const database = env['SQL_DB_NAME']?.trim() || env['PGDATABASE']?.trim();
+  const user = env['SQL_USER'] ?? env['PGUSER'];
+  const password = env['SQL_PASSWORD'] ?? env['PGPASSWORD'];
+  const port = parsePgPort(env['SQL_PORT'] ?? env['PGPORT']);
+  const ssl = resolvePgSslConfig(env);
 
   return {
-    host: env['SQL_HOST'],
+    host,
     ...(port !== undefined ? { port } : {}),
-    user: env['SQL_USER'],
-    password: env['SQL_PASSWORD'],
-    database: env['SQL_DB_NAME'],
+    user,
+    password,
+    database,
     ssl,
     max: 10,
     connectionTimeoutMillis: 15000,
