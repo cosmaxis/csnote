@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { getTableConfig } from 'drizzle-orm/pg-core';
+import { eq } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import type { Pool } from 'pg';
 import {
@@ -16,6 +17,7 @@ import { deleteNoteForUid, listNotesForUid, upsertNoteForUid } from './repositor
 import { notes } from './schema.ts';
 import { createSeedNotes } from '../../core/seedWorkspace.ts';
 import { TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
+import { mergeRemoteNoteIdempotent, parseCloudNote } from '../../core/noteSync.ts';
 
 test('note IDs are unique within a user, not globally', () => {
   assert.equal(notes.id.primary, false);
@@ -39,16 +41,23 @@ test('PostgreSQL isolates identical seed IDs and persists Trash across reads', {
   assert.equal((await upsertNoteForUid(bob, bobEmail, { ...seed, title: 'Bob' })).id, seed.id);
   const deletedAt = new Date();
   await upsertNoteForUid(alice, aliceEmail, { ...seed, title: 'Alice edited', deletedAt });
+  await db.update(notes).set({ trashStateKnown: false }).where(eq(notes.title, 'Alice edited'));
   const [aliceNote] = await listNotesForUid(alice);
   const [bobNote] = await listNotesForUid(bob);
   assert.equal(aliceNote.title, 'Alice edited');
   assert.deepEqual(aliceNote.deletedAt, deletedAt);
   assert.equal(bobNote.title, 'Bob');
   assert.equal(bobNote.deletedAt, undefined);
+  const localTrash = { ...createSeedNotes()[0], deletedAt };
+  const migrated = await parseCloudNote(JSON.parse(JSON.stringify(bobNote)), null);
+  assert.equal(mergeRemoteNoteIdempotent([localTrash], migrated)[0].deletedAt, deletedAt);
   await upsertNoteForUid(alice, aliceEmail, seed);
   assert.deepEqual((await listNotesForUid(alice))[0].deletedAt, deletedAt);
   await upsertNoteForUid(alice, aliceEmail, { ...seed, deletedAt: null });
-  assert.equal((await listNotesForUid(alice))[0].deletedAt, null);
+  const [restored] = await listNotesForUid(alice);
+  assert.equal(restored.deletedAt, null);
+  const remoteRestore = await parseCloudNote(JSON.parse(JSON.stringify(restored)), null);
+  assert.equal(mergeRemoteNoteIdempotent([localTrash], remoteRestore)[0].deletedAt, undefined);
   await upsertNoteForUid(alice, aliceEmail, {
     ...seed,
     id: `${seed.id}-expired`,

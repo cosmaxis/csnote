@@ -209,6 +209,13 @@
           "type": "timestamp",
           "primaryKey": false,
           "notNull": false
+        },
+        "trash_state_known": {
+          "name": "trash_state_known",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {

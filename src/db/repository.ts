@@ -249,7 +249,7 @@ export async function upsertNoteForUid(
 
 function noteSyncPayload<T extends { deletedAt: Date | null; trashStateKnown: boolean }>(row: T) {
   const { trashStateKnown, ...note } = row;
-  return { ...note, deletedAt: trashStateKnown ? note.deletedAt : undefined };
+  return { ...note, deletedAt: note.deletedAt ?? (trashStateKnown ? null : undefined) };
 }
 
 export async function deleteNoteForUid(uid: string, noteId: string) {

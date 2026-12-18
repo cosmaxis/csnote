@@ -1,1 +1,0 @@
-ALTER TABLE "notes" ADD COLUMN "trash_state_known" boolean DEFAULT false NOT NULL;
