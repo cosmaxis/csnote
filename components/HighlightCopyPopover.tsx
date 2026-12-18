@@ -93,6 +93,10 @@ export const HighlightCopyPopover: React.FC<HighlightCopyPopoverProps> = ({
 
     const handleMouseUp = (e: MouseEvent) => {
       if (e.button !== 0) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('button, [role="toolbar"], [data-highlight-copy-popover="true"]')) {
+        return;
+      }
       const container = containerRef.current;
       if (!container || !container.contains(e.target as Node)) return;
       window.setTimeout(() => readSelection(e), 12);

@@ -26,6 +26,11 @@ export interface ConnectedStarknetWallet {
   providerName: string;
   chainId: string;
   signAnchorRoot?: (merkleRoot: string, blockNumber: number) => Promise<{ txHash?: string; signature?: string[] }>;
+  invokeAnchorOnSepoliaContract?: (
+    merkleRoot: string,
+    leafCount: number,
+    contractAddress: string
+  ) => Promise<{ txHash: string }>;
 }
 
 interface InjectedStarknetWallet {
@@ -152,6 +157,50 @@ export async function connectSepoliaBrowserWallet(): Promise<ConnectedStarknetWa
         return { signature };
       }
       return {};
+    },
+    invokeAnchorOnSepoliaContract: async (
+      merkleRoot: string,
+      leafCount: number,
+      contractAddress: string
+    ) => {
+      const cleanContract = contractAddress.trim();
+      if (!/^0x[0-9a-fA-F]{1,64}$/.test(cleanContract)) {
+        throw new Error('Invalid Starknet Sepolia registry contract address.');
+      }
+      // Fit SHA-256 hex digest safely inside felt252 (< 2^251) by taking 62 hex chars (248 bits)
+      const feltRoot = `0x${merkleRoot.replace(/^0x/i, '').slice(0, 62)}`;
+      const call = {
+        contractAddress: cleanContract,
+        entrypoint: 'anchor_merkle_root',
+        calldata: [feltRoot, String(Math.max(1, Math.floor(leafCount)))],
+      };
+
+      if (typeof provider.account?.execute === 'function') {
+        const res = await provider.account.execute([call]);
+        if (res?.transaction_hash) {
+          return { txHash: res.transaction_hash };
+        }
+      }
+
+      if (typeof provider.request === 'function') {
+        const res = (await provider.request({
+          type: 'wallet_addInvokeTransaction',
+          params: {
+            calls: [
+              {
+                contract_address: cleanContract,
+                entry_point: 'anchor_merkle_root',
+                calldata: call.calldata,
+              },
+            ],
+          },
+        })) as { transaction_hash?: string } | undefined;
+        if (res?.transaction_hash) {
+          return { txHash: res.transaction_hash };
+        }
+      }
+
+      throw new Error(`${chosen.name} did not return a Starknet transaction hash.`);
     },
   };
 }

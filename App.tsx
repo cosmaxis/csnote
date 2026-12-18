@@ -90,6 +90,12 @@ import {
   OtpUnlockModal,
 } from './components/AccountShareModals';
 import { AiSettingsModal } from './components/AiSettingsModal';
+import { TrashView } from './components/TrashView';
+import { ImportExportModal } from './components/ImportExportModal';
+import { OfflineIndicator } from './components/PwaControls';
+import { ImportedNoteDraft } from './core/workspacePortability';
+
+const TRASH_RETENTION_MS = 30 * 86_400_000;
 
 const STORAGE_KEYS = {
   notes: 'cosmaxis-lattis-notes-v1',
@@ -99,6 +105,7 @@ const STORAGE_KEYS = {
   wallet: 'cosmaxis-lattis-strk-wallet-v1',
   theme: 'cosmaxis-lattis-theme-v1',
   aiConfig: 'cosmaxis-lattis-ai-config-v1',
+  registryContract: 'cosmaxis-lattis-sepolia-registry-v1',
 } as const;
 
 function loadJson<T>(key: string, fallback: () => T): T {
@@ -158,9 +165,11 @@ class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundary
 }
 
 function LattisWorkspaceApp() {
-  const [notes, setNotes] = useState<Note[]>(() =>
-    loadJson(STORAGE_KEYS.notes, createSeedNotes)
-  );
+  const [notes, setNotes] = useState<Note[]>(() => {
+    const loaded = loadJson(STORAGE_KEYS.notes, createSeedNotes);
+    const cutoff = Date.now() - TRASH_RETENTION_MS;
+    return loaded.filter((n) => !n.deletedAt || n.deletedAt > cutoff);
+  });
   const [proposals, setProposals] = useState<AiReviewProposal[]>(() =>
     loadJson(STORAGE_KEYS.proposals, () => createSeedProposals(createSeedNotes()))
   );
@@ -218,7 +227,7 @@ function LattisWorkspaceApp() {
   const [sortOrder, setSortOrder] = useState<SortOrder>('updated');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(
-    () => notes[0]?.id ?? null
+    () => notes.find((n) => !n.deletedAt)?.id ?? null
   );
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(
     () => proposals.find((p) => p.status === 'pending')?.id ?? null
@@ -229,6 +238,7 @@ function LattisWorkspaceApp() {
   // Modals
   const [captureOpen, setCaptureOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [importExportOpen, setImportExportOpen] = useState(false);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiSettingsTab, setAiSettingsTab] = useState<'engine' | 'cli'>('engine');
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -263,7 +273,21 @@ function LattisWorkspaceApp() {
   const [toast, setToast] = useState<{
     message: string;
     tone: 'success' | 'security' | 'ai' | 'warning' | 'danger' | 'info';
+    actionLabel?: string;
+    onAction?: () => void;
   } | null>(null);
+
+  // Optional deployed Cairo 2.x Sepolia Registry Contract address
+  const [registryContractAddress, setRegistryContractAddress] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.registryContract);
+      if (saved !== null) return saved;
+    } catch {
+      // ignore
+    }
+    const envObj = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    return envObj?.VITE_STARKNET_REGISTRY_CONTRACT || '';
+  });
 
   // Live Starknet Sepolia Testnet + Real-Time WebSocket Sync State
   const [sepoliaStatus, setSepoliaStatus] = useState<SepoliaLiveStatus | null>(null);
@@ -275,7 +299,8 @@ function LattisWorkspaceApp() {
   const showToast = useCallback(
     (
       msg: string,
-      explicitTone?: 'success' | 'security' | 'ai' | 'warning' | 'danger' | 'info'
+      explicitTone?: 'success' | 'security' | 'ai' | 'warning' | 'danger' | 'info',
+      action?: { label: string; onClick: () => void }
     ) => {
       let tone: 'success' | 'security' | 'ai' | 'warning' | 'danger' | 'info' =
         explicitTone || 'info';
@@ -326,14 +351,20 @@ function LattisWorkspaceApp() {
           tone = 'success';
         }
       }
-      setToast({ message: msg, tone });
+      setToast({
+        message: msg,
+        tone,
+        actionLabel: action?.label,
+        onAction: action?.onClick,
+      });
     },
     []
   );
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3600);
+    const duration = toast.actionLabel ? 6500 : 3600;
+    const t = window.setTimeout(() => setToast(null), duration);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -646,6 +677,7 @@ function LattisWorkspaceApp() {
         !isEditing &&
         !commandOpen &&
         !captureOpen &&
+        !importExportOpen &&
         !aiSettingsOpen &&
         !accountModalOpen &&
         !shareTargetNote &&
@@ -658,10 +690,18 @@ function LattisWorkspaceApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandOpen, captureOpen, aiSettingsOpen, accountModalOpen, shareTargetNote, unlockShareId]);
+  }, [commandOpen, captureOpen, importExportOpen, aiSettingsOpen, accountModalOpen, shareTargetNote, unlockShareId]);
 
-  // Build in-memory Lattis Search Engine over current notes
-  const searchEngine = useMemo(() => new LattisSearchEngine(notes), [notes]);
+  const activeNotes = useMemo(() => notes.filter((n) => !n.deletedAt), [notes]);
+  const trashedNotes = useMemo(() => notes.filter((n) => Boolean(n.deletedAt)), [notes]);
+  const activeNoteIds = useMemo(() => new Set(activeNotes.map((n) => n.id)), [activeNotes]);
+  const activeProposals = useMemo(
+    () => proposals.filter((p) => activeNoteIds.has(p.noteId)),
+    [proposals, activeNoteIds]
+  );
+
+  // Build in-memory Lattis Search Engine over active (non-trashed) notes
+  const searchEngine = useMemo(() => new LattisSearchEngine(activeNotes), [activeNotes]);
 
   // Compute filtered & ranked notes for NoteStream
   const streamSearchResult = useMemo(() => {
@@ -717,7 +757,7 @@ function LattisWorkspaceApp() {
     let raw = 0;
     let sealed = 0;
 
-    for (const n of notes) {
+    for (const n of activeNotes) {
       byCategory[n.category] = (byCategory[n.category] ?? 0) + 1;
       if (n.pinned) pinned++;
       if (n.aiStatus === 'raw' || n.category === NoteCategory.UNCATEGORIZED) raw++;
@@ -731,24 +771,25 @@ function LattisWorkspaceApp() {
       .map(([tag, count]) => ({ tag, count }))
       .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 
-    const pendingInbox = proposals.filter((p) => p.status === 'pending').length;
+    const pendingInbox = activeProposals.filter((p) => p.status === 'pending').length;
 
     return {
       counts: {
-        all: notes.length,
+        all: activeNotes.length,
         pinned,
         raw,
         pendingInbox,
         sealed,
+        trashed: trashedNotes.length,
         byCategory,
       },
       topTags,
     };
-  }, [notes, proposals]);
+  }, [activeNotes, trashedNotes.length, activeProposals]);
 
   const selectedNote = useMemo(
-    () => notes.find((n) => n.id === selectedNoteId) ?? null,
-    [notes, selectedNoteId]
+    () => activeNotes.find((n) => n.id === selectedNoteId) ?? null,
+    [activeNotes, selectedNoteId]
   );
 
   const debitStrkCompute = useCallback(
@@ -943,7 +984,7 @@ function LattisWorkspaceApp() {
   };
 
   const handleScanRawNotes = async () => {
-    const rawList = notes.filter(
+    const rawList = activeNotes.filter(
       (n) => n.aiStatus === 'raw' || n.category === NoteCategory.UNCATEGORIZED
     );
     if (rawList.length === 0) return;
@@ -1037,23 +1078,154 @@ function LattisWorkspaceApp() {
     [scheduleCloudNoteSync]
   );
 
+  const handleRestoreNote = useCallback(
+    (id: string) => {
+      let restoredTitle = 'Note';
+      setNotes((prev) =>
+        prev.map((n) => {
+          if (n.id !== id) return n;
+          restoredTitle = n.title || 'Untitled Note';
+          const restored: Note = {
+            ...n,
+            deletedAt: undefined,
+            updatedAt: Date.now(),
+          };
+          scheduleCloudNoteSync(restored);
+          return restored;
+        })
+      );
+      setSelectedNoteId(id);
+      showToast(`Restored "${restoredTitle}"`, 'success');
+    },
+    [scheduleCloudNoteSync, showToast]
+  );
+
   const handleDeleteNote = useCallback(
     (id: string) => {
+      const target = notes.find((n) => n.id === id);
+      const deletedTitle = target?.title || 'Untitled Note';
+      const deletedAt = Date.now();
+
       setNotes((prev) => {
-        const remaining = prev.filter((n) => n.id !== id);
+        const next = prev.map((n) => {
+          if (n.id !== id) return n;
+          const trashed: Note = { ...n, deletedAt, updatedAt: deletedAt };
+          scheduleCloudNoteSync(trashed);
+          return trashed;
+        });
         if (selectedNoteId === id) {
-          setSelectedNoteId(remaining[0]?.id ?? null);
+          const nextActive = next.find((n) => !n.deletedAt);
+          setSelectedNoteId(nextActive?.id ?? null);
         }
-        return remaining;
+        return next;
       });
+      setMobileShowEditor(false);
+      showToast(`Moved "${deletedTitle}" to Trash`, 'danger', {
+        label: 'Undo',
+        onClick: () => handleRestoreNote(id),
+      });
+    },
+    [notes, selectedNoteId, scheduleCloudNoteSync, showToast, handleRestoreNote]
+  );
+
+  const handleRestoreAllTrash = useCallback(() => {
+    const count = trashedNotes.length;
+    if (count === 0) return;
+    const now = Date.now();
+    setNotes((prev) =>
+      prev.map((n) => {
+        if (!n.deletedAt) return n;
+        const restored: Note = { ...n, deletedAt: undefined, updatedAt: now };
+        scheduleCloudNoteSync(restored);
+        return restored;
+      })
+    );
+    showToast(`Restored ${count} ${count === 1 ? 'note' : 'notes'} from Trash`, 'success');
+  }, [trashedNotes.length, scheduleCloudNoteSync, showToast]);
+
+  const handlePermanentDeleteNote = useCallback(
+    (id: string) => {
+      setNotes((prev) => prev.filter((n) => n.id !== id));
       setProposals((prev) => prev.filter((p) => p.noteId !== id));
       if (account?.emailVerified) {
         void deleteNoteFromFirestore(account.uid, id).catch(() => undefined);
       }
-      setMobileShowEditor(false);
-      showToast('Note deleted', 'danger');
+      showToast('Permanently deleted note', 'danger');
     },
-    [selectedNoteId, account, showToast]
+    [account, showToast]
+  );
+
+  const handleEmptyTrash = useCallback(() => {
+    const ids = trashedNotes.map((n) => n.id);
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    setNotes((prev) => prev.filter((n) => !idSet.has(n.id)));
+    setProposals((prev) => prev.filter((p) => !idSet.has(p.noteId)));
+    if (account?.emailVerified) {
+      for (const id of ids) {
+        void deleteNoteFromFirestore(account.uid, id).catch(() => undefined);
+      }
+    }
+    showToast(`Emptied Trash (${ids.length} ${ids.length === 1 ? 'note' : 'notes'} purged)`, 'danger');
+  }, [trashedNotes, account, showToast]);
+
+  const handleImportDrafts = useCallback(
+    (drafts: ImportedNoteDraft[]) => {
+      if (drafts.length === 0) return;
+      const now = Date.now();
+      const created: Note[] = drafts.map((d, idx) => ({
+        id: `note-import-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        title: d.title,
+        content: d.content,
+        summary: d.summary,
+        category: d.category,
+        tags: d.tags,
+        pinned: Boolean(d.pinned),
+        createdAt: d.createdAt ?? now - idx * 1000,
+        updatedAt: d.updatedAt ?? now - idx * 1000,
+        aiStatus: d.category === NoteCategory.UNCATEGORIZED ? 'raw' : 'organized',
+        security: { sealed: false },
+      }));
+
+      setNotes((prev) => [...created, ...prev]);
+      for (const item of created.slice(0, 20)) {
+        scheduleCloudNoteSync(item);
+      }
+      setSelectedNoteId(created[0].id);
+      setSection('workspace');
+      setActiveFilter('all');
+      setActiveTag(null);
+      setImportExportOpen(false);
+      showToast(
+        `Imported ${created.length} ${created.length === 1 ? 'note' : 'notes'} into workspace`,
+        'success'
+      );
+    },
+    [scheduleCloudNoteSync, showToast]
+  );
+
+  const handleChangeRegistryContract = useCallback(
+    (address: string) => {
+      const cleaned = address.trim();
+      if (cleaned && !/^0x[0-9a-fA-F]{1,64}$/.test(cleaned)) {
+        showToast('Enter a valid Starknet Sepolia 0x contract address', 'warning');
+        return;
+      }
+      setRegistryContractAddress(cleaned);
+      try {
+        if (cleaned) localStorage.setItem(STORAGE_KEYS.registryContract, cleaned);
+        else localStorage.removeItem(STORAGE_KEYS.registryContract);
+      } catch {
+        // ignore
+      }
+      showToast(
+        cleaned
+          ? `Saved Sepolia Registry Contract (${cleaned.slice(0, 10)}…)`
+          : 'Cleared Sepolia Registry Contract — using SNIP-12 / SLH-DSA block proofs',
+        cleaned ? 'security' : 'info'
+      );
+    },
+    [showToast]
   );
 
   const handleDeleteTagGlobally = useCallback(
@@ -1390,17 +1562,21 @@ function LattisWorkspaceApp() {
   };
 
   const handleSealAllNotes = async () => {
-    if (!keyPair || notes.length === 0) return;
+    if (!keyPair || activeNotes.length === 0) return;
     setIsSealingAll(true);
     try {
       const updated = await Promise.all(
-        notes.map(async (n) => ({
-          ...n,
-          security: await sealNoteWithPqVault(n, keyPair),
-        }))
+        notes.map(async (n) =>
+          n.deletedAt
+            ? n
+            : {
+                ...n,
+                security: await sealNoteWithPqVault(n, keyPair),
+              }
+        )
       );
       setNotes(updated);
-      showToast(`Sealed all ${updated.length} notes with ML-KEM-768 + AES-256-GCM`);
+      showToast(`Sealed all ${activeNotes.length} notes with ML-KEM-768 + AES-256-GCM`);
     } finally {
       setIsSealingAll(false);
     }
@@ -1463,15 +1639,35 @@ function LattisWorkspaceApp() {
 
       // Build Merkle batch + real NIST FIPS 205 SLH-DSA signature bound to live Sepolia block hash
       let onChainTxHash: string | undefined;
-      const prelimBatch = await buildStarknetMerkleBatch(notes, sponsored, {
+      const prelimBatch = await buildStarknetMerkleBatch(activeNotes, sponsored, {
         keyPair,
         sepoliaBlockNumber: liveTip?.blockNumber ?? undefined,
         sepoliaBlockHash: liveTip?.blockHash ?? undefined,
         signerAddress: wallet.accountAddress,
       });
 
-      // If a real browser Starknet Sepolia wallet is connected, request SNIP-12 typed-data signature
-      if (connectedStarknetWalletRef.current?.signAnchorRoot && liveTip?.blockNumber) {
+      // If a real Starknet Sepolia wallet AND deployed Cairo registry contract are configured, submit live on-chain invoke
+      if (
+        registryContractAddress &&
+        connectedStarknetWalletRef.current?.invokeAnchorOnSepoliaContract
+      ) {
+        try {
+          const invoked = await connectedStarknetWalletRef.current.invokeAnchorOnSepoliaContract(
+            prelimBatch.merkleRoot,
+            prelimBatch.leafCount,
+            registryContractAddress
+          );
+          if (invoked.txHash) {
+            onChainTxHash = invoked.txHash;
+          }
+        } catch {
+          showToast(
+            'On-chain registry invoke canceled — falling back to local SLH-DSA Sepolia block proof.',
+            'warning'
+          );
+        }
+      } else if (connectedStarknetWalletRef.current?.signAnchorRoot && liveTip?.blockNumber) {
+        // Otherwise request SNIP-12 typed-data signature from connected wallet
         try {
           const signed = await connectedStarknetWalletRef.current.signAnchorRoot(
             prelimBatch.merkleRoot,
@@ -1486,7 +1682,7 @@ function LattisWorkspaceApp() {
       }
 
       const batch = onChainTxHash
-        ? await buildStarknetMerkleBatch(notes, sponsored, {
+        ? await buildStarknetMerkleBatch(activeNotes, sponsored, {
             keyPair,
             sepoliaBlockNumber: liveTip?.blockNumber ?? undefined,
             sepoliaBlockHash: liveTip?.blockHash ?? undefined,
@@ -1637,7 +1833,7 @@ function LattisWorkspaceApp() {
   const handleAskWorkspaceAi = async (question: string): Promise<AiAskResponse> => {
     const guardErr = checkSessionCanSpend(0.004);
     if (guardErr) throw new Error(guardErr);
-    const res = await askWorkspaceAiViaApi(question, notes, aiConfig);
+    const res = await askWorkspaceAiViaApi(question, activeNotes, aiConfig);
     debitStrkCompute(
       'ai_ask',
       res.strkCost,
@@ -1736,6 +1932,10 @@ function LattisWorkspaceApp() {
           onToggleTheme={() => setIsDark((d) => !d)}
           onOpenCapture={() => setCaptureOpen(true)}
           onOpenCommandSearch={() => setCommandOpen(true)}
+          onOpenImportExport={() => setImportExportOpen(true)}
+          onPwaInstalled={() =>
+            showToast('Cosmaxis Lattis installed as a standalone offline app', 'success')
+          }
           onOpenAiSettings={(tab = 'engine') => {
             setAiSettingsTab(tab);
             setAiSettingsOpen(true);
@@ -1753,8 +1953,8 @@ function LattisWorkspaceApp() {
         <main className="flex-1 min-w-0 min-h-0 flex overflow-hidden pb-[58px] lg:pb-0">
           {section === 'dashboard' && (
             <DashboardView
-              notes={notes}
-              proposals={proposals}
+              notes={activeNotes}
+              proposals={activeProposals}
               batches={batches}
               wallet={wallet}
               aiConfig={aiConfig}
@@ -1843,7 +2043,7 @@ function LattisWorkspaceApp() {
               >
                 <NoteEditor
                   note={selectedNote}
-                  allNotes={notes}
+                  allNotes={activeNotes}
                   aiEnabled={aiConfig.enabled}
                   hasPendingProposal={selectedNoteHasPending}
                   isAnalyzing={selectedNote ? analyzingNoteIds.has(selectedNote.id) : false}
@@ -1858,7 +2058,7 @@ function LattisWorkspaceApp() {
                   }}
                   onAnalyzeNote={(n, instr) => void handleAnalyzeSingleNote(n, false, instr)}
                   onOpenInboxForNote={(noteId) => {
-                    const match = proposals.find(
+                    const match = activeProposals.find(
                       (p) => p.noteId === noteId && p.status === 'pending'
                     );
                     if (match) setSelectedProposalId(match.id);
@@ -1881,8 +2081,8 @@ function LattisWorkspaceApp() {
           {section === 'inbox' && (
             <div className="flex-1 min-w-0 h-full">
               <AiReviewInbox
-                proposals={proposals}
-                notes={notes}
+                proposals={activeProposals}
+                notes={activeNotes}
                 rawNotesCount={sidebarStats.counts.raw}
                 aiEnabled={aiConfig.enabled}
                 selectedProposalId={selectedProposalId}
@@ -1915,7 +2115,7 @@ function LattisWorkspaceApp() {
           {section === 'vault' && (
             <div className="flex-1 min-w-0 h-full">
               <VaultStrkConsole
-                notes={notes}
+                notes={activeNotes}
                 keyPair={keyPair}
                 batches={batches}
                 wallet={wallet}
@@ -1947,6 +2147,20 @@ function LattisWorkspaceApp() {
                     sessionKey: { ...prev.sessionKey, weeklyCapStrk: cap },
                   }))
                 }
+                registryContractAddress={registryContractAddress}
+                onChangeRegistryContract={handleChangeRegistryContract}
+              />
+            </div>
+          )}
+
+          {section === 'trash' && (
+            <div className="flex-1 min-w-0 h-full">
+              <TrashView
+                trashedNotes={trashedNotes}
+                onRestoreNote={handleRestoreNote}
+                onRestoreAll={handleRestoreAllTrash}
+                onPermanentDelete={handlePermanentDeleteNote}
+                onEmptyTrash={handleEmptyTrash}
               />
             </div>
           )}
@@ -2040,7 +2254,7 @@ function LattisWorkspaceApp() {
         onSubmit={(payload) => void handleCreateNote(payload)}
         sessionKeyActive={wallet.sessionKey.active}
         aiEnabled={aiConfig.enabled}
-        allNotes={notes}
+        allNotes={activeNotes}
       />
 
       <CommandSearchModal
@@ -2052,9 +2266,17 @@ function LattisWorkspaceApp() {
           setSection('workspace');
           setMobileShowEditor(true);
         }}
-        notes={notes}
+        notes={activeNotes}
         aiEnabled={aiConfig.enabled}
         onAskWorkspaceAi={handleAskWorkspaceAi}
+      />
+
+      <ImportExportModal
+        open={importExportOpen}
+        notes={activeNotes}
+        onClose={() => setImportExportOpen(false)}
+        onImportDrafts={handleImportDrafts}
+        onShowToast={showToast}
       />
 
       <AiSettingsModal
@@ -2172,6 +2394,19 @@ function LattisWorkspaceApp() {
               {toneMeta.icon}
             </span>
             <span className="flex-1 font-medium leading-snug">{toast.message}</span>
+            {toast.actionLabel && toast.onAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = toast.onAction;
+                  setToast(null);
+                  fn?.();
+                }}
+                className="h-7 px-2.5 rounded-lg bg-[var(--action-approve)] hover:bg-[var(--action-approve-hover)] text-[var(--action-approve-text)] text-[11px] font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                {toast.actionLabel}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setToast(null)}
@@ -2183,6 +2418,9 @@ function LattisWorkspaceApp() {
           </div>
         );
       })()}
+
+      {/* PWA Offline Indicator */}
+      <OfflineIndicator />
     </div>
   );
 }

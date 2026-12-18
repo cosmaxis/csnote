@@ -26,6 +26,13 @@ import {
   parseInlineMarkdown,
   parseMarkdownProseLines,
 } from './markdownFormat';
+import {
+  exportWorkspaceAsJson,
+  exportWorkspaceAsMarkdownBundle,
+  parseImportedJsonBackup,
+  parseImportedMarkdownBundle,
+  parseImportedMarkdownFile,
+} from './workspacePortability';
 import { Note, NoteCategory } from '../types';
 
 test('damerauLevenshtein handles transpositions and edits accurately', () => {
@@ -436,6 +443,38 @@ test('markdownFormat parses headings, clickable checkboxes, inline formatting, a
   assert.ok(inline.some((s) => s.type === 'link' && s.href === 'https://cosmaxis.com'));
   assert.ok(inline.some((s) => s.type === 'strike' && s.text === 'old'));
 });
+
+test('workspacePortability exports & imports JSON and Markdown while excluding trashed notes', () => {
+  const seed = createSeedNotes().slice(0, 3);
+  const withTrash: Note[] = [
+    seed[0],
+    seed[1],
+    { ...seed[2], deletedAt: Date.now() - 1000 },
+  ];
+
+  // JSON export excludes trashed notes
+  const json = exportWorkspaceAsJson(withTrash);
+  const parsedJson = parseImportedJsonBackup(json);
+  assert.equal(parsedJson.length, 2);
+  assert.equal(parsedJson[0].title, seed[0].title);
+  assert.equal(parsedJson[1].category, seed[1].category);
+
+  // Markdown bundle export excludes trashed notes & round-trips frontmatter
+  const mdBundle = exportWorkspaceAsMarkdownBundle(withTrash);
+  assert.ok(!mdBundle.includes(seed[2].title));
+  const parsedBundle = parseImportedMarkdownBundle('cosmaxis-backup.md', mdBundle);
+  assert.equal(parsedBundle.length, 2);
+  assert.equal(parsedBundle[0].title, seed[0].title);
+  assert.equal(parsedBundle[0].category, seed[0].category);
+
+  // Single external Notion/Obsidian markdown file parses H1 + inline #tags
+  const externalMd = '# Zero Trust Checklist\n\n- [ ] Rotate keys #security #ops\n';
+  const importedSingle = parseImportedMarkdownFile('zero-trust.md', externalMd);
+  assert.equal(importedSingle.title, 'Zero Trust Checklist');
+  assert.ok(importedSingle.tags.includes('security'));
+  assert.ok(importedSingle.tags.includes('ops'));
+});
+
 
 
 

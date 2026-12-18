@@ -41,6 +41,7 @@ export interface Note {
   pinned: boolean;
   createdAt: number;
   updatedAt: number;
+  deletedAt?: number;
   sortRank?: number;
   aiStatus: AiNoteStatus;
   security: NoteSecurityMeta;
@@ -182,7 +183,7 @@ export interface StrkWalletState {
   liveSepoliaBalanceStrk?: number | null;
 }
 
-export type WorkspaceSection = 'dashboard' | 'workspace' | 'inbox' | 'vault';
+export type WorkspaceSection = 'dashboard' | 'workspace' | 'inbox' | 'vault' | 'trash';
 
 export type NoteFilterView = 'all' | 'pinned' | 'raw' | NoteCategory;
 

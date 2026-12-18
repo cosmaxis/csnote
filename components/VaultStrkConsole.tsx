@@ -61,6 +61,8 @@ interface VaultStrkConsoleProps {
   onChangePqScheme: (scheme: StarknetPqSignatureScheme) => void;
   onToggleSessionKey: () => void;
   onUpdateWeeklyCap: (cap: number) => void;
+  registryContractAddress: string;
+  onChangeRegistryContract: (address: string) => void;
 }
 
 const PQ_SCHEMES: StarknetPqSignatureScheme[] = [
@@ -92,6 +94,8 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
   onChangePqScheme,
   onToggleSessionKey,
   onUpdateWeeklyCap,
+  registryContractAddress,
+  onChangeRegistryContract,
 }) => {
   const [selectedVerifyNoteId, setSelectedVerifyNoteId] = useState<string>('');
   const [verifyResult, setVerifyResult] = useState<{
@@ -104,6 +108,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
   const [copiedVk, setCopiedVk] = useState(false);
   const [plainWordsReviewOpen, setPlainWordsReviewOpen] = useState(false);
   const [sepoliaAddrInput, setSepoliaAddrInput] = useState('');
+  const [contractInput, setContractInput] = useState(registryContractAddress);
 
   const sealedNotes = notes.filter((n) => n.security.sealed);
   const unsealedCount = notes.length - sealedNotes.length;
@@ -268,6 +273,62 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
               <RefreshCw className={`w-3.5 h-3.5 ${sepoliaLoading ? 'animate-spin' : ''}`} />
             </button>
           </form>
+
+          {/* Optional Cairo 2.x On-Chain Registry Contract Address for Live Sepolia Invoke */}
+          <div className="w-full pt-3 mt-1 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="text-[11.5px] text-[var(--content-secondary)] flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-[var(--content-primary)]">
+                Sepolia Registry Contract:
+              </span>
+              {registryContractAddress ? (
+                <span className="font-mono text-[11px] text-[var(--status-success)]">
+                  Live invoke enabled ({registryContractAddress.slice(0, 10)}…{registryContractAddress.slice(-6)})
+                </span>
+              ) : (
+                <span className="text-[var(--content-tertiary)]">
+                  Optional · Deploy <code className="font-mono text-[10.5px] text-[var(--content-secondary)]">contracts/lattis_integrity_registry.cairo</code> for on-chain invoke
+                </span>
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onChangeRegistryContract(contractInput.trim());
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <label htmlFor="sepolia-registry-contract" className="sr-only">
+                Deployed Starknet Sepolia Cairo registry contract address
+              </label>
+              <input
+                id="sepolia-registry-contract"
+                type="text"
+                value={contractInput}
+                onChange={(e) => setContractInput(e.target.value)}
+                placeholder="0x… Cairo Registry Address (optional)"
+                className="h-8 w-56 sm:w-72 px-2.5 rounded-lg bg-[var(--surface-base)] border border-[var(--border-default)] text-xs font-mono text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] focus:outline-none focus:border-[var(--accent)]"
+              />
+              <button
+                type="submit"
+                className="h-8 px-2.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-primary)] cursor-pointer whitespace-nowrap"
+              >
+                Save
+              </button>
+              {registryContractAddress && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContractInput('');
+                    onChangeRegistryContract('');
+                  }}
+                  className="h-8 px-2 rounded-lg text-xs text-[var(--content-tertiary)] hover:text-[var(--status-danger)] cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </form>
+          </div>
         </section>
         {/* Bramble-Inspired "Plain Words" Clear Signing Review Drawer */}
         {plainWordsReviewOpen && sealedNotes.length > 0 && (

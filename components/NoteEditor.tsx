@@ -20,6 +20,11 @@ import {
   Eye,
   Filter,
   Hash,
+  Heading2,
+  CheckSquare,
+  Bold,
+  Quote,
+  Minus,
 } from 'lucide-react';
 import { Note, NoteCategory } from '../types';
 import { formatRelativeTime } from './NoteStream';
@@ -380,6 +385,88 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     window.setTimeout(() => {
       textareaRef.current?.focus();
     }, 30);
+  };
+
+  const applyQuickFormat = (
+    kind: 'heading' | 'task' | 'bold' | 'code' | 'quote' | 'divider'
+  ) => {
+    const el = textareaRef.current;
+    const text = note.content;
+    const start = el ? el.selectionStart : text.length;
+    const end = el ? el.selectionEnd : text.length;
+    const selected = text.slice(start, end);
+
+    let replacement = '';
+    let nextCursorStart = start;
+    let nextCursorEnd = start;
+
+    const afterText = text.slice(end);
+    const trailingNewline = afterText.length > 0 && !afterText.startsWith('\n') ? '\n' : '';
+
+    switch (kind) {
+      case 'heading': {
+        const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+        const prefix = lineStart === start ? '## ' : '\n## ';
+        const inner = selected || 'Section Heading';
+        replacement = `${prefix}${inner}${trailingNewline}`;
+        nextCursorStart = start + prefix.length;
+        nextCursorEnd = nextCursorStart + inner.length;
+        break;
+      }
+      case 'task': {
+        const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+        const prefix = lineStart === start ? '- [ ] ' : '\n- [ ] ';
+        const inner = selected || 'Action item';
+        replacement = `${prefix}${inner}${trailingNewline}`;
+        nextCursorStart = start + prefix.length;
+        nextCursorEnd = nextCursorStart + inner.length;
+        break;
+      }
+      case 'bold': {
+        const inner = selected || 'bold text';
+        replacement = `**${inner}**`;
+        nextCursorStart = start + 2;
+        nextCursorEnd = nextCursorStart + inner.length;
+        break;
+      }
+      case 'code': {
+        if (selected.includes('\n')) {
+          replacement = `\`\`\`\n${selected}\n\`\`\``;
+          nextCursorStart = start + 4;
+          nextCursorEnd = nextCursorStart + selected.length;
+        } else {
+          const inner = selected || 'code';
+          replacement = `\`${inner}\``;
+          nextCursorStart = start + 1;
+          nextCursorEnd = nextCursorStart + inner.length;
+        }
+        break;
+      }
+      case 'quote': {
+        const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+        const prefix = lineStart === start ? '> ' : '\n> ';
+        const inner = selected || 'Key takeaway';
+        replacement = `${prefix}${inner}${trailingNewline}`;
+        nextCursorStart = start + prefix.length;
+        nextCursorEnd = nextCursorStart + inner.length;
+        break;
+      }
+      case 'divider': {
+        replacement = '\n---\n';
+        nextCursorStart = start + replacement.length;
+        nextCursorEnd = nextCursorStart;
+        break;
+      }
+    }
+
+    const nextValue = text.slice(0, start) + replacement + afterText;
+    onUpdateNote(note.id, { content: nextValue });
+
+    window.setTimeout(() => {
+      if (!textareaRef.current) return;
+      textareaRef.current.focus();
+      textareaRef.current.setSelectionRange(nextCursorStart, nextCursorEnd);
+    }, 10);
   };
 
   return (
@@ -776,56 +863,84 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           )}
 
           {editorMode === 'write' ? (
-            <div className="space-y-4">
-              {/* Quick Interactive Checklist Strip when editing raw Markdown */}
-              {checklistLines.length > 0 && (
-                <div className="p-3.5 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] space-y-2">
-                  <div className="flex items-center justify-between text-[11px] text-[var(--content-tertiary)]">
-                    <span>Interactive Checklist</span>
-                    <div className="flex items-center gap-2.5">
-                      <span className="font-mono tabular-nums">
-                        {checklistLines.filter(({ line }) => /^\s*[-*]\s*\[[xX]\]/.test(line)).length}/
-                        {checklistLines.length} done
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setEditorMode('blocks')}
-                        className="text-[var(--accent)] hover:underline cursor-pointer"
-                      >
-                        Format view →
-                      </button>
-                    </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    {checklistLines.map(({ line, idx }) => {
-                      const checked = /^\s*[-*]\s*\[[xX]\]/.test(line);
-                      const label = line.replace(/^\s*[-*]\s*\[[ xX]\]\s*/, '');
-                      return (
-                        <label
-                          key={idx}
-                          className="flex items-start gap-2.5 text-[13.5px] cursor-pointer group"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleChecklistLine(idx)}
-                            className="mt-1 rounded border-[var(--border-strong)] accent-[var(--action-approve)] cursor-pointer"
-                          />
-                          <span
-                            className={
-                              checked
-                                ? 'line-through text-[var(--content-tertiary)]'
-                                : 'text-[var(--content-primary)]'
-                            }
-                          >
-                            {label}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
+            <div className="space-y-3">
+              {/* Permanent Zero-Shift Quick Markdown Format Bar */}
+              <div
+                role="toolbar"
+                aria-label="Quick Markdown formatting"
+                className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)]"
+              >
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyQuickFormat('heading')}
+                    title="Insert Heading (##)"
+                    className="h-7 px-2 rounded-md hover:bg-[var(--surface-raised)] text-[11.5px] font-medium text-[var(--content-secondary)] hover:text-[var(--content-primary)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Heading2 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    <span>H2</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyQuickFormat('task')}
+                    title="Insert Checklist Task (- [ ])"
+                    className="h-7 px-2 rounded-md hover:bg-[var(--surface-raised)] text-[11.5px] font-medium text-[var(--content-secondary)] hover:text-[var(--content-primary)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <CheckSquare className="w-3.5 h-3.5 text-[var(--action-approve)]" />
+                    <span>Task</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyQuickFormat('bold')}
+                    title="Bold (**text**)"
+                    className="h-7 px-2 rounded-md hover:bg-[var(--surface-raised)] text-[11.5px] font-medium text-[var(--content-secondary)] hover:text-[var(--content-primary)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Bold className="w-3.5 h-3.5" />
+                    <span>Bold</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyQuickFormat('code')}
+                    title="Inline or Block Code"
+                    className="h-7 px-2 rounded-md hover:bg-[var(--surface-raised)] text-[11.5px] font-medium text-[var(--content-secondary)] hover:text-[var(--content-primary)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Code2 className="w-3.5 h-3.5 text-[#a78bfa]" />
+                    <span>Code</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyQuickFormat('quote')}
+                    title="Insert Quote (>)"
+                    className="h-7 px-2 rounded-md hover:bg-[var(--surface-raised)] text-[11.5px] font-medium text-[var(--content-secondary)] hover:text-[var(--content-primary)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Quote className="w-3.5 h-3.5" />
+                    <span>Quote</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyQuickFormat('divider')}
+                    title="Insert Divider (---)"
+                    className="h-7 px-2 rounded-md hover:bg-[var(--surface-raised)] text-[11.5px] font-medium text-[var(--content-secondary)] hover:text-[var(--content-primary)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-              )}
+
+                <button
+                  type="button"
+                  onClick={() => setEditorMode('blocks')}
+                  className="h-7 px-2.5 rounded-md bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--accent)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Eye className="w-3 h-3" />
+                  <span>Preview Smart View</span>
+                </button>
+              </div>
 
               <GhostSuggestTextarea
                 textareaRef={textareaRef}
@@ -860,7 +975,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                   if (block.kind === 'prose') {
                     const mdLines = parseMarkdownProseLines(block.content, block.startLine);
                     return (
-                      <div key={block.id} className="space-y-1.5">
+                      <div
+                        key={block.id}
+                        onDoubleClick={switchToWriteAndFocus}
+                        title="Double-click anywhere to edit in Write mode"
+                        className="space-y-1.5"
+                      >
                         {mdLines.map((node) => {
                           switch (node.kind) {
                             case 'blank':
@@ -1068,7 +1188,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               )}
 
               <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--content-tertiary)]">
-                <span>Highlight any text to copy or turn into a task</span>
+                <span>Double-click any text to edit · Highlight to copy</span>
                 <button
                   type="button"
                   onClick={switchToWriteAndFocus}

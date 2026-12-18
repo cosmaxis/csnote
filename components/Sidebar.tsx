@@ -16,6 +16,7 @@ import {
   Copy,
   Filter,
   FolderPlus,
+  ArrowUpDown,
 } from 'lucide-react';
 import {
   ALL_CATEGORIES,
@@ -34,6 +35,7 @@ import {
   StarknetLogo,
 } from './BrandIcons';
 import { ContextMenu, ContextMenuState } from './ContextMenu';
+import { PWAInstallButton } from './PwaControls';
 
 interface SidebarProps {
   section: WorkspaceSection;
@@ -51,6 +53,7 @@ interface SidebarProps {
     raw: number;
     pendingInbox: number;
     sealed: number;
+    trashed: number;
     byCategory: Record<NoteCategory, number>;
   };
   topTags: Array<{ tag: string; count: number }>;
@@ -61,6 +64,8 @@ interface SidebarProps {
   onToggleTheme: () => void;
   onOpenCapture: () => void;
   onOpenCommandSearch: () => void;
+  onOpenImportExport: () => void;
+  onPwaInstalled?: () => void;
   onOpenAiSettings: (tab?: 'engine' | 'cli') => void;
   onOpenAccountModal: () => void;
   onDropNoteToCategory: (noteId: string, category: NoteCategory) => void;
@@ -94,6 +99,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleTheme,
   onOpenCapture,
   onOpenCommandSearch,
+  onOpenImportExport,
+  onPwaInstalled,
   onOpenAiSettings,
   onOpenAccountModal,
   onDropNoteToCategory,
@@ -403,6 +410,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {counts.sealed}/{counts.all}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => handlePickSection('trash')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+              section === 'trash'
+                ? 'bg-[var(--surface-raised)] text-[var(--content-primary)] font-medium cosmaxis-edge'
+                : 'text-[var(--content-secondary)] hover:text-[var(--content-primary)] hover:bg-[var(--surface-raised)]/60'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 whitespace-nowrap">
+              <Trash2 className="w-4 h-4 shrink-0 text-[var(--content-tertiary)]" />
+              Trash
+            </span>
+            <span
+              className={`font-mono text-xs tabular-nums ${
+                counts.trashed > 0 ? 'text-[var(--status-danger)] font-medium' : 'text-[var(--content-tertiary)]'
+              }`}
+            >
+              {counts.trashed}
+            </span>
+          </button>
         </div>
 
         {/* Categories (Interactive Drag-and-Drop + Right-Click Targets with Official Icons) */}
@@ -500,8 +529,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </nav>
 
-      {/* Compact Footer: AI Engine/BYOK + Google Account + STRK Meter */}
+      {/* Compact Footer: Backup/PWA + AI Engine + Google Account + STRK Meter */}
       <div className="p-2.5 border-t border-[var(--border-subtle)] space-y-1.5 shrink-0">
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              onOpenImportExport();
+              onCloseMobile();
+            }}
+            className="h-8 px-2.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--content-primary)] flex items-center justify-center gap-1.5 truncate transition-colors cursor-pointer"
+            aria-label="Import and Export Workspace"
+            title="Import Markdown/JSON or Export workspace backup"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+            <span className="truncate">Backup</span>
+          </button>
+          <PWAInstallButton onInstalled={onPwaInstalled} />
+        </div>
+
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
