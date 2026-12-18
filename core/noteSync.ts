@@ -46,9 +46,9 @@ export function sealedRowForDownload<T extends {
   content: string;
   summary: string;
   contentDigest: string | null;
-}>(row: T) {
-  const envelope = canonicalizeSealedContent(row.content);
-  const legacy = !envelope && !row.content.startsWith(ENVELOPE_PREFIX) &&
+}>(row: T, contentAvailable: boolean) {
+  const envelope = contentAvailable ? canonicalizeSealedContent(row.content) : null;
+  const legacy = contentAvailable && !envelope && !row.content.startsWith(ENVELOPE_PREFIX) &&
     Boolean(row.title || row.content || row.summary);
   if (legacy) return { ...row, legacyUnencrypted: true, contentDigest: null };
   return {

@@ -414,7 +414,7 @@ test('a legacy cloud row without ciphertext never replaces a readable local seal
 test('historical plaintext rows are recoverable and are re-uploaded only as ciphertext', async () => {
   const { parseCloudNote, sealedRowForDownload, serializeNoteForCloud } = await import('./noteSync');
   const base = { ...createSeedNotes()[0], sealed: true, contentDigest: null };
-  const legacy = await parseCloudNote(sealedRowForDownload(base), null);
+  const legacy = await parseCloudNote(sealedRowForDownload(base, true), null);
   assert.equal(legacy.security.sealed, true);
   assert.equal(legacy.security.locked, undefined);
   assert.equal(legacy.content, base.content);
@@ -423,9 +423,13 @@ test('historical plaintext rows are recoverable and are re-uploaded only as ciph
   assert.equal(payload.title, '');
   assert.equal(payload.summary, '');
   assert.notEqual(payload.content, base.content);
-  assert.equal((await parseCloudNote(sealedRowForDownload({ ...base, ...payload }), keyPair)).content, base.content);
+  assert.equal((await parseCloudNote(sealedRowForDownload({ ...base, ...payload }, true), keyPair)).content, base.content);
   const missing = { ...base, title: '', content: '', summary: '' };
-  assert.equal((await parseCloudNote(sealedRowForDownload(missing), keyPair)).security.locked, true);
+  assert.equal((await parseCloudNote(sealedRowForDownload(missing, true), keyPair)).security.locked, true);
+  const preview = await parseCloudNote(sealedRowForDownload({ ...base, content: 'Inline preview' }, false), keyPair);
+  assert.equal(preview.security.locked, true);
+  assert.equal(preview.content, '');
+  await assert.rejects(serializeNoteForCloud(preview, keyPair), /valid sealed envelope/);
 });
 
 test('workspace key encryption uses an authenticated, non-extractable wrapping key', async () => {

@@ -104,14 +104,15 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
     // Hydrate any offloaded blobs transparently from R2/S3 or pg_blob_store
     const hydrated = await Promise.all(
       rows.map(async (row) => {
-        if (!row.blobKey || row.blobTier === 'postgres_inline') {
-          return row;
+        if (row.blobTier === 'postgres_inline') {
+          return { row, contentAvailable: true };
         }
+        if (!row.blobKey) return { row, contentAvailable: false };
         try {
           if (row.blobTier === 'r2_s3_object') {
             const r2Body = await getObjectFromR2(row.blobKey);
             if (r2Body !== null) {
-              return { ...row, content: r2Body };
+              return { row: { ...row, content: r2Body }, contentAvailable: true };
             }
           }
           const [blobRow] = await db
@@ -120,16 +121,18 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
             .where(and(eq(blobObjects.blobKey, row.blobKey), eq(blobObjects.ownerUid, uid)))
             .limit(1);
           if (blobRow?.payload) {
-            return { ...row, content: blobRow.payload };
+            return { row: { ...row, content: blobRow.payload }, contentAvailable: true };
           }
         } catch (blobErr) {
           console.error('Blob hydration fallback warning:', blobErr);
         }
-        return row;
+        return { row, contentAvailable: false };
       })
     );
 
-    return hydrated.map((row) => row.sealed ? sealedRowForDownload(row) : row);
+    return hydrated.map(({ row, contentAvailable }) =>
+      row.sealed ? sealedRowForDownload(row, contentAvailable) : row
+    );
   } catch (error) {
     console.error('PostgreSQL listNotesForUid failed:', error);
     throw new Error('Failed to load synced notes. Please try again later.', { cause: error });
