@@ -633,8 +633,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const uid = req.user!.uid;
       const email = req.user!.email ?? '';
       await upsertUserRecord({ uid, email });
-      const rows = await listNotesForUid(uid, 100);
-      res.json({ notes: rows });
+      res.json(await listNotesForUid(uid, 100));
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Failed to load synced notes.';
       res.status(500).json({ error: message });

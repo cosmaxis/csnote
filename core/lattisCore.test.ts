@@ -394,6 +394,16 @@ test('cloud note sync keeps Trash and restore state through hydration and remote
   assert.equal(merged.deletedAt, undefined);
 });
 
+test('expired cloud Trash removes a stale active copy without removing a newer restore', async () => {
+  const { removeExpiredCloudNotes } = await import('./noteSync');
+  const stale = createSeedNotes()[0];
+  const restored = { ...stale, updatedAt: stale.updatedAt + 2000 };
+  const unrelated = { ...stale, id: 'other-note' };
+  const expiredTrash = [{ id: stale.id, updatedAt: stale.updatedAt + 1000 }];
+  assert.deepEqual(removeExpiredCloudNotes([stale, unrelated], expiredTrash), [unrelated]);
+  assert.deepEqual(removeExpiredCloudNotes([restored, unrelated], expiredTrash), [restored, unrelated]);
+});
+
 test('note saves debounce independently and do not overtake an in-flight save of the same note', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const queue = new NoteSaveQueue(1200);

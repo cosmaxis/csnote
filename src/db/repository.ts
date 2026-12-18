@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { and, desc, eq, gt, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, lte, or } from 'drizzle-orm';
 import { sealedRowForDownload } from '../../core/noteSync.ts';
 import { TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
 import { db } from './index.ts';
@@ -80,7 +80,7 @@ export interface PersistedNoteInput {
 export async function listNotesForUid(uid: string, limitCount = 100) {
   try {
     const cutoff = new Date(Date.now() - TRASH_RETENTION_MS);
-    const rows = await db
+    const visibleNotesQuery = db
       .select({
         id: notes.id,
         title: notes.title,
@@ -105,6 +105,12 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
       .where(and(eq(users.uid, uid), or(isNull(notes.deletedAt), gt(notes.deletedAt, cutoff))))
       .orderBy(desc(notes.updatedAt))
       .limit(Math.min(200, Math.max(1, limitCount)));
+    const expiredTrashQuery = db
+      .select({ id: notes.id, deletedAt: notes.deletedAt, updatedAt: notes.updatedAt })
+      .from(notes)
+      .innerJoin(users, eq(notes.userId, users.id))
+      .where(and(eq(users.uid, uid), lte(notes.deletedAt, cutoff)));
+    const [rows, expiredTrash] = await Promise.all([visibleNotesQuery, expiredTrashQuery]);
 
     // Hydrate any offloaded blobs transparently from R2/S3 or pg_blob_store
     const hydrated = await Promise.all(
@@ -135,10 +141,11 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
       })
     );
 
-    return hydrated.map(({ row, contentAvailable }) => {
+    const downloaded = hydrated.map(({ row, contentAvailable }) => {
       const visible = row.sealed ? sealedRowForDownload(row, contentAvailable) : row;
       return noteSyncPayload(visible);
     });
+    return { notes: downloaded, expiredTrash };
   } catch (error) {
     console.error('PostgreSQL listNotesForUid failed:', error);
     throw new Error('Failed to load synced notes. Please try again later.', { cause: error });

@@ -5,6 +5,7 @@ export interface RealtimeSyncCallbacks {
   onStatusChange: (status: 'disconnected' | 'connecting' | 'connected', connectedDevices: number) => void;
   onRemoteNoteUpserted: (note: Record<string, unknown>) => Promise<void>;
   onRemoteNoteDeleted: (noteId: string) => void;
+  onReconnect?: () => void;
   onRemoteBatchAnchored: (batch: StarknetIntegrityBatch) => void;
 }
 
@@ -24,6 +25,7 @@ export class RealtimeSyncClient {
   private pingTimer: number | null = null;
   private attempts = 0;
   private closedManually = false;
+  private hasConnected = false;
   private readonly deviceId: string;
   private readonly callbacks: RealtimeSyncCallbacks;
 
@@ -98,6 +100,8 @@ export class RealtimeSyncClient {
 
           if (msg.type === 'sync:ready') {
             this.callbacks.onStatusChange('connected', Number(msg.connectedDevices || 1));
+            if (this.hasConnected) this.callbacks.onReconnect?.();
+            this.hasConnected = true;
           } else if (msg.type === 'presence:updated') {
             this.callbacks.onStatusChange(
               'connected',

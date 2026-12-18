@@ -17,7 +17,7 @@ import { deleteNoteForUid, listNotesForUid, upsertNoteForUid } from './repositor
 import { notes } from './schema.ts';
 import { createSeedNotes } from '../../core/seedWorkspace.ts';
 import { TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
-import { mergeRemoteNoteIdempotent, parseCloudNote } from '../../core/noteSync.ts';
+import { mergeRemoteNoteIdempotent, parseCloudNote, removeExpiredCloudNotes } from '../../core/noteSync.ts';
 
 test('note IDs are unique within a user, not globally', () => {
   assert.equal(notes.id.primary, false);
@@ -42,31 +42,41 @@ test('PostgreSQL isolates identical seed IDs and persists Trash across reads', {
   const deletedAt = new Date();
   await upsertNoteForUid(alice, aliceEmail, { ...seed, title: 'Alice edited', deletedAt });
   await db.update(notes).set({ trashStateKnown: false }).where(eq(notes.title, 'Alice edited'));
-  const [aliceNote] = await listNotesForUid(alice);
-  const [bobNote] = await listNotesForUid(bob);
+  const { notes: [aliceNote] } = await listNotesForUid(alice);
+  const { notes: [bobNote] } = await listNotesForUid(bob);
   assert.equal(aliceNote.title, 'Alice edited');
   assert.deepEqual(aliceNote.deletedAt, deletedAt);
   assert.equal(bobNote.title, 'Bob');
   assert.equal(bobNote.deletedAt, undefined);
-  const localTrash = { ...createSeedNotes()[0], deletedAt };
+  const localTrash = { ...createSeedNotes()[0], deletedAt: deletedAt.getTime() };
   const migrated = await parseCloudNote(JSON.parse(JSON.stringify(bobNote)), null);
-  assert.equal(mergeRemoteNoteIdempotent([localTrash], migrated)[0].deletedAt, deletedAt);
+  assert.equal(mergeRemoteNoteIdempotent([localTrash], migrated)[0].deletedAt, deletedAt.getTime());
   await upsertNoteForUid(alice, aliceEmail, seed);
-  assert.deepEqual((await listNotesForUid(alice))[0].deletedAt, deletedAt);
+  assert.deepEqual((await listNotesForUid(alice)).notes[0].deletedAt, deletedAt);
   await upsertNoteForUid(alice, aliceEmail, { ...seed, deletedAt: null });
-  const [restored] = await listNotesForUid(alice);
+  const { notes: [restored] } = await listNotesForUid(alice);
   assert.equal(restored.deletedAt, null);
   const remoteRestore = await parseCloudNote(JSON.parse(JSON.stringify(restored)), null);
   assert.equal(mergeRemoteNoteIdempotent([localTrash], remoteRestore)[0].deletedAt, undefined);
-  await upsertNoteForUid(alice, aliceEmail, {
+  const expiredId = `${seed.id}-expired`;
+  const expiredAt = new Date(Date.now() - TRASH_RETENTION_MS - 1000);
+  const expired = await upsertNoteForUid(alice, aliceEmail, {
     ...seed,
-    id: `${seed.id}-expired`,
-    deletedAt: new Date(Date.now() - TRASH_RETENTION_MS - 1000),
+    id: expiredId,
+    deletedAt: expiredAt,
   });
-  assert.deepEqual((await listNotesForUid(alice, 1)).map((note) => note.id), [seed.id]);
+  const limited = await listNotesForUid(alice, 1);
+  assert.deepEqual(limited.notes.map((note) => note.id), [seed.id]);
+  assert.deepEqual(limited.expiredTrash, [{ id: expiredId, deletedAt: expiredAt, updatedAt: expired.updatedAt }]);
+  const staleActive = { ...createSeedNotes()[0], id: expiredId, updatedAt: expiredAt.getTime() - 1000 };
+  assert.deepEqual(removeExpiredCloudNotes([staleActive], limited.expiredTrash.map((row) => ({
+    id: row.id, updatedAt: row.updatedAt.getTime(),
+  }))), []);
   await deleteNoteForUid(alice, seed.id);
-  assert.deepEqual(await listNotesForUid(alice), []);
-  assert.equal((await listNotesForUid(bob))[0].title, 'Bob');
+  assert.deepEqual((await listNotesForUid(alice)).notes, []);
+  const bobDownload = await listNotesForUid(bob);
+  assert.equal(bobDownload.notes[0].title, 'Bob');
+  assert.deepEqual(bobDownload.expiredTrash, []);
 });
 
 test('resolvePgSslConfig disables SSL by default and for disabled/opportunistic values', () => {

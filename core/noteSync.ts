@@ -153,6 +153,13 @@ export async function parseCloudNote(
   return note;
 }
 
+export function removeExpiredCloudNotes(
+  notes: Note[], expiredTrash: { id: string; updatedAt: number }[]
+): Note[] {
+  const expiredAt = new Map(expiredTrash.map(({ id, updatedAt }) => [id, updatedAt]));
+  return notes.filter((note) => note.updatedAt > (expiredAt.get(note.id) ?? -Infinity));
+}
+
 export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note, pendingUpdatedAt?: number): Note[] {
   const idx = currentNotes.findIndex((n) => n.id === remoteNote.id);
   if (idx === -1) return [remoteNote, ...currentNotes];
