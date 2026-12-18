@@ -1,9 +1,9 @@
-import { Note, NoteCategory, StarknetIntegrityBatch } from '../types';
+import { StarknetIntegrityBatch } from '../types';
 import { auth } from './firebase';
 
 export interface RealtimeSyncCallbacks {
   onStatusChange: (status: 'disconnected' | 'connecting' | 'connected', connectedDevices: number) => void;
-  onRemoteNoteUpserted: (note: Note) => void;
+  onRemoteNoteUpserted: (note: Record<string, unknown>) => Promise<void>;
   onRemoteNoteDeleted: (noteId: string) => void;
   onRemoteBatchAnchored: (batch: StarknetIntegrityBatch) => void;
 }
@@ -20,59 +20,6 @@ export function getClientDeviceId(): string {
   } catch {
     return `web_${Math.random().toString(36).slice(2, 10)}`;
   }
-}
-
-/**
- * Pure, idempotent conflict-resolution merge for incoming remote note updates.
- * Keeps the newer edit by `updatedAt` and avoids duplicating existing notes.
- */
-export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note): Note[] {
-  const idx = currentNotes.findIndex((n) => n.id === remoteNote.id);
-  if (idx === -1) {
-    return [remoteNote, ...currentNotes];
-  }
-  const local = currentNotes[idx];
-  if (local.updatedAt > remoteNote.updatedAt) {
-    return currentNotes;
-  }
-  const next = [...currentNotes];
-  next[idx] = {
-    ...local,
-    ...remoteNote,
-    // Preserve local PQ ciphertext envelope if content didn't diverge
-    security:
-      remoteNote.security.contentDigest &&
-      remoteNote.security.contentDigest === local.security.contentDigest
-        ? local.security
-        : remoteNote.security,
-  };
-  return next;
-}
-
-function parseServerNoteRow(data: Record<string, unknown>): Note {
-  const now = Date.now();
-  return {
-    id: String(data.id || `note-${now}`),
-    title: typeof data.title === 'string' ? data.title : '',
-    content: typeof data.content === 'string' ? data.content : '',
-    summary: typeof data.summary === 'string' ? data.summary : '',
-    category: Object.values(NoteCategory).includes(data.category as NoteCategory)
-      ? (data.category as NoteCategory)
-      : NoteCategory.UNCATEGORIZED,
-    tags: Array.isArray(data.tags) ? data.tags.map(String).slice(0, 12) : [],
-    pinned: Boolean(data.pinned),
-    aiStatus:
-      data.aiStatus === 'raw' || data.aiStatus === 'pending_review' || data.aiStatus === 'organized'
-        ? data.aiStatus
-        : 'organized',
-    sortRank: typeof data.sortRank === 'number' ? data.sortRank : undefined,
-    createdAt: data.createdAt ? new Date(String(data.createdAt)).getTime() : now,
-    updatedAt: data.updatedAt ? new Date(String(data.updatedAt)).getTime() : now,
-    security: {
-      sealed: Boolean(data.sealed),
-      contentDigest: typeof data.contentDigest === 'string' ? data.contentDigest : undefined,
-    },
-  };
 }
 
 /**
@@ -148,6 +95,7 @@ export class RealtimeSyncClient {
         }, 25_000);
       };
 
+      let noteEvents = Promise.resolve();
       socket.onmessage = (event) => {
         try {
           const msg = JSON.parse(String(event.data)) as {
@@ -164,9 +112,15 @@ export class RealtimeSyncClient {
               Number(msg.payload?.connectedDevices || 1)
             );
           } else if (msg.type === 'note:upserted' && msg.payload) {
-            this.callbacks.onRemoteNoteUpserted(parseServerNoteRow(msg.payload));
+            const payload = msg.payload;
+            noteEvents = noteEvents.then(async () => {
+              if (this.ws === socket) await this.callbacks.onRemoteNoteUpserted(payload);
+            }).catch(() => {});
           } else if (msg.type === 'note:deleted' && typeof msg.payload?.id === 'string') {
-            this.callbacks.onRemoteNoteDeleted(msg.payload.id);
+            const id = msg.payload.id;
+            noteEvents = noteEvents.then(() => {
+              if (this.ws === socket) this.callbacks.onRemoteNoteDeleted(id);
+            }).catch(() => {});
           } else if (msg.type === 'batch:anchored' && msg.payload) {
             const r = msg.payload;
             this.callbacks.onRemoteBatchAnchored({

@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { and, desc, eq } from 'drizzle-orm';
+import { canonicalizeSealedContent } from '../../core/noteSync.ts';
 import { db } from './index.ts';
 import { blobObjects, notes, otpShares, starknetBatches, users } from './schema.ts';
 import {
@@ -128,7 +129,14 @@ export async function listNotesForUid(uid: string, limitCount = 100) {
       })
     );
 
-    return hydrated;
+    return hydrated.map((row) => row.sealed ? {
+      ...row,
+      title: '',
+      content: canonicalizeSealedContent(row.content) ?? '',
+      summary: '',
+      category: 'Uncategorized',
+      tags: [],
+    } : row);
   } catch (error) {
     console.error('PostgreSQL listNotesForUid failed:', error);
     throw new Error('Failed to load synced notes. Please try again later.', { cause: error });
@@ -143,7 +151,7 @@ export async function upsertNoteForUid(
   try {
     const userRow = await upsertUserRecord({ uid, email });
     const safeId = note.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-    const fullContent = String(note.content || '').slice(0, 200000);
+    const fullContent = note.sealed ? note.content : String(note.content || '').slice(0, 200000);
     const byteLength = Buffer.byteLength(fullContent, 'utf8');
 
     let inlineContent = fullContent;
@@ -156,7 +164,7 @@ export async function upsertNoteForUid(
       blobKey = upload.blobKey;
       blobTier = upload.storedInR2 ? 'r2_s3_object' : 'pg_blob_store';
       // Keep a compact searchable preview in the hot PostgreSQL row
-      inlineContent = fullContent.slice(0, 1200);
+      inlineContent = note.sealed ? '' : fullContent.slice(0, 1200);
 
       await db
         .insert(blobObjects)

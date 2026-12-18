@@ -11,7 +11,7 @@ interface CaptureModalProps {
     content: string;
     queueForAi: boolean;
     sealImmediately: boolean;
-  }) => void;
+  }) => Promise<boolean>;
   sessionKeyActive: boolean;
   aiEnabled: boolean;
   allNotes: Note[];
@@ -30,6 +30,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
   const [queueForAi, setQueueForAi] = useState(aiEnabled);
   const [sealImmediately, setSealImmediately] = useState(true);
   const [validationError, setValidationError] = useState('');
+  const [saving, setSaving] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -45,8 +46,9 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
 
   if (!open) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const trimmedContent = content.trim();
     const trimmedTitle = title.trim();
 
@@ -55,12 +57,21 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
       return;
     }
 
-    onSubmit({
-      title: trimmedTitle,
-      content: trimmedContent,
-      queueForAi: aiEnabled && queueForAi,
-      sealImmediately,
-    });
+    setSaving(true);
+    try {
+      const saved = await onSubmit({
+        title: trimmedTitle,
+        content: trimmedContent,
+        queueForAi: aiEnabled && queueForAi,
+        sealImmediately,
+      });
+      if (!saved) {
+        setValidationError('Could not seal this note. Nothing was saved or synced.');
+        return;
+      }
+    } finally {
+      setSaving(false);
+    }
 
     setTitle('');
     setContent('');
@@ -200,6 +211,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
             </button>
             <button
               type="submit"
+              disabled={saving}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 stroke-[2.25]" />

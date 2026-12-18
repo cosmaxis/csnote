@@ -320,7 +320,7 @@ test('SlidingWindowRateLimiter enforces limits and recovers after window expiry'
 });
 
 test('mergeRemoteNoteIdempotent prevents duplicates and keeps newer local edits', async () => {
-  const { mergeRemoteNoteIdempotent } = await import('../services/realtimeSync');
+  const { mergeRemoteNoteIdempotent } = await import('./noteSync');
   const base = createSeedNotes()[0];
   const newerRemote: Note = { ...base, title: 'Updated Remote', updatedAt: base.updatedAt + 5000 };
   const olderRemote: Note = { ...base, title: 'Stale Remote', updatedAt: base.updatedAt - 5000 };
@@ -341,6 +341,72 @@ test('mergeRemoteNoteIdempotent prevents duplicates and keeps newer local edits'
   assert.equal(afterInsert.length, 2);
   const afterDuplicate = mergeRemoteNoteIdempotent(afterInsert, brandNew);
   assert.equal(afterDuplicate.length, 2);
+});
+
+test('sealed cloud sync persists the full PQ envelope, including edits, without plaintext', async () => {
+  const { canonicalizeSealedContent, parseCloudNote, serializeNoteForCloud } = await import('./noteSync');
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const base: Note = {
+    ...createSeedNotes()[0],
+    title: 'Private title marker',
+    content: 'Private note body marker '.repeat(20_000),
+    summary: 'Private summary marker',
+  };
+  const unsealed = await serializeNoteForCloud({ ...base, security: { sealed: false } }, null);
+  assert.equal(unsealed.content, base.content);
+  const note = {
+    ...base,
+    security: await sealNoteWithPqVault(base, keyPair),
+    summary: 'Edited private summary marker',
+  };
+  const payload = await serializeNoteForCloud(note, keyPair);
+  const wire = JSON.stringify(payload);
+  for (const value of [note.title, 'Private note body marker', base.summary, note.summary]) {
+    assert.ok(!wire.includes(value));
+  }
+  const stored = canonicalizeSealedContent(payload.content);
+  assert.ok(stored && stored.length > 200_000);
+  const row = { ...payload, id: note.id, content: stored };
+  const restored = await parseCloudNote(row, keyPair);
+  assert.equal(restored.security.sealed, true);
+  assert.equal(restored.security.locked, undefined);
+  assert.equal(restored.title, note.title);
+  assert.equal(restored.content, note.content);
+  assert.equal(restored.summary, note.summary);
+  assert.deepEqual(restored.tags, note.tags);
+  assert.notEqual(restored.security.contentDigest, note.security.contentDigest);
+
+  const otherKey = await generatePqWorkspaceKeyPair();
+  const locked = await parseCloudNote(row, otherKey);
+  assert.equal(locked.security.locked, true);
+  assert.equal(locked.content, '');
+  assert.equal(locked.security.cipherPayload, restored.security.cipherPayload);
+  assert.equal(canonicalizeSealedContent(note.content), null);
+  await assert.rejects(serializeNoteForCloud(note, null), /workspace key is unavailable/);
+});
+
+test('a legacy cloud row without ciphertext never replaces a readable local sealed note', async () => {
+  const { mergeRemoteNoteIdempotent, parseCloudNote } = await import('./noteSync');
+  const base = createSeedNotes()[0];
+  const local = { ...base, security: { sealed: true } };
+  const legacy = await parseCloudNote({
+    ...base, sealed: true, updatedAt: new Date(base.updatedAt + 1000).toISOString(),
+  }, null);
+  assert.equal(legacy.security.locked, true);
+  assert.equal(legacy.content, '');
+  assert.equal(mergeRemoteNoteIdempotent([local], legacy)[0].content, local.content);
+});
+
+test('workspace key encryption uses an authenticated, non-extractable wrapping key', async () => {
+  const { encryptWorkspaceKeyPair, decryptWorkspaceKeyPair } = await import('../services/pqKeyStorage');
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const record = await encryptWorkspaceKeyPair(keyPair);
+  assert.equal(record.key.extractable, false);
+  assert.equal(record.iv.length, 12);
+  assert.deepEqual(await decryptWorkspaceKeyPair(record), keyPair);
+  const tampered = new Uint8Array(record.ciphertext.slice(0));
+  tampered[0] ^= 1;
+  await assert.rejects(decryptWorkspaceKeyPair({ ...record, ciphertext: tampered.buffer }));
 });
 
 test('buildWorkspaceMemoryDigest groups timeline by day, computes 7-day pulse, and selects resume anchor', async () => {
@@ -474,7 +540,6 @@ test('workspacePortability exports & imports JSON and Markdown while excluding t
   assert.ok(importedSingle.tags.includes('security'));
   assert.ok(importedSingle.tags.includes('ops'));
 });
-
 
 
 

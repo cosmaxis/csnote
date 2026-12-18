@@ -1,0 +1,146 @@
+import { Note, NoteCategory, NoteSecurityMeta, PqKeyPairMeta } from '../types';
+import { computeCanonicalNoteDigest, sealNoteWithPqVault, unsealNoteWithPqVault } from './pqVault';
+
+const ENVELOPE_PREFIX = 'lattis-pq-v1:';
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function readEnvelope(data: Record<string, unknown>): NoteSecurityMeta | null {
+  const { cipherPayload, ivBase64, kemCiphertext, kemKeyId, merkleBatchId, sealedAt } = data;
+  if (
+    typeof cipherPayload !== 'string' || cipherPayload.length < 24 ||
+    cipherPayload.length % 4 !== 0 || !BASE64.test(cipherPayload) ||
+    typeof ivBase64 !== 'string' || ivBase64.length !== 16 || !BASE64.test(ivBase64) ||
+    typeof kemCiphertext !== 'string' ||
+    !/^mlkem768\.(?:fips203\.[A-Za-z0-9+/]{1451}=|v1\.[a-f0-9]+\.[a-f0-9]+)$/i.test(kemCiphertext) ||
+    typeof kemKeyId !== 'string' || !/^[\w-]{1,128}$/.test(kemKeyId)
+  ) return null;
+
+  return {
+    sealed: true,
+    cipherPayload,
+    ivBase64,
+    kemCiphertext,
+    kemKeyId,
+    merkleBatchId: typeof merkleBatchId === 'string' ? merkleBatchId : undefined,
+    sealedAt: typeof sealedAt === 'number' ? sealedAt : undefined,
+  };
+}
+
+export function decodeSealedNote(content: unknown): NoteSecurityMeta | null {
+  if (typeof content !== 'string' || !content.startsWith(ENVELOPE_PREFIX)) return null;
+  try {
+    const envelope = JSON.parse(content.slice(ENVELOPE_PREFIX.length));
+    return envelope && typeof envelope === 'object' ? readEnvelope(envelope) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function canonicalizeSealedContent(content: unknown): string | null {
+  const envelope = decodeSealedNote(content);
+  return envelope ? ENVELOPE_PREFIX + JSON.stringify(envelope) : null;
+}
+
+export async function serializeNoteForCloud(note: Note, keyPair: PqKeyPairMeta | null) {
+  const { sealed, locked } = note.security;
+  let security = note.security;
+  let content = note.content;
+  if (sealed) {
+    if (!locked && (!readEnvelope({ ...security }) ||
+      security.contentDigest !== await computeCanonicalNoteDigest(note))) {
+      if (!keyPair) throw new Error('The workspace key is unavailable.');
+      security = await sealNoteWithPqVault(note, keyPair);
+    }
+    const envelope = readEnvelope({ ...security });
+    if (!envelope) throw new Error('Note does not have a valid sealed envelope.');
+    content = ENVELOPE_PREFIX + JSON.stringify(envelope);
+  }
+
+  return {
+    title: sealed ? '' : note.title,
+    content,
+    summary: sealed ? '' : note.summary,
+    category: sealed ? NoteCategory.UNCATEGORIZED : note.category,
+    tags: sealed ? [] : note.tags,
+    pinned: note.pinned,
+    aiStatus: note.aiStatus,
+    sortRank: note.sortRank ?? null,
+    sealed,
+    contentDigest: security.contentDigest ?? null,
+  };
+}
+
+export async function parseCloudNote(
+  data: Record<string, unknown>, keyPair: PqKeyPairMeta | null
+): Promise<Note> {
+  const now = Date.now();
+  const sealed = Boolean(data.sealed);
+  const envelope = sealed ? decodeSealedNote(data.content) : null;
+  const note: Note = {
+    id: String(data.id || `note-${now}`),
+    title: sealed ? 'Locked note' : typeof data.title === 'string' ? data.title : '',
+    content: !sealed && typeof data.content === 'string' ? data.content : '',
+    summary: !sealed && typeof data.summary === 'string' ? data.summary : '',
+    category: !sealed && Object.values(NoteCategory).includes(data.category as NoteCategory)
+      ? data.category as NoteCategory
+      : NoteCategory.UNCATEGORIZED,
+    tags: !sealed && Array.isArray(data.tags) ? data.tags.map(String).slice(0, 12) : [],
+    pinned: Boolean(data.pinned),
+    aiStatus:
+      data.aiStatus === 'raw' || data.aiStatus === 'pending_review' || data.aiStatus === 'organized'
+        ? data.aiStatus
+        : 'organized',
+    sortRank: typeof data.sortRank === 'number' ? data.sortRank : undefined,
+    createdAt: data.createdAt ? new Date(String(data.createdAt)).getTime() : now,
+    updatedAt: data.updatedAt ? new Date(String(data.updatedAt)).getTime() : now,
+    security: {
+      ...envelope,
+      sealed,
+      locked: sealed || undefined,
+      contentDigest: typeof data.contentDigest === 'string' ? data.contentDigest : undefined,
+    },
+  };
+  if (envelope && keyPair) {
+    try {
+      const clear = await unsealNoteWithPqVault(envelope, keyPair);
+      return {
+        ...note,
+        title: clear.title,
+        content: clear.content,
+        summary: clear.summary,
+        tags: clear.tags,
+        category: Object.values(NoteCategory).includes(clear.category as NoteCategory)
+          ? clear.category as NoteCategory
+          : NoteCategory.UNCATEGORIZED,
+        security: { ...note.security, locked: undefined },
+      };
+    } catch {
+      // A different device's key cannot decrypt this note.
+    }
+  }
+  return note;
+}
+
+export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note): Note[] {
+  const idx = currentNotes.findIndex((n) => n.id === remoteNote.id);
+  if (idx === -1) return [remoteNote, ...currentNotes];
+  const local = currentNotes[idx];
+  if (local.updatedAt > remoteNote.updatedAt) return currentNotes;
+  const keepLocalContent = remoteNote.security.locked && !local.security.locked &&
+    local.security.sealed &&
+    (!remoteNote.security.cipherPayload ||
+      (!!local.security.contentDigest &&
+        local.security.contentDigest === remoteNote.security.contentDigest));
+  const next = [...currentNotes];
+  next[idx] = keepLocalContent ? {
+    ...remoteNote,
+    title: local.title,
+    content: local.content,
+    summary: local.summary,
+    category: local.category,
+    tags: local.tags,
+    security: local.security,
+    deletedAt: local.deletedAt,
+  } : { ...local, ...remoteNote };
+  return next;
+}

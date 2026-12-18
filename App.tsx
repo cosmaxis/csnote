@@ -40,10 +40,11 @@ import { LattisSearchEngine } from './core/lattisSearch';
 import {
   buildStarknetMerkleBatch,
   generatePqWorkspaceKeyPair,
-  isFips203KeyPair,
   sealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
 } from './core/pqVault';
+import { mergeRemoteNoteIdempotent, parseCloudNote } from './core/noteSync';
+import { loadWorkspaceKeyPair, storeWorkspaceKeyPair } from './services/pqKeyStorage';
 import {
   createSeedNotes,
   createSeedProposals,
@@ -60,7 +61,7 @@ import {
   signInWithGoogleAccount,
   signOutAccount,
   subscribeAuthState,
-  syncNoteToFirestore,
+  syncNoteToCloud,
 } from './services/firebase';
 import {
   connectSepoliaBrowserWallet,
@@ -73,7 +74,6 @@ import {
 } from './services/starknetSepolia';
 import {
   getClientDeviceId,
-  mergeRemoteNoteIdempotent,
   RealtimeSyncClient,
 } from './services/realtimeSync';
 import { Sidebar, CosmaxisMark } from './components/Sidebar';
@@ -100,7 +100,6 @@ const TRASH_RETENTION_MS = 30 * 86_400_000;
 const STORAGE_KEYS = {
   notes: 'cosmaxis-lattis-notes-v1',
   proposals: 'cosmaxis-lattis-proposals-v1',
-  keypair: 'cosmaxis-lattis-pq-key-v1',
   batches: 'cosmaxis-lattis-starknet-batches-v1',
   wallet: 'cosmaxis-lattis-strk-wallet-v1',
   theme: 'cosmaxis-lattis-theme-v1',
@@ -179,9 +178,8 @@ function LattisWorkspaceApp() {
   const [batches, setBatches] = useState<StarknetIntegrityBatch[]>(() =>
     loadJson(STORAGE_KEYS.batches, () => [])
   );
-  const [keyPair, setKeyPair] = useState<PqKeyPairMeta | null>(() =>
-    loadJson<PqKeyPairMeta | null>(STORAGE_KEYS.keypair, () => null)
-  );
+  const [keyPair, setKeyPair] = useState<PqKeyPairMeta | null>(null);
+  const rotatingKeyRef = useRef(false);
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.theme);
@@ -259,7 +257,7 @@ function LattisWorkspaceApp() {
   const [activeShares, setActiveShares] = useState<OtpShareRecord[]>(() =>
     loadLocalOtpShares()
   );
-  const syncTimerRef = useRef<number | null>(null);
+  const syncTimersRef = useRef(new Map<string, number>());
 
   // Async action states
   const [analyzingNoteIds, setAnalyzingNoteIds] = useState<Set<string>>(new Set());
@@ -431,12 +429,17 @@ function LattisWorkspaceApp() {
     }
   }, [aiConfig.enabled, aiConfig.provider, aiConfig.model, aiConfig.customBaseUrl, aiConfig.byokKey]);
 
-  // Initialize or auto-upgrade to REAL NIST FIPS 203 ML-KEM-768 + FIPS 205 SLH-DSA keypair
   useEffect(() => {
-    if (!isFips203KeyPair(keyPair)) {
-      generatePqWorkspaceKeyPair().then((kp) => setKeyPair(kp));
-    }
-  }, [keyPair]);
+    let active = true;
+    loadWorkspaceKeyPair()
+      .then((storedKeyPair) => {
+        if (active) setKeyPair(storedKeyPair);
+      })
+      .catch(() => {
+        if (active) showToast('Could not open secure workspace key storage. The PQ Vault is unavailable.');
+      });
+    return () => { active = false; };
+  }, [showToast]);
 
   // Fetch live Starknet Sepolia Testnet block height when visiting PQ Vault
   const refreshSepoliaStatus = useCallback(async (force = false) => {
@@ -459,7 +462,9 @@ function LattisWorkspaceApp() {
 
   // Firebase Auth listener + PostgreSQL hydration + Real-Time WebSocket Sync
   useEffect(() => {
+    let authRevision = 0;
     const unsub = subscribeAuthState(async (user) => {
+      const revision = ++authRevision;
       if (!user) {
         realtimeClientRef.current?.stop();
         realtimeClientRef.current = null;
@@ -488,8 +493,11 @@ function LattisWorkspaceApp() {
             );
           }
         },
-        onRemoteNoteUpserted: (remoteNote) => {
-          setNotes((prev) => mergeRemoteNoteIdempotent(prev, remoteNote));
+        onRemoteNoteUpserted: async (row) => {
+          const remoteNote = await parseCloudNote(row, keyPair);
+          if (revision === authRevision) {
+            setNotes((prev) => mergeRemoteNoteIdempotent(prev, remoteNote));
+          }
         },
         onRemoteNoteDeleted: (deletedId) => {
           setNotes((prev) => prev.filter((n) => n.id !== deletedId));
@@ -509,23 +517,14 @@ function LattisWorkspaceApp() {
           keyPair?.publicKeyFingerprint || 'pending-pq-key'
         );
         const [cloudNotes, cloudShares, cloudBatches] = await Promise.all([
-          loadUserSyncedNotes(user.uid),
+          loadUserSyncedNotes(user.uid, keyPair),
           listUserOtpShares(user.uid),
           loadPersistedStarknetBatches().catch(() => [] as StarknetIntegrityBatch[]),
         ]);
 
+        if (revision !== authRevision) return;
         if (cloudNotes.length > 0) {
-          setNotes((localNotes) => {
-            const merged = new Map<string, Note>();
-            localNotes.forEach((n) => merged.set(n.id, n));
-            cloudNotes.forEach((cn) => {
-              const existing = merged.get(cn.id);
-              if (!existing || cn.updatedAt > existing.updatedAt) {
-                merged.set(cn.id, cn);
-              }
-            });
-            return Array.from(merged.values());
-          });
+          setNotes((localNotes) => cloudNotes.reduce(mergeRemoteNoteIdempotent, localNotes));
         }
 
         if (cloudBatches.length > 0) {
@@ -547,11 +546,13 @@ function LattisWorkspaceApp() {
           prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
         );
       } catch {
+        if (revision !== authRevision) return;
         setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
       }
     });
 
     return () => {
+      authRevision++;
       unsub();
       realtimeClientRef.current?.stop();
     };
@@ -590,23 +591,16 @@ function LattisWorkspaceApp() {
     }
   }, [batches]);
 
-  useEffect(() => {
-    if (!keyPair) return;
-    try {
-      localStorage.setItem(STORAGE_KEYS.keypair, JSON.stringify(keyPair));
-    } catch {
-      // ignore
-    }
-  }, [keyPair]);
-
   // Debounced cloud sync helper for signed-in Google users (>= 1.2s debounce)
   const scheduleCloudNoteSync = useCallback(
     (note: Note) => {
-      if (!account?.emailVerified) return;
-      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = window.setTimeout(() => {
+      if (!account?.emailVerified || note.security.locked) return;
+      const priorTimer = syncTimersRef.current.get(note.id);
+      if (priorTimer !== undefined) window.clearTimeout(priorTimer);
+      const timer = window.setTimeout(() => {
+        syncTimersRef.current.delete(note.id);
         setAccount((prev) => (prev ? { ...prev, syncStatus: 'syncing' } : null));
-        syncNoteToFirestore(account.uid, note, deviceIdRef.current)
+        syncNoteToCloud(account.uid, note, keyPair, deviceIdRef.current)
           .then(() => {
             setAccount((prev) =>
               prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
@@ -616,21 +610,23 @@ function LattisWorkspaceApp() {
             setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
           });
       }, 1200);
+      syncTimersRef.current.set(note.id, timer);
     },
-    [account]
+    [account, keyPair]
   );
 
   const handleSyncAllToCloud = async () => {
     if (!account?.emailVerified) return;
     setAccount((prev) => (prev ? { ...prev, syncStatus: 'syncing' } : null));
     try {
-      for (const note of notes.slice(0, 50)) {
-        await syncNoteToFirestore(account.uid, note);
+      const syncableNotes = notes.filter((note) => !note.security.locked).slice(0, 50);
+      for (const note of syncableNotes) {
+        await syncNoteToCloud(account.uid, note, keyPair, deviceIdRef.current);
       }
       setAccount((prev) =>
         prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
       );
-      showToast(`Synced ${Math.min(notes.length, 50)} notes to cloud workspace`);
+      showToast(`Synced ${syncableNotes.length} notes to cloud workspace`);
     } catch {
       setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
       showToast('Cloud sync failed. Please check your connection and try again.');
@@ -851,6 +847,7 @@ function LattisWorkspaceApp() {
 
   const handleAnalyzeSingleNote = useCallback(
     async (note: Note, quiet = false, instruction?: string): Promise<boolean> => {
+      if (note.security.locked) return false;
       const guardErr = checkSessionCanSpend(0.004);
       if (guardErr) {
         setScanError(guardErr);
@@ -985,7 +982,7 @@ function LattisWorkspaceApp() {
 
   const handleScanRawNotes = async () => {
     const rawList = activeNotes.filter(
-      (n) => n.aiStatus === 'raw' || n.category === NoteCategory.UNCATEGORIZED
+      (n) => !n.security.locked && (n.aiStatus === 'raw' || n.category === NoteCategory.UNCATEGORIZED)
     );
     if (rawList.length === 0) return;
 
@@ -1031,12 +1028,13 @@ function LattisWorkspaceApp() {
       security: { sealed: false },
     };
 
-    if (sealImmediately && keyPair) {
+    if (sealImmediately) {
       try {
+        if (!keyPair) throw new Error('The workspace key is unavailable.');
         const security = await sealNoteWithPqVault(newNote, keyPair);
         newNote = { ...newNote, security };
       } catch {
-        // Proceed unsealed if Web Crypto throws
+        return false;
       }
     }
 
@@ -1058,13 +1056,14 @@ function LattisWorkspaceApp() {
           : 'Saved draft locally'
       );
     }
+    return true;
   };
 
   const handleUpdateNote = useCallback(
     (id: string, patch: Partial<Note>) => {
       setNotes((prev) =>
         prev.map((n) => {
-          if (n.id !== id) return n;
+          if (n.id !== id || n.security.locked) return n;
           const updated: Note = {
             ...n,
             ...patch,
@@ -1333,7 +1332,7 @@ function LattisWorkspaceApp() {
   const handleDropNoteToSeal = useCallback(
     async (noteId: string) => {
       const target = notes.find((n) => n.id === noteId);
-      if (!target || !keyPair) return;
+      if (!target || target.security.locked || !keyPair) return;
       const security = await sealNoteWithPqVault(target, keyPair);
       handleUpdateNote(noteId, { security });
       showToast(`Sealed "${target.title || 'Note'}" with ML-KEM-768`);
@@ -1447,7 +1446,7 @@ function LattisWorkspaceApp() {
       setNotes((prevNotes) =>
         prevNotes.map((n) => {
           const prop = byNoteId.get(n.id);
-          if (!prop) return n;
+          if (!prop || n.security.locked) return n;
 
           previousNotes[n.id] = {
             title: n.title,
@@ -1531,12 +1530,14 @@ function LattisWorkspaceApp() {
     setNotes((prev) =>
       prev.map((n) => {
         const snap = previousNotes[n.id];
-        if (!snap) return n;
-        return {
+        if (!snap || n.security.locked) return n;
+        const updated = {
           ...n,
           ...snap,
           updatedAt: Date.now(),
         };
+        scheduleCloudNoteSync(updated);
+        return updated;
       })
     );
     setProposals((prev) =>
@@ -1548,13 +1549,11 @@ function LattisWorkspaceApp() {
 
   // Post-Quantum Vault & Starknet Merkle Handlers
   const handleSealSingleNote = async (note: Note) => {
-    if (!keyPair) return;
+    if (!keyPair || note.security.locked) return;
     setIsSealingNoteId(note.id);
     try {
       const security = await sealNoteWithPqVault(note, keyPair);
-      setNotes((prev) =>
-        prev.map((n) => (n.id === note.id ? { ...n, security } : n))
-      );
+      handleUpdateNote(note.id, { security });
       showToast('Note sealed locally with ML-KEM-768 + AES-256-GCM');
     } finally {
       setIsSealingNoteId(null);
@@ -1562,38 +1561,46 @@ function LattisWorkspaceApp() {
   };
 
   const handleSealAllNotes = async () => {
-    if (!keyPair || activeNotes.length === 0) return;
+    const sealableNotes = activeNotes.filter((note) => !note.security.locked);
+    if (!keyPair || sealableNotes.length === 0) return;
     setIsSealingAll(true);
     try {
-      const updated = await Promise.all(
-        notes.map(async (n) =>
-          n.deletedAt
-            ? n
-            : {
-                ...n,
-                security: await sealNoteWithPqVault(n, keyPair),
-              }
-        )
+      const sealed = await Promise.all(
+        sealableNotes.map(async (note) => ({
+          id: note.id,
+          security: await sealNoteWithPqVault(note, keyPair),
+        }))
       );
-      setNotes(updated);
-      showToast(`Sealed all ${activeNotes.length} notes with ML-KEM-768 + AES-256-GCM`);
+      sealed.forEach(({ id, security }) => handleUpdateNote(id, { security }));
+      showToast(`Sealed ${sealed.length} notes with ML-KEM-768 + AES-256-GCM`);
     } finally {
       setIsSealingAll(false);
     }
   };
 
   const handleRotateKeyPair = async () => {
-    const freshKey = await generatePqWorkspaceKeyPair();
-    setKeyPair(freshKey);
-    const rewrapped = await Promise.all(
-      notes.map(async (n) =>
-        n.security.sealed
-          ? { ...n, security: await sealNoteWithPqVault(n, freshKey) }
-          : n
-      )
-    );
-    setNotes(rewrapped);
-    showToast(`Rotated ML-KEM-768 keypair to ${freshKey.keyId}`);
+    if (!keyPair || rotatingKeyRef.current) return;
+    rotatingKeyRef.current = true;
+    try {
+      const freshKey = await generatePqWorkspaceKeyPair();
+      const rewrapped = await Promise.all(
+        notes.filter((n) => n.security.sealed && !n.security.locked).map(async (n) => ({
+          ...n,
+          security: await sealNoteWithPqVault(n, freshKey),
+          updatedAt: Date.now(),
+        }))
+      );
+      await storeWorkspaceKeyPair(freshKey);
+      const updated = new Map(rewrapped.map((n) => [n.id, n]));
+      setNotes((prev) => prev.map((n) => updated.get(n.id) ?? n));
+      setKeyPair(freshKey);
+      rewrapped.forEach(scheduleCloudNoteSync);
+      showToast(`Rotated ML-KEM-768 keypair to ${freshKey.keyId}`);
+    } catch {
+      showToast('Could not rotate the workspace key. The existing key was kept.');
+    } finally {
+      rotatingKeyRef.current = false;
+    }
   };
 
   const handleConnectSepoliaWallet = async () => {
@@ -2041,7 +2048,14 @@ function LattisWorkspaceApp() {
                   mobileShowEditor ? 'flex' : 'hidden md:flex'
                 } flex-1 min-w-0 h-full flex-col`}
               >
-                <NoteEditor
+                {selectedNote?.security.locked ? (
+                  <div className="p-6 text-sm">
+                    <button className="mb-4 underline md:hidden" onClick={() => setMobileShowEditor(false)}>
+                      Back to notes
+                    </button>
+                    <p>This sealed note cannot be decrypted on this device. Open it on the device that sealed it.</p>
+                  </div>
+                ) : <NoteEditor
                   note={selectedNote}
                   allNotes={activeNotes}
                   aiEnabled={aiConfig.enabled}
@@ -2073,7 +2087,7 @@ function LattisWorkspaceApp() {
                   onShowToast={showToast}
                   onBackMobile={() => setMobileShowEditor(false)}
                   onOpenCapture={() => setCaptureOpen(true)}
-                />
+                />}
               </div>
             </>
           )}
@@ -2251,7 +2265,7 @@ function LattisWorkspaceApp() {
       <CaptureModal
         open={captureOpen}
         onClose={() => setCaptureOpen(false)}
-        onSubmit={(payload) => void handleCreateNote(payload)}
+        onSubmit={handleCreateNote}
         sessionKeyActive={wallet.sessionKey.active}
         aiEnabled={aiConfig.enabled}
         allNotes={activeNotes}
