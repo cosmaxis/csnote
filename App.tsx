@@ -448,10 +448,7 @@ function LattisWorkspaceApp() {
   }, [showToast]);
 
   const showStaleWorkspaceKeyNotice = useCallback(() => {
-    showToast('The workspace key changed in another tab. Reload this tab to resume sealing and syncing.', 'warning', {
-      label: 'Reload',
-      onClick: () => window.location.reload(),
-    });
+    showToast('The workspace key changed in another tab. Copy any unsaved draft before reloading to resume sealing and syncing sealed notes.', 'warning');
   }, [showToast]);
 
   useEffect(() => {
