@@ -105,6 +105,14 @@ import { TrashView } from './components/TrashView';
 import { ImportExportModal } from './components/ImportExportModal';
 import { OfflineIndicator } from './components/PwaControls';
 import { ImportedNoteDraft } from './core/workspacePortability';
+import {
+  createIndexedDbWorkspaceBackend,
+  loadAndMigrateWorkspace,
+  mergePreHydrationNotes,
+  readLegacyWorkspaceValue,
+  WorkspaceKey,
+  WorkspacePersistenceQueue,
+} from './services/workspaceStorage';
 
 
 const STORAGE_KEYS = {
@@ -183,18 +191,18 @@ class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundary
 
 function LattisWorkspaceApp() {
   const [notes, setNotes] = useState<Note[]>(() => {
-    const loaded = loadJson(STORAGE_KEYS.notes, createWelcomeNotes);
+    const loaded = readLegacyWorkspaceValue(getLocalStorage(), 'notes', createWelcomeNotes);
     const cutoff = Date.now() - TRASH_RETENTION_MS;
     return loaded.filter((n) => !n.deletedAt || n.deletedAt > cutoff);
   });
   const [proposals, setProposals] = useState<AiReviewProposal[]>(() =>
-    loadJson(STORAGE_KEYS.proposals, () => [])
+    readLegacyWorkspaceValue(getLocalStorage(), 'proposals', () => [])
   );
   const [wallet, setWallet] = useState<StrkWalletState>(() =>
-    loadJson(STORAGE_KEYS.wallet, createInitialStrkWallet)
+    readLegacyWorkspaceValue(getLocalStorage(), 'wallet', createInitialStrkWallet)
   );
   const [batches, setBatches] = useState<StarknetIntegrityBatch[]>(() =>
-    loadJson(STORAGE_KEYS.batches, () => [])
+    readLegacyWorkspaceValue(getLocalStorage(), 'batches', () => [])
   );
   const [keyPair, setKeyPair] = useState<PqKeyPairMeta | null>(null);
   const rotatingKeyRef = useRef(false);
@@ -421,6 +429,148 @@ function LattisWorkspaceApp() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  // IndexedDB workspace persistence (Issue #15): migrate legacy localStorage once on mount
+  // and debounce serialized writes instead of blocking keystrokes on 5 MB localStorage.
+  const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
+  const [unreadStorageKeys, setUnreadStorageKeys] = useState<WorkspaceKey[]>([]);
+  const [hydrationAttempt, setHydrationAttempt] = useState(0);
+  const workspaceHydratedRef = useRef(false);
+  const initialNotesRef = useRef(notes);
+  const initialProposalsRef = useRef(proposals);
+  const initialWalletRef = useRef(wallet);
+  const initialBatchesRef = useRef(batches);
+  const proposalsRef = useRef(proposals);
+  const walletRef = useRef(wallet);
+  const batchesRef = useRef(batches);
+  const preHydrationMutatedIdsRef = useRef<Set<string>>(new Set());
+  const preHydrationDeletedIdsRef = useRef<Set<string>>(new Set());
+  const preHydrationDirtyKeysRef = useRef<Set<WorkspaceKey>>(new Set());
+  const loadedSnapshotRef = useRef<{
+    notes: Note[] | null;
+    proposals: AiReviewProposal[] | null;
+    wallet: StrkWalletState | null;
+    batches: StarknetIntegrityBatch[] | null;
+  }>({ notes: null, proposals: null, wallet: null, batches: null });
+
+  const [workspaceStorage] = useState(() => {
+    const idb = createIndexedDbWorkspaceBackend();
+    const queue = new WorkspacePersistenceQueue(
+      idb,
+      getLocalStorage(),
+      150,
+      (key) => {
+        if (key === 'notes' && !storageWarningShownRef.current) {
+          storageWarningShownRef.current = true;
+          showToast(
+            'This browser is out of storage space, so new changes are not being saved on this device. Export your workspace or free up space.',
+            'danger'
+          );
+        }
+      },
+      (key) => {
+        if (key === 'notes') {
+          storageWarningShownRef.current = false;
+        }
+      }
+    );
+    return { idb, queue };
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    setUnreadStorageKeys([]);
+    void loadAndMigrateWorkspace({
+      idb: workspaceStorage.idb,
+      legacyStorage: getLocalStorage(),
+      fallbacks: {
+        notes: createWelcomeNotes,
+        proposals: () => [],
+        batches: () => [],
+        wallet: createInitialStrkWallet,
+      },
+    }).then((result) => {
+      if (cancelled) return;
+      workspaceStorage.queue.setKeyBackends(result.keyBackends);
+      const unreadSet = new Set(result.unreadKeys);
+
+      if (!unreadSet.has('notes')) {
+        const cutoff = Date.now() - TRASH_RETENTION_MS;
+        const persistedNotes = result.snapshot.notes.filter((n) => !n.deletedAt || n.deletedAt > cutoff);
+        const expiredTrashRemoved = persistedNotes.length !== result.snapshot.notes.length;
+        const hadNotePreMutations =
+          preHydrationMutatedIdsRef.current.size > 0 || preHydrationDeletedIdsRef.current.size > 0;
+        const mergedNotes = mergePreHydrationNotes(
+          persistedNotes,
+          notesRef.current,
+          preHydrationMutatedIdsRef.current,
+          preHydrationDeletedIdsRef.current
+        );
+        // Mark notes dirty when expired trash was pruned or pre-hydration edits were merged so storage updates.
+        loadedSnapshotRef.current.notes = hadNotePreMutations || expiredTrashRemoved ? null : mergedNotes;
+        notesRef.current = mergedNotes;
+        setNotes(mergedNotes);
+        setSelectedNoteId((currentId) => {
+          if (currentId && mergedNotes.some((n) => !n.deletedAt && n.id === currentId)) return currentId;
+          return mergedNotes.find((n) => !n.deletedAt)?.id ?? null;
+        });
+      }
+
+      if (!unreadSet.has('proposals') && !preHydrationDirtyKeysRef.current.has('proposals')) {
+        loadedSnapshotRef.current.proposals = result.snapshot.proposals;
+        proposalsRef.current = result.snapshot.proposals;
+        setProposals(result.snapshot.proposals);
+        setSelectedProposalId((currentId) => {
+          if (currentId && result.snapshot.proposals.some((p) => p.status === 'pending' && p.id === currentId)) {
+            return currentId;
+          }
+          return result.snapshot.proposals.find((p) => p.status === 'pending')?.id ?? null;
+        });
+      }
+
+      if (!unreadSet.has('batches') && !preHydrationDirtyKeysRef.current.has('batches')) {
+        loadedSnapshotRef.current.batches = result.snapshot.batches;
+        batchesRef.current = result.snapshot.batches;
+        setBatches(result.snapshot.batches);
+      }
+
+      if (!unreadSet.has('wallet') && !preHydrationDirtyKeysRef.current.has('wallet')) {
+        loadedSnapshotRef.current.wallet = result.snapshot.wallet;
+        walletRef.current = result.snapshot.wallet;
+        setWallet(result.snapshot.wallet);
+      }
+
+      // If IndexedDB exists in this browser but reading any collection failed with no localStorage copy,
+      // pause hydration with a recoverable screen rather than replacing unread data with defaults.
+      if (result.unreadKeys.length > 0 && typeof indexedDB !== 'undefined') {
+        setUnreadStorageKeys(result.unreadKeys);
+        return;
+      }
+
+      workspaceHydratedRef.current = true;
+      setWorkspaceHydrated(true);
+    });
+
+    const flushPendingWrites = () => {
+      if (workspaceHydratedRef.current) {
+        void workspaceStorage.queue.flushAll();
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingWrites();
+      }
+    };
+    window.addEventListener('pagehide', flushPendingWrites);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('pagehide', flushPendingWrites);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      flushPendingWrites();
+    };
+  }, [workspaceStorage, hydrationAttempt]);
+
   // Check server health for configured AI providers and auto-select OmniRoute when Managed Gemini isn't configured
   useEffect(() => {
     fetch('/api/health')
@@ -565,6 +715,7 @@ function LattisWorkspaceApp() {
 
   // Firebase Auth listener + PostgreSQL hydration + Real-Time WebSocket Sync
   useEffect(() => {
+    if (!workspaceHydrated) return;
     let authRevision = 0;
     let hydrationRetry: RetryBackoff | null = null;
     const unsub = subscribeAuthState(async (user) => {
@@ -694,49 +845,75 @@ function LattisWorkspaceApp() {
       unsub();
       realtimeClientRef.current?.stop();
     };
-  }, [keyPair?.publicKeyFingerprint, mergeCloudNote, mergeCloudSnapshot, noteDownloads, requestOutboxFlush, syncOutbox]);
+  }, [keyPair?.publicKeyFingerprint, mergeCloudNote, mergeCloudSnapshot, noteDownloads, requestOutboxFlush, syncOutbox, workspaceHydrated]);
 
-  // Persist workspace state locally
+  // Persist workspace state locally via debounced IndexedDB queue (with localStorage fallback)
   useEffect(() => {
+    const prevNotes = notesRef.current;
     notesRef.current = notes;
-    try {
-      localStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes));
-      storageWarningShownRef.current = false;
-    } catch {
-      // Silently dropping the write would lose every later edit on reload.
-      if (!storageWarningShownRef.current) {
-        storageWarningShownRef.current = true;
-        showToast(
-          'This browser is out of storage space, so new changes are not being saved on this device. Export your workspace or free up space.',
-          'danger'
-        );
+    if (!workspaceHydrated) {
+      if (notes !== initialNotesRef.current) {
+        const prevById = new Map(prevNotes.map((n) => [n.id, n]));
+        const nextIds = new Set(notes.map((n) => n.id));
+        for (const note of notes) {
+          const prev = prevById.get(note.id);
+          if (!prev || prev !== note) {
+            preHydrationMutatedIdsRef.current.add(note.id);
+            preHydrationDeletedIdsRef.current.delete(note.id);
+          }
+        }
+        for (const prev of prevNotes) {
+          if (!nextIds.has(prev.id)) {
+            preHydrationDeletedIdsRef.current.add(prev.id);
+            preHydrationMutatedIdsRef.current.delete(prev.id);
+          }
+        }
       }
+      return;
     }
-  }, [notes, showToast]);
+    if (loadedSnapshotRef.current.notes === notes) return;
+    loadedSnapshotRef.current.notes = null;
+    workspaceStorage.queue.schedule('notes', notes);
+  }, [notes, workspaceHydrated, workspaceStorage]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.proposals, JSON.stringify(proposals));
-    } catch {
-      // ignore
+    proposalsRef.current = proposals;
+    if (!workspaceHydrated) {
+      if (proposals !== initialProposalsRef.current) {
+        preHydrationDirtyKeysRef.current.add('proposals');
+      }
+      return;
     }
-  }, [proposals]);
+    if (loadedSnapshotRef.current.proposals === proposals) return;
+    loadedSnapshotRef.current.proposals = null;
+    workspaceStorage.queue.schedule('proposals', proposals);
+  }, [proposals, workspaceHydrated, workspaceStorage]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.wallet, JSON.stringify(wallet));
-    } catch {
-      // ignore
+    walletRef.current = wallet;
+    if (!workspaceHydrated) {
+      if (wallet !== initialWalletRef.current) {
+        preHydrationDirtyKeysRef.current.add('wallet');
+      }
+      return;
     }
-  }, [wallet]);
+    if (loadedSnapshotRef.current.wallet === wallet) return;
+    loadedSnapshotRef.current.wallet = null;
+    workspaceStorage.queue.schedule('wallet', wallet);
+  }, [wallet, workspaceHydrated, workspaceStorage]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.batches, JSON.stringify(batches));
-    } catch {
-      // ignore
+    batchesRef.current = batches;
+    if (!workspaceHydrated) {
+      if (batches !== initialBatchesRef.current) {
+        preHydrationDirtyKeysRef.current.add('batches');
+      }
+      return;
     }
-  }, [batches]);
+    if (loadedSnapshotRef.current.batches === batches) return;
+    loadedSnapshotRef.current.batches = null;
+    workspaceStorage.queue.schedule('batches', batches);
+  }, [batches, workspaceHydrated, workspaceStorage]);
 
   // Debounced cloud sync helper for signed-in Google users (>= 1.2s debounce)
   const scheduleCloudNoteSync = useCallback(
@@ -2161,6 +2338,64 @@ function LattisWorkspaceApp() {
     () => (analyzingNoteIds.size > 0 ? Array.from(analyzingNoteIds)[0] : null),
     [analyzingNoteIds]
   );
+
+  if (unreadStorageKeys.length > 0) {
+    return (
+      <div className="h-[100dvh] w-full flex items-center justify-center bg-[var(--surface-base)] text-[var(--content-primary)] p-6">
+        <div className="max-w-md w-full p-6 rounded-2xl bg-[var(--surface-default)] border border-[var(--border-default)] space-y-4 text-center">
+          <div className="flex justify-center">
+            <CosmaxisMark className="w-8 h-8 text-[var(--accent)]" />
+          </div>
+          <h1 className="font-display text-base font-semibold">
+            Unable to read local workspace storage
+          </h1>
+          <p className="text-xs text-[var(--content-secondary)] leading-relaxed">
+            IndexedDB could not read {unreadStorageKeys.join(', ')} on this device. To protect stored workspace data from being replaced with defaults, loading was paused.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setHydrationAttempt((n) => n + 1)}
+              className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] text-xs font-semibold cursor-pointer"
+            >
+              Retry Loading
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const fallbackOverrides: Partial<Record<WorkspaceKey, 'localStorage'>> = {};
+                for (const key of unreadStorageKeys) {
+                  fallbackOverrides[key] = 'localStorage';
+                  if (key === 'notes') loadedSnapshotRef.current.notes = notesRef.current;
+                  if (key === 'proposals') loadedSnapshotRef.current.proposals = proposalsRef.current;
+                  if (key === 'batches') loadedSnapshotRef.current.batches = batchesRef.current;
+                  if (key === 'wallet') loadedSnapshotRef.current.wallet = walletRef.current;
+                }
+                workspaceStorage.queue.setKeyBackends(fallbackOverrides);
+                setUnreadStorageKeys([]);
+                workspaceHydratedRef.current = true;
+                setWorkspaceHydrated(true);
+              }}
+              className="h-9 px-3.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-secondary)] cursor-pointer"
+            >
+              Continue with Browser Storage
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!workspaceHydrated) {
+    return (
+      <div className="h-[100dvh] w-full flex items-center justify-center bg-[var(--surface-base)] text-[var(--content-secondary)]">
+        <div className="flex items-center gap-2.5 text-xs font-medium">
+          <CosmaxisMark className="w-5 h-5 text-[var(--accent)] animate-pulse" />
+          <span>Loading workspace…</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-[100dvh] w-full flex flex-col bg-[var(--surface-base)] text-[var(--content-primary)] overflow-hidden">
