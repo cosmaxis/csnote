@@ -10,12 +10,37 @@ export interface SyncBroadcastEvent {
   serverTime: number;
 }
 
+export interface VerifiedSyncIdentity {
+  uid: string;
+  /** Token expiry in seconds since the Unix epoch. */
+  exp?: number;
+}
+
+export interface RealtimeSyncHubOptions {
+  verifyIdToken?: (token: string) => Promise<VerifiedSyncIdentity>;
+  authTimeoutMs?: number;
+  heartbeatIntervalMs?: number;
+  maxConnectionsPerUser?: number;
+  maxPendingConnections?: number;
+  maxBufferedBytes?: number;
+}
+
 interface AuthenticatedSocket {
   ws: WebSocket;
   uid: string;
   deviceId: string;
   connectedAt: number;
 }
+
+export const SYNC_CLOSE_CODES = {
+  authTimeout: 4001,
+  missingToken: 4002,
+  invalidToken: 4003,
+  sessionExpired: 4004,
+  tooManyConnections: 4008,
+} as const;
+
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 /**
  * Server-authoritative real-time multi-device WebSocket sync hub (`/ws/sync`).
@@ -24,18 +49,49 @@ interface AuthenticatedSocket {
 export class RealtimeSyncHub {
   private readonly wss: WebSocketServer;
   private readonly rooms = new Map<string, Set<AuthenticatedSocket>>();
+  private readonly pending = new Set<WebSocket>();
+  private readonly responsive = new WeakSet<WebSocket>();
+  private readonly heartbeat: ReturnType<typeof setInterval>;
+  private readonly verifyIdToken: (token: string) => Promise<VerifiedSyncIdentity>;
+  private readonly authTimeoutMs: number;
+  private readonly maxConnectionsPerUser: number;
+  private readonly maxPendingConnections: number;
+  private readonly maxBufferedBytes: number;
 
-  constructor() {
-    this.wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+  constructor(options: RealtimeSyncHubOptions = {}) {
+    this.verifyIdToken = options.verifyIdToken ?? ((token) => adminAuth.verifyIdToken(token));
+    this.authTimeoutMs = options.authTimeoutMs ?? 8000;
+    this.maxConnectionsPerUser = options.maxConnectionsPerUser ?? 20;
+    this.maxPendingConnections = options.maxPendingConnections ?? 500;
+    this.maxBufferedBytes = options.maxBufferedBytes ?? 4 * 1024 * 1024;
+
+    // Clients only send auth and ping frames, so anything larger is hostile.
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
     this.wss.on('connection', (ws) => this.handleConnection(ws));
+
+    this.heartbeat = setInterval(
+      () => this.dropUnresponsiveSockets(),
+      options.heartbeatIntervalMs ?? 30_000
+    );
+    this.heartbeat.unref();
   }
 
-  public attachToHttpServer(httpServer: http.Server): void {
+  /**
+   * `exclusive` closes upgrade requests for any other path. Nothing else would ever answer them,
+   * so each one would otherwise hold a socket open for as long as the client liked.
+   */
+  public attachToHttpServer(httpServer: http.Server, options: { exclusive?: boolean } = {}): void {
     httpServer.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
       const reqUrl = req.url || '';
       const pathname = reqUrl.split('?')[0];
       if (pathname !== '/ws/sync') {
         // Leave all other upgrade paths (e.g., Vite HMR) untouched
+        if (options.exclusive) socket.destroy();
+        return;
+      }
+
+      if (this.pending.size >= this.maxPendingConnections) {
+        socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 5\r\n\r\n');
         return;
       }
 
@@ -47,84 +103,120 @@ export class RealtimeSyncHub {
 
   private handleConnection(ws: WebSocket): void {
     let client: AuthenticatedSocket | null = null;
+    let authenticating = false;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 
-    // Require Firebase ID token authentication within 8 seconds
+    this.pending.add(ws);
+    this.responsive.add(ws);
+
+    // Require Firebase ID token authentication within the auth timeout (8 seconds by default)
     const authTimeout = setTimeout(() => {
-      if (!client && ws.readyState === WebSocket.OPEN) {
-        ws.close(4001, 'Authentication timeout');
-      }
-    }, 8000);
+      if (!client) ws.close(SYNC_CLOSE_CODES.authTimeout, 'Authentication timeout');
+    }, this.authTimeoutMs);
 
-    ws.on('message', async (raw) => {
+    // Without a listener, a protocol violation (oversized or malformed frame) is thrown as an
+    // uncaught exception and takes the whole process down.
+    ws.on('error', () => ws.terminate());
+    ws.on('pong', () => this.responsive.add(ws));
+
+    const authenticate = async (token: string, rawDeviceId: unknown) => {
+      let identity: VerifiedSyncIdentity;
       try {
-        const msg = JSON.parse(String(raw)) as {
-          type?: string;
-          token?: string;
-          deviceId?: string;
-        };
+        identity = await this.verifyIdToken(token);
+      } catch {
+        ws.close(SYNC_CLOSE_CODES.invalidToken, 'Invalid authentication token');
+        return;
+      }
+      clearTimeout(authTimeout);
+      if (ws.readyState !== WebSocket.OPEN) return;
 
-        if (msg.type === 'ping') {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'pong', serverTime: Date.now() }));
-          }
+      const expiresInMs =
+        typeof identity.exp === 'number' ? identity.exp * 1000 - Date.now() : undefined;
+      if (expiresInMs !== undefined && expiresInMs <= 0) {
+        ws.close(SYNC_CLOSE_CODES.sessionExpired, 'Session expired');
+        return;
+      }
+
+      let room = this.rooms.get(identity.uid);
+      if (room && room.size >= this.maxConnectionsPerUser) {
+        ws.close(SYNC_CLOSE_CODES.tooManyConnections, 'Too many connections');
+        return;
+      }
+      if (!room) {
+        room = new Set();
+        this.rooms.set(identity.uid, room);
+      }
+
+      const deviceId =
+        typeof rawDeviceId === 'string' && rawDeviceId.trim()
+          ? rawDeviceId.trim().slice(0, 64)
+          : `dev_${Math.random().toString(36).slice(2, 10)}`;
+
+      client = { ws, uid: identity.uid, deviceId, connectedAt: Date.now() };
+      this.pending.delete(ws);
+      room.add(client);
+
+      if (expiresInMs !== undefined) {
+        // A connection must not outlive the ID token that authorized it.
+        expiryTimer = setTimeout(
+          () => ws.close(SYNC_CLOSE_CODES.sessionExpired, 'Session expired'),
+          Math.min(expiresInMs, MAX_TIMER_DELAY_MS)
+        );
+        expiryTimer.unref();
+      }
+
+      ws.send(
+        JSON.stringify({
+          type: 'sync:ready',
+          uid: identity.uid,
+          deviceId,
+          connectedDevices: room.size,
+          serverTime: Date.now(),
+        })
+      );
+
+      this.broadcastToUser(identity.uid, {
+        type: 'presence:updated',
+        originDeviceId: deviceId,
+        payload: { connectedDevices: room.size },
+        serverTime: Date.now(),
+      });
+    };
+
+    ws.on('message', (raw, isBinary) => {
+      this.responsive.add(ws);
+      if (isBinary) return;
+
+      let msg: { type?: unknown; token?: unknown; deviceId?: unknown };
+      try {
+        msg = JSON.parse(String(raw));
+      } catch {
+        if (!client) ws.close(SYNC_CLOSE_CODES.invalidToken, 'Invalid authentication token');
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'ping') {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'pong', serverTime: Date.now() }));
+        }
+        return;
+      }
+
+      if (msg.type === 'auth' && !client && !authenticating) {
+        if (typeof msg.token !== 'string' || !msg.token.trim()) {
+          ws.close(SYNC_CLOSE_CODES.missingToken, 'Missing auth token');
           return;
         }
-
-        if (msg.type === 'auth' && !client) {
-          if (typeof msg.token !== 'string' || !msg.token.trim()) {
-            ws.close(4002, 'Missing auth token');
-            return;
-          }
-
-          const decoded = await adminAuth.verifyIdToken(msg.token.trim());
-          clearTimeout(authTimeout);
-
-          const deviceId =
-            typeof msg.deviceId === 'string' && msg.deviceId.trim()
-              ? msg.deviceId.trim().slice(0, 64)
-              : `dev_${Math.random().toString(36).slice(2, 10)}`;
-
-          client = {
-            ws,
-            uid: decoded.uid,
-            deviceId,
-            connectedAt: Date.now(),
-          };
-
-          let room = this.rooms.get(decoded.uid);
-          if (!room) {
-            room = new Set();
-            this.rooms.set(decoded.uid, room);
-          }
-          room.add(client);
-
-          ws.send(
-            JSON.stringify({
-              type: 'sync:ready',
-              uid: decoded.uid,
-              deviceId,
-              connectedDevices: room.size,
-              serverTime: Date.now(),
-            })
-          );
-
-          this.broadcastToUser(decoded.uid, {
-            type: 'presence:updated',
-            originDeviceId: deviceId,
-            payload: { connectedDevices: room.size },
-            serverTime: Date.now(),
-          });
-        }
-      } catch {
-        clearTimeout(authTimeout);
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.close(4003, 'Invalid authentication token');
-        }
+        authenticating = true;
+        void authenticate(msg.token.trim(), msg.deviceId);
       }
     });
 
     ws.on('close', () => {
       clearTimeout(authTimeout);
+      clearTimeout(expiryTimer);
+      this.pending.delete(ws);
       if (!client) return;
       const room = this.rooms.get(client.uid);
       if (room) {
@@ -143,6 +235,17 @@ export class RealtimeSyncHub {
     });
   }
 
+  private dropUnresponsiveSockets(): void {
+    for (const ws of this.wss.clients) {
+      if (!this.responsive.has(ws)) {
+        ws.terminate();
+        continue;
+      }
+      this.responsive.delete(ws);
+      if (ws.readyState === WebSocket.OPEN) ws.ping();
+    }
+  }
+
   public broadcastToUser(uid: string, event: SyncBroadcastEvent): void {
     const room = this.rooms.get(uid);
     if (!room || room.size === 0) return;
@@ -152,27 +255,37 @@ export class RealtimeSyncHub {
       if (event.originDeviceId && member.deviceId === event.originDeviceId) {
         continue;
       }
-      if (member.ws.readyState === WebSocket.OPEN) {
-        member.ws.send(encoded);
+      if (member.ws.readyState !== WebSocket.OPEN) continue;
+      // A stalled consumer must not buffer every later event in server memory; it resyncs on reconnect.
+      if (member.ws.bufferedAmount > this.maxBufferedBytes) {
+        member.ws.terminate();
+        continue;
       }
+      member.ws.send(encoded, (err) => {
+        if (err) member.ws.terminate();
+      });
     }
   }
 
-  public getStats(): { activeRooms: number; totalConnections: number } {
+  public getStats(): { activeRooms: number; totalConnections: number; pendingConnections: number } {
     let totalConnections = 0;
     for (const room of this.rooms.values()) {
       totalConnections += room.size;
     }
-    return { activeRooms: this.rooms.size, totalConnections };
+    return {
+      activeRooms: this.rooms.size,
+      totalConnections,
+      pendingConnections: this.pending.size,
+    };
   }
 
   public closeAll(): void {
-    for (const room of this.rooms.values()) {
-      for (const member of room) {
-        member.ws.close(1001, 'Server shutting down');
-      }
+    clearInterval(this.heartbeat);
+    for (const ws of this.wss.clients) {
+      ws.close(1001, 'Server shutting down');
     }
     this.rooms.clear();
+    this.pending.clear();
     this.wss.close();
   }
 }

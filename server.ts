@@ -1,31 +1,40 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
-import express, { type RequestHandler } from 'express';
+import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import firebaseConfig from './firebase-applet-config.json';
 import { canonicalizeSealedContent } from './core/noteSync.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
-import { checkDatabaseHealth } from './src/db/index.ts';
+import { isDatabaseConfigured } from './src/db/config.ts';
+import { checkDatabaseHealth, closeDatabasePool } from './src/db/index.ts';
 import {
+  decodeNoteCursor,
   deleteNoteForUid,
   deleteOtpSharePg,
   getOtpSharePg,
   listNotesForUid,
   listOtpSharesForUid,
   listStarknetBatchesForUid,
+  MAX_NOTE_CONTENT_CHARS,
+  MAX_OTP_SHARE_PAYLOAD_CHARS,
   OtpShareConflictError,
+  OtpShareLimitError,
+  type PersistedStarknetBatchInput,
   saveOtpSharePg,
   saveStarknetBatchPg,
+  StarknetBatchConflictError,
   upsertNoteForUid,
   upsertUserRecord,
 } from './src/db/repository.ts';
 import { getObjectStorageConfig } from './src/lib/objectStorage.ts';
 import {
   createRateLimitMiddleware,
+  createSecurityHeadersMiddleware,
+  resolveFrameAncestors,
   resolveTrustProxy,
-  securityHeadersMiddleware,
   SlidingWindowRateLimiter,
 } from './src/middleware/security.ts';
 import { postJsonPinnedHttps, validateCustomByopEndpoint } from './src/lib/ssrf.ts';
@@ -35,7 +44,8 @@ import {
   getSepoliaTxReceipt,
   isValidStarknetHex,
 } from './src/lib/starknetRpc.ts';
-import { RealtimeSyncHub } from './src/lib/realtimeHub.ts';
+import { RealtimeSyncHub, type RealtimeSyncHubOptions } from './src/lib/realtimeHub.ts';
+import { registerProductionSite } from './src/lib/staticSite.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -388,11 +398,127 @@ function stripOtpHash<T extends { otpHash?: unknown }>(row: T): Omit<T, 'otpHash
   return safe;
 }
 
+const SHARE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const NEW_SHARE_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
+const SHARE_SALT_HEX_RE = /^[a-f0-9]{16,128}$/i;
+const SHARE_IV_BASE64_RE = /^[A-Za-z0-9+/]{12,64}={0,2}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const MAX_SHARE_TTL_MS = 30 * 86_400_000;
+
+const STARKNET_BATCH_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const INT4_MAX = 2_147_483_647;
+
+function optionalString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function parseStarknetAnchorBody(
+  b: Record<string, unknown>
+): Omit<PersistedStarknetBatchInput, 'ownerUid'> | null {
+  const leafCount = b.leafCount ?? 0;
+  const strkFee = b.strkFee ?? 0;
+  const anchoredAtMs = b.anchoredAt ?? Date.now();
+  const blockNumber = b.sepoliaBlockNumber ?? null;
+  const proofs = b.proofs ?? {};
+  if (
+    typeof b.batchId !== 'string' || !STARKNET_BATCH_ID_RE.test(b.batchId) ||
+    typeof b.merkleRoot !== 'string' || !b.merkleRoot || b.merkleRoot.length > 132 ||
+    typeof b.txHash !== 'string' || !b.txHash || b.txHash.length > 132 ||
+    typeof leafCount !== 'number' || !Number.isInteger(leafCount) || leafCount < 0 ||
+    typeof strkFee !== 'number' || !Number.isFinite(strkFee) || strkFee < 0 ||
+    typeof anchoredAtMs !== 'number' || !Number.isSafeInteger(Math.round(anchoredAtMs)) || anchoredAtMs <= 0 ||
+    (blockNumber !== null &&
+      (typeof blockNumber !== 'number' || !Number.isInteger(blockNumber) ||
+        blockNumber < 0 || blockNumber > INT4_MAX)) ||
+    typeof proofs !== 'object' || proofs === null || Array.isArray(proofs)
+  ) {
+    return null;
+  }
+
+  return {
+    batchId: b.batchId,
+    merkleRoot: b.merkleRoot,
+    leafCount,
+    txHash: b.txHash,
+    network: typeof b.network === 'string' ? b.network : 'Starknet Sepolia Testnet',
+    algorithm:
+      typeof b.algorithm === 'string'
+        ? b.algorithm
+        : 'ML-KEM-768 (FIPS 203) + SLH-DSA (FIPS 205) + ZK-STARK Merkle',
+    anchorMode: typeof b.anchorMode === 'string' ? b.anchorMode : 'sepolia_block_bound',
+    sepoliaBlockNumber: typeof blockNumber === 'number' ? blockNumber : null,
+    sepoliaBlockHash: optionalString(b.sepoliaBlockHash),
+    explorerUrl: optionalString(b.explorerUrl),
+    pqSignatureAlg: optionalString(b.pqSignatureAlg),
+    pqSignatureHex: optionalString(b.pqSignatureHex),
+    pqPublicKeyHex: optionalString(b.pqPublicKeyHex),
+    signerAddress: optionalString(b.signerAddress),
+    strkFee,
+    sponsoredByPaymaster: Boolean(b.sponsoredByPaymaster),
+    proofs: proofs as Record<string, unknown>,
+    anchoredAtMs,
+  };
+}
+
+interface AskContextNote {
+  id: string;
+  title: string;
+  category: string;
+  tags: string[];
+  summary: string;
+  content: string;
+}
+
+function parseAskContextNotes(payloadNotes: unknown[]): AskContextNote[] {
+  const notes: AskContextNote[] = [];
+  for (const raw of payloadNotes) {
+    if (notes.length >= 40) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const n = raw as Record<string, unknown>;
+    if (typeof n.id !== 'string' || !n.id) continue;
+    notes.push({
+      id: n.id.slice(0, 128),
+      title: typeof n.title === 'string' ? n.title.slice(0, 240) : '',
+      category: typeof n.category === 'string' ? n.category.slice(0, 48) : 'Uncategorized',
+      tags: Array.isArray(n.tags)
+        ? n.tags.filter((t): t is string => typeof t === 'string').slice(0, 12).map((t) => t.slice(0, 48))
+        : [],
+      summary: typeof n.summary === 'string' ? n.summary.slice(0, 600) : '',
+      content: typeof n.content === 'string' ? n.content.slice(0, 900) : '',
+    });
+  }
+  return notes;
+}
+
+const apiErrorHandler: ErrorRequestHandler = (err, _req, res, next) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  const type = (err as { type?: unknown } | null)?.type;
+  const status = (err as { status?: unknown } | null)?.status;
+  if (type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'Request body is not valid JSON.' });
+  } else if (type === 'entity.too.large') {
+    res.status(413).json({ error: 'Request body is too large.' });
+  } else if (typeof status === 'number' && status >= 400 && status < 500) {
+    res.status(status).json({ error: 'Request could not be processed.' });
+  } else {
+    console.error('Unhandled API error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+};
+
 export interface CreateAppOptions {
   trustProxy?: boolean | number | string;
   authMiddleware?: RequestHandler;
+  production?: boolean;
+  frameAncestors?: string;
+  syncHub?: RealtimeSyncHubOptions;
   generalApiMaxRequests?: number;
   aiApiMaxRequests?: number;
+  aiUserMaxRequests?: number;
+  starknetMaxRequests?: number;
   shareLookupMaxRequests?: number;
   shareUnlockMaxRequests?: number;
   shareFailedAttemptLimit?: number;
@@ -411,8 +537,14 @@ export function createApp(options: CreateAppOptions = {}) {
       ? options.trustProxy
       : resolveTrustProxy(process.env.TRUST_PROXY);
   app.set('trust proxy', trustProxy);
-  app.use(securityHeadersMiddleware);
-  app.use(express.json({ limit: '2mb' }));
+  app.disable('x-powered-by');
+  app.use(
+    createSecurityHeadersMiddleware({
+      production: options.production ?? isProduction,
+      frameAncestors: options.frameAncestors ?? resolveFrameAncestors(process.env.FRAME_ANCESTORS),
+      authDomain: firebaseConfig.authDomain,
+    })
+  );
 
   const authMiddleware: RequestHandler = options.authMiddleware ?? requireAuth;
   const saveOtpShare = options.otpShareDeps?.saveOtpShare ?? saveOtpSharePg;
@@ -420,7 +552,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const listOtpShares = options.otpShareDeps?.listOtpShares ?? listOtpSharesForUid;
   const deleteOtpShare = options.otpShareDeps?.deleteOtpShare ?? deleteOtpSharePg;
 
-  const syncHub = new RealtimeSyncHub();
+  const syncHub = new RealtimeSyncHub(options.syncHub);
   const generalApiLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
     maxRequests: options.generalApiMaxRequests ?? 240,
@@ -430,6 +562,19 @@ export function createApp(options: CreateAppOptions = {}) {
     windowMs: 60_000,
     maxRequests: options.aiApiMaxRequests ?? 40,
     scope: 'ai',
+  });
+  // Server-side AI keys are shared by every account, so one account must not be able to spend
+  // them from many addresses at once.
+  const aiUserLimiter = createRateLimitMiddleware({
+    windowMs: 60_000,
+    maxRequests: options.aiUserMaxRequests ?? 30,
+    scope: 'ai-user',
+    keyFn: (req) => (req as AuthRequest).user?.uid,
+  });
+  const starknetLimiter = createRateLimitMiddleware({
+    windowMs: 60_000,
+    maxRequests: options.starknetMaxRequests ?? 60,
+    scope: 'starknet',
   });
   const shareLookupLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
@@ -446,8 +591,17 @@ export function createApp(options: CreateAppOptions = {}) {
     maxRequests: options.shareFailedAttemptLimit ?? 5,
   });
 
+  // Liveness: answers without touching dependencies or rate limits, so neither a database
+  // outage nor a traffic spike makes an orchestrator restart a working process.
+  app.get('/api/health/live', (_req, res) => {
+    res.json({ status: 'ok' });
+  });
+
+  // Throttle before parsing so a flood of large bodies is rejected cheaply.
   app.use('/api', generalApiLimiter);
-  app.use('/api/ai', aiApiLimiter, authMiddleware);
+  app.use(express.json({ limit: '2mb' }));
+  app.use('/api/ai', aiApiLimiter, authMiddleware, aiUserLimiter);
+  app.use('/api/starknet', starknetLimiter);
 
   app.get('/api/health', async (_req, res) => {
     const r2 = getObjectStorageConfig();
@@ -525,7 +679,7 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
-  app.get('/api/starknet/sepolia/batches', requireAuth, async (req: AuthRequest, res) => {
+  app.get('/api/starknet/sepolia/batches', authMiddleware, async (req: AuthRequest, res) => {
     try {
       const rows = await listStarknetBatchesForUid(req.user!.uid, 25);
       res.json({ batches: rows });
@@ -535,44 +689,17 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
-  app.post('/api/starknet/sepolia/anchor', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/starknet/sepolia/anchor', authMiddleware, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
-      const b = req.body ?? {};
-      if (
-        typeof b.batchId !== 'string' ||
-        typeof b.merkleRoot !== 'string' ||
-        typeof b.txHash !== 'string'
-      ) {
+      const batch =
+        req.body && typeof req.body === 'object' ? parseStarknetAnchorBody(req.body) : null;
+      if (!batch) {
         res.status(400).json({ error: 'Invalid Starknet Merkle batch payload.' });
         return;
       }
 
-      const saved = await saveStarknetBatchPg({
-        batchId: b.batchId,
-        ownerUid: uid,
-        merkleRoot: b.merkleRoot,
-        leafCount: Number(b.leafCount || 0),
-        txHash: b.txHash,
-        network: typeof b.network === 'string' ? b.network : 'Starknet Sepolia Testnet',
-        algorithm:
-          typeof b.algorithm === 'string'
-            ? b.algorithm
-            : 'ML-KEM-768 (FIPS 203) + SLH-DSA (FIPS 205) + ZK-STARK Merkle',
-        anchorMode: typeof b.anchorMode === 'string' ? b.anchorMode : 'sepolia_block_bound',
-        sepoliaBlockNumber:
-          typeof b.sepoliaBlockNumber === 'number' ? b.sepoliaBlockNumber : null,
-        sepoliaBlockHash: typeof b.sepoliaBlockHash === 'string' ? b.sepoliaBlockHash : null,
-        explorerUrl: typeof b.explorerUrl === 'string' ? b.explorerUrl : null,
-        pqSignatureAlg: typeof b.pqSignatureAlg === 'string' ? b.pqSignatureAlg : null,
-        pqSignatureHex: typeof b.pqSignatureHex === 'string' ? b.pqSignatureHex : null,
-        pqPublicKeyHex: typeof b.pqPublicKeyHex === 'string' ? b.pqPublicKeyHex : null,
-        signerAddress: typeof b.signerAddress === 'string' ? b.signerAddress : null,
-        strkFee: Number(b.strkFee || 0),
-        sponsoredByPaymaster: Boolean(b.sponsoredByPaymaster),
-        proofs: typeof b.proofs === 'object' && b.proofs !== null ? b.proofs : {},
-        anchoredAtMs: Number(b.anchoredAt || Date.now()),
-      });
+      const saved = await saveStarknetBatchPg({ ...batch, ownerUid: uid });
 
       const originDeviceId = String(req.header('x-lattis-device-id') || '').trim() || undefined;
       syncHub.broadcastToUser(uid, {
@@ -584,6 +711,10 @@ export function createApp(options: CreateAppOptions = {}) {
 
       res.json({ batch: saved });
     } catch (error: unknown) {
+      if (error instanceof StarknetBatchConflictError) {
+        res.status(409).json({ error: error.message });
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Failed to save Starknet anchor.';
       res.status(500).json({ error: message });
     }
@@ -593,7 +724,7 @@ export function createApp(options: CreateAppOptions = {}) {
   /* Authenticated Cloud SQL PostgreSQL + R2/S3 Blob-Tiered Data Routes       */
   /* ------------------------------------------------------------------------ */
 
-  app.post('/api/account/profile', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/account/profile', authMiddleware, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
       const email = req.user!.email ?? '';
@@ -628,19 +759,26 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
-  app.get('/api/notes', requireAuth, async (req: AuthRequest, res) => {
+  app.get('/api/notes', authMiddleware, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
       const email = req.user!.email ?? '';
-      await upsertUserRecord({ uid, email });
-      res.json(await listNotesForUid(uid, 100));
+      const rawCursor = typeof req.query.cursor === 'string' ? req.query.cursor : '';
+      const cursor = rawCursor ? decodeNoteCursor(rawCursor) : null;
+      const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+      if ((rawCursor && !cursor) || !Number.isInteger(limit) || limit < 1 || limit > 200) {
+        res.status(400).json({ error: 'Invalid notes page request.' });
+        return;
+      }
+      if (!cursor) await upsertUserRecord({ uid, email });
+      res.json(await listNotesForUid(uid, { limit, cursor }));
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Failed to load synced notes.';
       res.status(500).json({ error: message });
     }
   });
 
-  app.put('/api/notes/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/notes/:id', authMiddleware, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
       const email = req.user!.email ?? '';
@@ -662,6 +800,12 @@ export function createApp(options: CreateAppOptions = {}) {
         : typeof body.content === 'string' ? body.content : '';
       if (content === null) {
         res.status(400).json({ error: 'Sealed notes require a valid PQ ciphertext envelope.' });
+        return;
+      }
+      if (!sealed && content.length > MAX_NOTE_CONTENT_CHARS) {
+        res.status(413).json({
+          error: `Note content exceeds the ${MAX_NOTE_CONTENT_CHARS.toLocaleString('en-US')} character sync limit.`,
+        });
         return;
       }
       const saved = await upsertNoteForUid(uid, email, {
@@ -694,7 +838,7 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
-  app.delete('/api/notes/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/notes/:id', authMiddleware, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
       const noteId = String(req.params.id || '').trim();
@@ -721,18 +865,29 @@ export function createApp(options: CreateAppOptions = {}) {
     try {
       const uid = req.user!.uid;
       const b = req.body ?? {};
+      const now = Date.now();
       if (
         typeof b.shareId !== 'string' ||
+        !NEW_SHARE_ID_RE.test(b.shareId) ||
         typeof b.otpHash !== 'string' ||
         !OTP_HASH_HEX_RE.test(b.otpHash) ||
         typeof b.saltHex !== 'string' ||
+        !SHARE_SALT_HEX_RE.test(b.saltHex) ||
         typeof b.ivBase64 !== 'string' ||
+        !SHARE_IV_BASE64_RE.test(b.ivBase64) ||
         typeof b.encryptedPayload !== 'string' ||
+        !BASE64_RE.test(b.encryptedPayload) ||
         typeof b.expiresAtMs !== 'number' ||
         !Number.isFinite(b.expiresAtMs) ||
-        b.expiresAtMs <= Date.now()
+        b.expiresAtMs <= now ||
+        b.expiresAtMs > now + MAX_SHARE_TTL_MS
       ) {
         res.status(400).json({ error: 'Invalid encrypted share payload.' });
+        return;
+      }
+      // Truncating ciphertext would store a share that can never be decrypted.
+      if (b.encryptedPayload.length > MAX_OTP_SHARE_PAYLOAD_CHARS) {
+        res.status(413).json({ error: 'This note is too large to share with an OTP link.' });
         return;
       }
 
@@ -754,6 +909,10 @@ export function createApp(options: CreateAppOptions = {}) {
         res.status(403).json({ error: error.message });
         return;
       }
+      if (error instanceof OtpShareLimitError) {
+        res.status(409).json({ error: error.message });
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Failed to create encrypted share.';
       res.status(500).json({ error: message });
     }
@@ -773,7 +932,7 @@ export function createApp(options: CreateAppOptions = {}) {
   app.get('/api/shares/:shareId', shareLookupLimiter, async (req, res) => {
     try {
       const shareId = String(req.params.shareId || '').trim();
-      if (!shareId || shareId.length > 64) {
+      if (!SHARE_ID_RE.test(shareId)) {
         res.status(400).json({ error: 'Invalid share ID.' });
         return;
       }
@@ -797,7 +956,7 @@ export function createApp(options: CreateAppOptions = {}) {
   app.post('/api/shares/:shareId/unlock', shareUnlockLimiter, async (req, res) => {
     try {
       const shareId = String(req.params.shareId || '').trim();
-      if (!shareId || shareId.length > 64) {
+      if (!SHARE_ID_RE.test(shareId)) {
         res.status(400).json({ error: 'Invalid share ID.' });
         return;
       }
@@ -843,6 +1002,10 @@ export function createApp(options: CreateAppOptions = {}) {
   app.delete('/api/shares/:shareId', authMiddleware, async (req: AuthRequest, res) => {
     try {
       const shareId = String(req.params.shareId || '').trim();
+      if (!SHARE_ID_RE.test(shareId)) {
+        res.status(400).json({ error: 'Invalid share ID.' });
+        return;
+      }
       await deleteOtpShare(req.user!.uid, shareId);
       res.json({ deleted: true });
     } catch (error: unknown) {
@@ -855,7 +1018,7 @@ export function createApp(options: CreateAppOptions = {}) {
   /* AI Intelligence & Live Provider Connectivity Routes                      */
   /* ------------------------------------------------------------------------ */
 
-  app.post('/api/ai/test', authMiddleware, async (req: AuthRequest, res) => {
+  app.post('/api/ai/test', async (req: AuthRequest, res) => {
     const startedAt = Date.now();
     const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, true);
 
@@ -919,7 +1082,7 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   // POST /api/ai/analyze — Grammar correction, beautification, auto-organization, summary, and custom refinement
-  app.post('/api/ai/analyze', authMiddleware, async (req: AuthRequest, res) => {
+  app.post('/api/ai/analyze', async (req: AuthRequest, res) => {
     const { title = '', content = '', instruction = '' } = req.body ?? {};
     const trimmedContent = typeof content === 'string' ? content.trim().slice(0, 40000) : '';
     const trimmedTitle = typeof title === 'string' ? title.trim().slice(0, 240) : '';
@@ -1023,7 +1186,7 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
   });
 
   // POST /api/ai/ask — Grounded Q&A across workspace notes
-  app.post('/api/ai/ask', authMiddleware, async (req: AuthRequest, res) => {
+  app.post('/api/ai/ask', async (req: AuthRequest, res) => {
     const { query, notes: payloadNotes } = req.body ?? {};
     if (typeof query !== 'string' || !query.trim()) {
       res.status(400).json({ error: 'Provide a non-empty question.' });
@@ -1036,21 +1199,11 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
 
     const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, true);
 
-    const contextBlock = payloadNotes
-      .slice(0, 40)
-      .map(
-        (n: {
-          id: string;
-          title: string;
-          category?: string;
-          tags?: string[];
-          summary?: string;
-          content?: string;
-        }) => {
-          const tags = Array.isArray(n.tags) && n.tags.length > 0 ? ` #${n.tags.join(' #')}` : '';
-          return `[ID: ${n.id}] (${n.category ?? 'Uncategorized'}${tags})\nTitle: ${n.title}\nSummary: ${n.summary ?? ''}\nContent: ${String(n.content ?? '').slice(0, 900)}`;
-        }
-      )
+    const contextBlock = parseAskContextNotes(payloadNotes)
+      .map((n) => {
+        const tags = n.tags.length > 0 ? ` #${n.tags.join(' #')}` : '';
+        return `[ID: ${n.id}] (${n.category}${tags})\nTitle: ${n.title}\nSummary: ${n.summary}\nContent: ${n.content}`;
+      })
       .join('\n\n---\n\n');
 
     const systemInstruction =
@@ -1131,6 +1284,11 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
     }
   });
 
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+  app.use('/api', apiErrorHandler);
+
   return { app, syncHub };
 }
 
@@ -1138,7 +1296,7 @@ async function startServer() {
   const { app, syncHub } = createApp();
   const httpServer = http.createServer(app);
   // Attach real-time WebSocket sync hub strictly on /ws/sync (leaves Vite HMR upgrades intact)
-  syncHub.attachToHttpServer(httpServer);
+  syncHub.attachToHttpServer(httpServer, { exclusive: isProduction });
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
@@ -1154,22 +1312,33 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('/{*path}', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    registerProductionSite(
+      app,
+      path.resolve(process.env.STATIC_DIR?.trim() || path.join(__dirname, 'dist'))
+    );
+    if (!isDatabaseConfigured()) {
+      console.warn(
+        'No database is configured (DATABASE_URL or SQL_HOST + SQL_DB_NAME): cloud sync, shares, and /api/health readiness will fail.'
+      );
+    }
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Cosmaxis Lattis server listening on http://0.0.0.0:${PORT}`);
+    const address = httpServer.address();
+    const port = typeof address === 'object' && address ? address.port : PORT;
+    console.log(`Cosmaxis Lattis server listening on http://0.0.0.0:${port}`);
   });
 
+  let shuttingDown = false;
   const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`Received ${signal}, shutting down Cosmaxis Lattis server cleanly...`);
     syncHub.closeAll();
     httpServer.close(() => {
-      process.exit(0);
+      void closeDatabasePool()
+        .catch((err) => console.error('Failed to close the database pool:', err))
+        .finally(() => process.exit(0));
     });
     setTimeout(() => process.exit(1), 5000).unref();
   };
