@@ -9,7 +9,8 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../firebase-applet-config.json';
 import { Note, OtpShareRecord, PqKeyPairMeta } from '../types';
-import { parseCloudNote, serializeNoteForCloud } from '../core/noteSync';
+import { downloadAllNotePages, parseCloudNote, serializeNoteForCloud } from '../core/noteSync';
+import { fetchWithRateLimitRetry, SyncRejectedError } from '../core/syncOutbox';
 import { withCurrentWorkspaceKey } from './pqKeyStorage';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -66,20 +67,36 @@ export async function registerOrUpdateUserProfile(
   }
 }
 
+const NOTES_PAGE_SIZE = 200;
+
+/** Sync requests wait out rate limits so bulk uploads and large downloads finish instead of failing. */
+function syncFetch(input: string, init: RequestInit, uid: string): Promise<Response> {
+  return fetchWithRateLimitRetry(() => authFetch(input, init, uid));
+}
+
 export async function loadUserSyncedNotes(uid: string, keyPair: PqKeyPairMeta | null) {
-  const res = await authFetch('/api/notes', { method: 'GET' }, uid);
-  if (!res.ok) {
-    throw new Error('Failed to load synced notes from PostgreSQL.');
-  }
-  const payload = await res.json();
-  const rows = Array.isArray(payload.notes) ? payload.notes : [];
-  const notes = await Promise.all<Note>(rows.map((data: Record<string, unknown>) => parseCloudNote(data, keyPair)));
-  const expiredTrash = (Array.isArray(payload.expiredTrash) ? payload.expiredTrash : [])
-    .flatMap((row: { id?: unknown; updatedAt?: unknown }) => {
-      if (typeof row?.id !== 'string' || typeof row.updatedAt !== 'string') return [];
-      const updatedAt = Date.parse(row.updatedAt);
-      return Number.isFinite(updatedAt) ? [{ id: row.id, updatedAt }] : [];
-    });
+  const { notes: rows, expiredTrash: expiredRows } = await downloadAllNotePages(async (cursor) => {
+    const query = `limit=${NOTES_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+    const res = await syncFetch(`/api/notes?${query}`, { method: 'GET' }, uid);
+    if (!res.ok) {
+      throw new Error('Failed to load synced notes from PostgreSQL.');
+    }
+    const payload = await res.json();
+    return {
+      notes: (Array.isArray(payload.notes) ? payload.notes : []) as Record<string, unknown>[],
+      expiredTrash: (Array.isArray(payload.expiredTrash) ? payload.expiredTrash : []) as {
+        id?: unknown;
+        updatedAt?: unknown;
+      }[],
+      nextCursor: typeof payload.nextCursor === 'string' && payload.nextCursor ? payload.nextCursor : null,
+    };
+  });
+  const notes = await Promise.all<Note>(rows.map((data) => parseCloudNote(data, keyPair)));
+  const expiredTrash = expiredRows.flatMap((row) => {
+    if (typeof row?.id !== 'string' || typeof row.updatedAt !== 'string') return [];
+    const updatedAt = Date.parse(row.updatedAt);
+    return Number.isFinite(updatedAt) ? [{ id: row.id, updatedAt }] : [];
+  });
   return { notes, expiredTrash };
 }
 
@@ -93,11 +110,18 @@ export async function syncNoteToCloud(
   const headers: Record<string, string> = {};
   if (deviceId) headers['x-lattis-device-id'] = deviceId;
   const upload = async () => {
-    const res = await authFetch(`/api/notes/${safeId}`, {
+    const res = await syncFetch(`/api/notes/${safeId}`, {
       method: 'PUT',
       headers,
       body: JSON.stringify(await serializeNoteForCloud(note, keyPair)),
     }, uid);
+    if (res.status === 400 || res.status === 413) {
+      const payload = await res.json().catch(() => ({}));
+      throw new SyncRejectedError(
+        typeof payload.error === 'string' ? payload.error : 'The cloud workspace rejected this note.',
+        res.status
+      );
+    }
     if (!res.ok) throw new Error('Failed to sync note to PostgreSQL.');
   };
   if (!note.security.sealed) return upload();
@@ -113,7 +137,7 @@ export async function deleteNoteFromCloud(
   const safeId = encodeURIComponent(noteId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128));
   const headers: Record<string, string> = {};
   if (deviceId) headers['x-lattis-device-id'] = deviceId;
-  const res = await authFetch(`/api/notes/${safeId}`, { method: 'DELETE', headers }, uid);
+  const res = await syncFetch(`/api/notes/${safeId}`, { method: 'DELETE', headers }, uid);
   if (!res.ok) {
     throw new Error('Failed to delete note from PostgreSQL.');
   }
@@ -158,7 +182,12 @@ export async function saveOtpShareToCloud(record: OtpShareRecord): Promise<OtpSh
     body: JSON.stringify(record),
   });
   if (!res.ok) {
-    throw new Error('Failed to store encrypted share in PostgreSQL.');
+    const payload = await res.json().catch(() => ({}));
+    throw new Error(
+      res.status < 500 && typeof payload.error === 'string'
+        ? payload.error
+        : 'Failed to store encrypted share in PostgreSQL.'
+    );
   }
   return { ...record, storageMode: 'postgres' };
 }
@@ -256,7 +285,10 @@ export async function revokeOtpShare(
 ): Promise<void> {
   deleteLocalOtpShare(shareId);
   if (storageMode === 'local') return;
-  await authFetch(`/api/shares/${encodeURIComponent(shareId)}`, { method: 'DELETE' });
+  const res = await authFetch(`/api/shares/${encodeURIComponent(shareId)}`, { method: 'DELETE' });
+  if (!res.ok) {
+    throw new Error('Failed to revoke the share link. It is still active in the cloud.');
+  }
 }
 
 // Backwards-compatible aliases

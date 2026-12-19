@@ -153,6 +153,27 @@ export async function parseCloudNote(
   return note;
 }
 
+/**
+ * Follows `nextCursor` until the server reports the last page, so a workspace larger than
+ * one page is downloaded completely instead of being cut off at the newest notes.
+ */
+export async function downloadAllNotePages<T, U>(
+  fetchPage: (cursor: string | null) => Promise<{ notes: T[]; expiredTrash: U[]; nextCursor: string | null }>,
+  maxPages = 500
+): Promise<{ notes: T[]; expiredTrash: U[] }> {
+  const notes: T[] = [];
+  let expiredTrash: U[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    const result = await fetchPage(cursor);
+    notes.push(...result.notes);
+    if (page === 0) expiredTrash = result.expiredTrash;
+    cursor = result.nextCursor;
+    if (!cursor) return { notes, expiredTrash };
+  }
+  throw new Error('The cloud workspace is too large to download in one pass.');
+}
+
 export function createReconnectNoteDownload<T extends { id: string }, U extends { id: string }>() {
   const pendingDeletes = new Set<Set<string>>();
   return {
