@@ -115,8 +115,8 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
   const excludedCount = sealedNotes.length - anchorableCount;
   const unsealedCount = notes.length - sealedNotes.length;
   const latestBatch = batches[0] ?? null;
-  const shieldedBalance = wallet.shieldedBalanceStrk ?? 15.0;
-  const viewingKey = wallet.shieldedViewingKey ?? 'vk_strk20_8d4f9a21c6e03b71a5590f12e8b4d7c2';
+  const shieldedBalance = wallet.shieldedBalanceStrk ?? 0;
+  const viewingKey = wallet.shieldedViewingKey || '';
   const activePqScheme: StarknetPqSignatureScheme =
     wallet.pqSignatureScheme ?? 'ECDSA + SLH-DSA (Additive PQ)';
 
@@ -377,7 +377,9 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                 <div className="text-[11px] text-[var(--content-tertiary)]">Post-Quantum Signer</div>
                 <p className="mt-1 font-medium text-[var(--content-primary)]">{activePqScheme}</p>
                 <p className="mt-0.5 font-mono text-[11px] text-[var(--content-tertiary)] truncate">
-                  {wallet.accountAddress.slice(0, 14)}…{wallet.accountAddress.slice(-6)}
+                  {wallet.accountAddress
+                    ? `${wallet.accountAddress.slice(0, 14)}…${wallet.accountAddress.slice(-6)}`
+                    : 'No Sepolia wallet connected'}
                 </p>
               </div>
             </div>
@@ -402,21 +404,36 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
           </section>
         )}
 
+        {/* Clear distinction between real PQ Vault / Sepolia RPC and simulated STRK billing controls */}
+        <div className="px-4 py-2.5 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-[var(--content-secondary)]">
+            <span className="px-2 py-0.5 rounded-md bg-[var(--accent-muted)] text-[var(--accent)] font-mono text-[10.5px] font-semibold uppercase tracking-wide">
+              Preview · Simulated
+            </span>
+            <span>
+              STRK compute deposits, staking, STRK20 shielding, and session spend meters below are local UI previews (no tokens move on-chain). PQ ML-KEM-768/SLH-DSA encryption and Sepolia RPC reads are live.
+            </span>
+          </div>
+        </div>
+
         {/* Top KPI Strip (Flat Single-Elevation Grid) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] cosmaxis-edge">
-            <div className="text-[11px] text-[var(--content-tertiary)]">Public STRK Compute</div>
+            <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--content-tertiary)]">
+              <span>Public STRK Compute</span>
+              <span className="font-mono text-[10px] text-[var(--content-tertiary)]">Preview</span>
+            </div>
             <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-[var(--content-primary)]">
               {wallet.balanceStrk.toFixed(4)} <span className="text-xs text-[var(--accent)]">STRK</span>
             </div>
             <div className="mt-1 text-[11px] text-[var(--content-secondary)]">
-              ~{Math.floor(wallet.balanceStrk / 0.0035).toLocaleString()} AI note reviews
+              ~{Math.floor(wallet.balanceStrk / 0.0035).toLocaleString()} simulated AI reviews
             </div>
           </div>
 
           <div className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] cosmaxis-edge">
             <div className="flex items-center justify-between text-[11px] text-[var(--content-tertiary)]">
-              <span>STRK20 Shielded Pool</span>
+              <span>STRK20 Shielded Pool · Preview</span>
               <button
                 type="button"
                 onClick={() => setHideShielded((h) => !h)}
@@ -431,24 +448,30 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
               <span className="text-xs text-[#a78bfa]">sSTRK</span>
             </div>
             <div className="mt-1 text-[11px] text-[var(--content-secondary)]">
-              Private balances · Viewing key ready
+              {viewingKey ? 'Simulated · Viewing key ready' : 'Simulated · No viewing key'}
             </div>
           </div>
 
           <div className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] cosmaxis-edge">
-            <div className="text-[11px] text-[var(--content-tertiary)]">STRK Staked · Paymaster</div>
+            <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--content-tertiary)]">
+              <span>STRK Staked · Paymaster</span>
+              <span className="font-mono text-[10px] text-[var(--content-tertiary)]">Preview</span>
+            </div>
             <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-[var(--content-primary)]">
               {wallet.stakedStrk.toFixed(1)} <span className="text-xs text-[var(--content-tertiary)]">STRK</span>
             </div>
             <div className="mt-1 text-[11px] text-[var(--status-success)]">
               {wallet.stakedStrk >= 100
-                ? 'SNIP-29 Gas Sponsored'
-                : 'Stake 100 STRK to sponsor gas'}
+                ? 'SNIP-29 Gas Sponsored (Preview)'
+                : 'Stake 100 STRK to preview sponsorship'}
             </div>
           </div>
 
           <div className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] cosmaxis-edge">
-            <div className="text-[11px] text-[var(--content-tertiary)]">PQ Encrypted Vault</div>
+            <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--content-tertiary)]">
+              <span>PQ Encrypted Vault</span>
+              <span className="font-mono text-[10px] text-[var(--status-success)]">Live</span>
+            </div>
             <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-[var(--content-primary)]">
               {sealedNotes.length} / {notes.length}
             </div>
@@ -468,6 +491,9 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                 <h2 className="font-display text-sm font-semibold text-[var(--content-primary)]">
                   Starknet Smart Account &amp; Session Key
                 </h2>
+                <span className="px-1.5 py-0.5 rounded bg-[var(--surface-raised)] border border-[var(--border-subtle)] font-mono text-[10px] text-[var(--content-tertiary)]">
+                  Simulated
+                </span>
               </div>
               <button
                 type="button"
@@ -484,9 +510,11 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
 
             <div className="space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[var(--content-tertiary)]">Account Address (Unchanged)</span>
+                <span className="text-[var(--content-tertiary)]">Account Address</span>
                 <span className="font-mono text-[11px] text-[var(--content-secondary)]">
-                  {wallet.accountAddress.slice(0, 12)}…{wallet.accountAddress.slice(-8)}
+                  {wallet.accountAddress
+                    ? `${wallet.accountAddress.slice(0, 12)}…${wallet.accountAddress.slice(-8)}`
+                    : 'Not connected'}
                 </span>
               </div>
 
@@ -561,7 +589,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                 className="h-8 px-3 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-primary)] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5 text-[var(--accent)]" />
-                Deposit +10 STRK
+                Simulate +10 STRK
               </button>
               <button
                 type="button"
@@ -569,7 +597,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                 disabled={wallet.balanceStrk < 25}
                 className="h-8 px-3 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--content-secondary)] hover:text-[var(--content-primary)] disabled:opacity-45 cursor-pointer"
               >
-                Stake +25 STRK
+                Simulate Stake +25
               </button>
             </div>
           </section>
@@ -598,7 +626,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-[11px] text-[var(--content-tertiary)]">
-                    STRK20 Private Compute Pool
+                    STRK20 Private Compute Pool (Simulated)
                   </div>
                   <div className="font-mono text-sm font-semibold text-[var(--content-primary)] tabular-nums">
                     {hideShielded ? '•••• sSTRK (Hidden)' : `${shieldedBalance.toFixed(2)} sSTRK`}
@@ -630,25 +658,31 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
               <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px]">
                 <span className="text-[var(--content-tertiary)] truncate font-mono">
                   Viewing Key:{' '}
-                  {showViewingKey ? viewingKey : `${viewingKey.slice(0, 14)}••••••••`}
+                  {!viewingKey
+                    ? 'Not generated'
+                    : showViewingKey
+                      ? viewingKey
+                      : `${viewingKey.slice(0, 14)}••••••••`}
                 </span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setShowViewingKey((v) => !v)}
-                    className="h-6 px-2 rounded bg-[var(--surface-default)] border border-[var(--border-subtle)] text-[var(--content-secondary)] hover:text-[var(--content-primary)] cursor-pointer"
-                  >
-                    {showViewingKey ? 'Hide' : 'Reveal'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCopyViewingKey}
-                    className="h-6 px-2 rounded bg-[var(--surface-default)] border border-[var(--border-subtle)] text-[var(--content-secondary)] hover:text-[var(--content-primary)] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedVk ? <Check size={10} /> : <Copy size={10} />}
-                    <span>{copiedVk ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
+                {viewingKey && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowViewingKey((v) => !v)}
+                      className="h-6 px-2 rounded bg-[var(--surface-default)] border border-[var(--border-subtle)] text-[var(--content-secondary)] hover:text-[var(--content-primary)] cursor-pointer"
+                    >
+                      {showViewingKey ? 'Hide' : 'Reveal'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyViewingKey}
+                      className="h-6 px-2 rounded bg-[var(--surface-default)] border border-[var(--border-subtle)] text-[var(--content-secondary)] hover:text-[var(--content-primary)] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedVk ? <Check size={10} /> : <Copy size={10} />}
+                      <span>{copiedVk ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 

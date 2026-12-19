@@ -55,9 +55,11 @@ import {
   WorkspaceKeyChangedError,
 } from './services/pqKeyStorage';
 import {
+  WELCOME_NOTE_ID,
+  createInitialStrkWallet,
   createSeedNotes,
   createSeedProposals,
-  createSeedStrkWallet,
+  createWelcomeNotes,
 } from './core/seedWorkspace';
 import { analyzeNoteViaApi, askWorkspaceAiViaApi } from './services/aiClient';
 import {
@@ -181,15 +183,15 @@ class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundary
 
 function LattisWorkspaceApp() {
   const [notes, setNotes] = useState<Note[]>(() => {
-    const loaded = loadJson(STORAGE_KEYS.notes, createSeedNotes);
+    const loaded = loadJson(STORAGE_KEYS.notes, createWelcomeNotes);
     const cutoff = Date.now() - TRASH_RETENTION_MS;
     return loaded.filter((n) => !n.deletedAt || n.deletedAt > cutoff);
   });
   const [proposals, setProposals] = useState<AiReviewProposal[]>(() =>
-    loadJson(STORAGE_KEYS.proposals, () => createSeedProposals(createSeedNotes()))
+    loadJson(STORAGE_KEYS.proposals, () => [])
   );
   const [wallet, setWallet] = useState<StrkWalletState>(() =>
-    loadJson(STORAGE_KEYS.wallet, createSeedStrkWallet)
+    loadJson(STORAGE_KEYS.wallet, createInitialStrkWallet)
   );
   const [batches, setBatches] = useState<StarknetIntegrityBatch[]>(() =>
     loadJson(STORAGE_KEYS.batches, () => [])
@@ -544,10 +546,18 @@ function LattisWorkspaceApp() {
       const pendingDeletes = new Set(syncOutbox.pendingDeletes(uid));
       const remoteNotes = cloudNotes.filter((note) => !pendingDeletes.has(note.id));
       if (remoteNotes.length || expiredTrash.length) {
-        setNotes((localNotes) => removeExpiredCloudNotes(
-          remoteNotes.reduce((merged, remoteNote) => mergeCloudNote(uid, merged, remoteNote), localNotes),
-          expiredTrash
-        ));
+        setNotes((localNotes) => {
+          const isUntouchedWelcomeOnly =
+            remoteNotes.length > 0 &&
+            localNotes.length === 1 &&
+            localNotes[0].id === WELCOME_NOTE_ID &&
+            localNotes[0].createdAt === localNotes[0].updatedAt;
+          const baseLocal = isUntouchedWelcomeOnly ? [] : localNotes;
+          return removeExpiredCloudNotes(
+            remoteNotes.reduce((merged, remoteNote) => mergeCloudNote(uid, merged, remoteNote), baseLocal),
+            expiredTrash
+          );
+        });
       }
     },
     [mergeCloudNote, syncOutbox]
@@ -1060,22 +1070,13 @@ function LattisWorkspaceApp() {
   );
 
   const checkSessionCanSpend = useCallback(
-    (estimatedCost = 0.004): string | null => {
+    (_estimatedCost = 0.004): string | null => {
       if (!aiConfig.enabled) {
         return 'AI is currently disabled. Enable AI in Engine Settings to run analysis.';
       }
-      if (!wallet.sessionKey.active) {
-        return 'STRK Session Key is paused. Re-enable it in PQ Vault & STRK to authorize AI compute.';
-      }
-      if (wallet.balanceStrk < estimatedCost) {
-        return 'Insufficient STRK AI Compute balance. Deposit STRK in PQ Vault & STRK.';
-      }
-      if (wallet.sessionKey.spentThisWeekStrk + estimatedCost > wallet.sessionKey.weeklyCapStrk) {
-        return 'STRK weekly Session Key cap reached. Increase your cap in PQ Vault & STRK.';
-      }
       return null;
     },
-    [wallet, aiConfig.enabled]
+    [aiConfig.enabled]
   );
 
   const handleAnalyzeSingleNote = useCallback(
@@ -2051,42 +2052,61 @@ function LattisWorkspaceApp() {
     setWallet((prev) => ({
       ...prev,
       balanceStrk: Number((prev.balanceStrk - amount).toFixed(4)),
-      shieldedBalanceStrk: Number(((prev.shieldedBalanceStrk ?? 15.0) + amount).toFixed(4)),
+      shieldedBalanceStrk: Number(((prev.shieldedBalanceStrk ?? 0) + amount).toFixed(4)),
       ledger: [
         {
           id: `tx-shield-${Date.now()}`,
           timestamp: Date.now(),
           type: 'shield',
-          description: `STRK20 Shielded ${amount} STRK into Private Pool`,
+          description: `STRK20 Shielded ${amount} STRK into Private Pool (Preview)`,
           amountStrk: -amount,
           txRef: `0x0${Math.random().toString(16).slice(2, 8)}…strk20`,
         },
         ...prev.ledger,
       ],
     }));
-    showToast(`Shielded ${amount} STRK into STRK20 private pool`);
+    showToast(`Simulated shielding ${amount} STRK into STRK20 pool`);
   };
 
   const handleUnshieldStrk = (amount: number) => {
-    const currentShielded = wallet.shieldedBalanceStrk ?? 15.0;
+    const currentShielded = wallet.shieldedBalanceStrk ?? 0;
     if (currentShielded < amount) return;
     setWallet((prev) => ({
       ...prev,
       balanceStrk: Number((prev.balanceStrk + amount).toFixed(4)),
-      shieldedBalanceStrk: Number(((prev.shieldedBalanceStrk ?? 15.0) - amount).toFixed(4)),
+      shieldedBalanceStrk: Number(((prev.shieldedBalanceStrk ?? 0) - amount).toFixed(4)),
       ledger: [
         {
           id: `tx-unshield-${Date.now()}`,
           timestamp: Date.now(),
           type: 'unshield',
-          description: `STRK20 Unshielded ${amount} STRK to Compute Vault`,
+          description: `STRK20 Unshielded ${amount} STRK to Compute Vault (Preview)`,
           amountStrk: amount,
           txRef: `0x0${Math.random().toString(16).slice(2, 8)}…unshld`,
         },
         ...prev.ledger,
       ],
     }));
-    showToast(`Unshielded ${amount} STRK back to public compute balance`);
+    showToast(`Simulated unshielding ${amount} STRK back to compute balance`);
+  };
+
+  const handleLoadDemoWorkspace = () => {
+    const sampleNotes = createSeedNotes();
+    const sampleProposals = createSeedProposals(sampleNotes);
+    setNotes((prev) => {
+      const existingIds = new Set(prev.map((n) => n.id));
+      const additions = sampleNotes.filter((n) => !existingIds.has(n.id));
+      return additions.length > 0 ? [...additions, ...prev] : prev;
+    });
+    setProposals((prev) => {
+      const existingIds = new Set(prev.map((p) => p.id));
+      const additions = sampleProposals.filter((p) => !existingIds.has(p.id));
+      return additions.length > 0 ? [...additions, ...prev] : prev;
+    });
+    if (sampleNotes[0]) {
+      setSelectedNoteId(sampleNotes[0].id);
+    }
+    showToast('Loaded sample demo workspace notes & AI review proposals', 'ai');
   };
 
   const handleChangePqScheme = (scheme: StarknetPqSignatureScheme) => {
@@ -2553,6 +2573,7 @@ function LattisWorkspaceApp() {
         notes={activeNotes}
         onClose={() => setImportExportOpen(false)}
         onImportDrafts={handleImportDrafts}
+        onLoadDemoWorkspace={handleLoadDemoWorkspace}
         onShowToast={showToast}
       />
 

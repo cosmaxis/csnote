@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { and, desc, eq, gt, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { MAX_NOTE_CONTENT_CHARS, validateNoteLimits } from '../../core/noteLimits.ts';
 import { sealedRowForDownload } from '../../core/noteSync.ts';
 import { TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
 import { db } from './index.ts';
@@ -15,9 +16,16 @@ import {
 // keeping hot PostgreSQL rows compact and fast for 1M+ user index scans.
 const INLINE_CONTENT_THRESHOLD_BYTES = 16 * 1024;
 
-export const MAX_NOTE_CONTENT_CHARS = 200_000;
+export { MAX_NOTE_CONTENT_CHARS };
 export const MAX_ACTIVE_OTP_SHARES = 50;
 export const MAX_OTP_SHARE_PAYLOAD_CHARS = 1_000_000;
+
+export class NoteLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NoteLimitError';
+  }
+}
 
 function noteBlobKey(uid: string, safeNoteId: string): string {
   return sanitizeBlobKey(`users/${uid}/notes/${safeNoteId}.txt`);
@@ -258,15 +266,27 @@ export async function upsertNoteForUid(
   note: PersistedNoteInput
 ) {
   try {
+    const title = note.sealed ? '' : String(note.title || '');
+    const fullContent = note.sealed ? note.content : String(note.content || '');
+    const summary = note.sealed ? '' : String(note.summary || '');
+    const category = note.sealed ? 'Uncategorized' : String(note.category || 'Uncategorized');
+    const tags = !note.sealed && Array.isArray(note.tags) ? note.tags.map(String) : [];
+
+    const limitError = validateNoteLimits({
+      title,
+      content: fullContent,
+      summary,
+      category,
+      tags,
+      sealed: note.sealed,
+    });
+    if (limitError) {
+      throw new NoteLimitError(limitError);
+    }
+
     const userRow = await upsertUserRecord({ uid, email });
     const safeId = note.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-    const fullContent = note.sealed
-      ? note.content
-      : String(note.content || '').slice(0, MAX_NOTE_CONTENT_CHARS);
     const byteLength = Buffer.byteLength(fullContent, 'utf8');
-    const sanitizedTags = Array.isArray(note.tags)
-      ? note.tags.slice(0, 12).map((t) => String(t).slice(0, 48))
-      : [];
 
     return await withNoteWriteLock(`${userRow.id}:${safeId}`, async () => {
       // Timestamps come from the application clock: the columns have no time zone, so the database
@@ -321,11 +341,11 @@ export async function upsertNoteForUid(
           .values({
             id: safeId,
             userId: userRow.id,
-            title: String(note.title || '').slice(0, 240),
+            title,
             content: inlineContent,
-            summary: String(note.summary || '').slice(0, 1200),
-            category: String(note.category || 'Uncategorized').slice(0, 48),
-            tags: sanitizedTags,
+            summary,
+            category,
+            tags,
             pinned: Boolean(note.pinned),
             aiStatus: String(note.aiStatus || 'organized').slice(0, 32),
             sortRank: typeof note.sortRank === 'number' ? Math.round(note.sortRank) : null,
@@ -341,11 +361,11 @@ export async function upsertNoteForUid(
           .onConflictDoUpdate({
             target: [notes.userId, notes.id],
             set: {
-              title: String(note.title || '').slice(0, 240),
+              title,
               content: inlineContent,
-              summary: String(note.summary || '').slice(0, 1200),
-              category: String(note.category || 'Uncategorized').slice(0, 48),
-              tags: sanitizedTags,
+              summary,
+              category,
+              tags,
               pinned: Boolean(note.pinned),
               aiStatus: String(note.aiStatus || 'organized').slice(0, 32),
               sortRank: typeof note.sortRank === 'number' ? Math.round(note.sortRank) : null,
@@ -373,6 +393,9 @@ export async function upsertNoteForUid(
       });
     });
   } catch (error) {
+    if (error instanceof NoteLimitError) {
+      throw error;
+    }
     console.error('PostgreSQL upsertNoteForUid failed:', error);
     throw new Error('Failed to sync note to database.', { cause: error });
   }

@@ -46,6 +46,12 @@ import {
   InlineSpan,
   parseMarkdownProseLines,
 } from '../core/markdownFormat';
+import {
+  MAX_NOTE_TAG_CHARS,
+  MAX_NOTE_TAGS_COUNT,
+  MAX_NOTE_TITLE_CHARS,
+  validateNoteLimits,
+} from '../core/noteLimits';
 
 interface NoteEditorProps {
   note: Note | null;
@@ -297,6 +303,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       .replace(/[^a-z0-9-]/g, '-');
     if (!cleaned || note.tags.includes(cleaned)) {
       setNewTagInput('');
+      return;
+    }
+    if (note.tags.length >= MAX_NOTE_TAGS_COUNT) {
+      onShowToast?.(`Notes support up to ${MAX_NOTE_TAGS_COUNT} tags for cloud sync.`, 'warning');
+      return;
+    }
+    if (cleaned.length > MAX_NOTE_TAG_CHARS) {
+      onShowToast?.(`Tags must be ${MAX_NOTE_TAG_CHARS} characters or fewer.`, 'warning');
       return;
     }
     onUpdateNote(note.id, { tags: [...note.tags, cleaned] });
@@ -743,15 +757,47 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       {/* Scrollable Writing & Smart Formatted Canvas */}
       <div ref={canvasRef} className="flex-1 overflow-y-auto px-5 md:px-10 py-7">
         <div className="max-w-[68ch] mx-auto space-y-5">
+          {(() => {
+            const limitError = validateNoteLimits({
+              title: note.title,
+              content: note.content,
+              summary: note.summary,
+              category: note.category,
+              tags: note.tags,
+              sealed: note.security.sealed,
+            });
+            return limitError ? (
+              <div
+                role="alert"
+                className="px-3.5 py-2.5 rounded-xl bg-[var(--status-danger-muted)] border border-[var(--status-danger)]/35 text-xs text-[var(--status-danger)]"
+              >
+                {limitError} Shorten it before syncing to cloud.
+              </div>
+            ) : null;
+          })()}
+
           {/* Title Input */}
-          <input
-            type="text"
-            value={note.title}
-            onChange={(e) => onUpdateNote(note.id, { title: e.target.value })}
-            placeholder="Untitled thought…"
-            aria-label="Note title"
-            className="w-full bg-transparent font-display text-2xl md:text-[28px] font-semibold tracking-tight text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] focus:outline-none"
-          />
+          <div className="space-y-1">
+            <input
+              type="text"
+              value={note.title}
+              onChange={(e) => onUpdateNote(note.id, { title: e.target.value })}
+              placeholder="Untitled thought…"
+              aria-label="Note title"
+              className="w-full bg-transparent font-display text-2xl md:text-[28px] font-semibold tracking-tight text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] focus:outline-none"
+            />
+            {!note.security.sealed && note.title.length >= MAX_NOTE_TITLE_CHARS - 40 && (
+              <div
+                className={`text-[11px] font-mono tabular-nums ${
+                  note.title.length > MAX_NOTE_TITLE_CHARS
+                    ? 'text-[var(--status-danger)]'
+                    : 'text-[var(--content-tertiary)]'
+                }`}
+              >
+                Title: {note.title.length} / {MAX_NOTE_TITLE_CHARS}
+              </div>
+            )}
+          </div>
 
           {/* Interactive Tags & PQ Digest Row (Right-click or click × to delete) */}
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-[var(--content-tertiary)] pb-3 border-b border-[var(--border-subtle)]">
@@ -781,16 +827,23 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 </button>
               </span>
             ))}
-            <form onSubmit={handleAddTag} className="inline-flex items-center">
-              <input
-                type="text"
-                value={newTagInput}
-                onChange={(e) => setNewTagInput(e.target.value)}
-                placeholder="+ add tag"
-                aria-label="Add tag"
-                className="w-24 bg-transparent font-mono text-xs text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] focus:outline-none"
-              />
-            </form>
+            {note.tags.length < MAX_NOTE_TAGS_COUNT ? (
+              <form onSubmit={handleAddTag} className="inline-flex items-center">
+                <input
+                  type="text"
+                  value={newTagInput}
+                  maxLength={MAX_NOTE_TAG_CHARS + 1}
+                  onChange={(e) => setNewTagInput(e.target.value)}
+                  placeholder="+ add tag"
+                  aria-label="Add tag"
+                  className="w-24 bg-transparent font-mono text-xs text-[var(--content-primary)] placeholder:text-[var(--content-tertiary)] focus:outline-none"
+                />
+              </form>
+            ) : (
+              <span className="font-mono text-[11px] text-[var(--content-tertiary)]">
+                {note.tags.length}/{MAX_NOTE_TAGS_COUNT} tags
+              </span>
+            )}
             {note.security.sealed && note.security.contentDigest && (
               <span
                 className="ml-auto inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-[var(--status-success)]"

@@ -384,6 +384,11 @@ test('PostgreSQL note routes store, reject oversized bodies explicitly, and dele
   const oversized = await put('r1', { ...plainNote, content: 'x'.repeat(MAX_NOTE_CONTENT_CHARS + 1) });
   assert.equal(oversized.status, 413);
   assert.match(((await oversized.json()) as { error: string }).error, /200,000 character/);
+  assert.equal((await put('r1', { ...plainNote, title: 't'.repeat(241) })).status, 413);
+  assert.equal((await put('r1', { ...plainNote, summary: 's'.repeat(1201) })).status, 413);
+  assert.equal((await put('r1', { ...plainNote, category: 'c'.repeat(49) })).status, 413);
+  assert.equal((await put('r1', { ...plainNote, tags: Array.from({ length: 13 }, (_, i) => `t${i}`) })).status, 413);
+  assert.equal((await put('r1', { ...plainNote, tags: ['x'.repeat(49)] })).status, 413);
   const { notes: [stored] } = await listNotesForUid(uid);
   assert.equal(stored.title, 'Kept');
   assert.equal(stored.content.length, MAX_NOTE_CONTENT_CHARS);

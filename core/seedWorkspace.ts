@@ -5,6 +5,60 @@ import {
   StrkWalletState,
 } from '../types';
 
+export const WELCOME_NOTE_ID = 'note-welcome-lattis';
+
+export function createWelcomeNotes(): Note[] {
+  const now = Date.now();
+  return [
+    {
+      id: WELCOME_NOTE_ID,
+      title: 'Welcome to Cosmaxis Lattis',
+      content: `## Quick Start
+- Press **N** to capture a new note or paste code without triple backticks.
+- Press **⌘K** (or **Ctrl+K**) for instant local search across titles, tags, and content.
+- Click **Encrypt** in any note to seal it locally with **NIST ML-KEM-768 + AES-256-GCM** before cloud sync.
+- Sign in with Google from the sidebar to sync notes across devices in real time.
+
+## Tips
+- [ ] Create your first note with Quick Capture
+- [ ] Try \`#tags\` or drag notes onto folders in the sidebar
+- [ ] Open **Import & Export** anytime to bring in Markdown/JSON notes or load a sample workspace`,
+      summary: '',
+      category: NoteCategory.REFERENCE,
+      tags: ['welcome', 'guide'],
+      pinned: true,
+      createdAt: now,
+      updatedAt: now,
+      aiStatus: 'organized',
+      security: { sealed: false },
+    },
+  ];
+}
+
+export function createInitialStrkWallet(): StrkWalletState {
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  return {
+    accountAddress: '',
+    balanceStrk: 0,
+    stakedStrk: 0,
+    shieldedBalanceStrk: 0,
+    shieldedViewingKey: '',
+    pqSignatureScheme: 'ECDSA + SLH-DSA (Additive PQ)',
+    paymasterMode: 'strk_direct',
+    walletConnected: false,
+    sessionKey: {
+      keyId: 'sk_preview_local',
+      pqScheme: 'Starknet AA · ECDSA + SLH-DSA (Additive PQ)',
+      weeklyCapStrk: 5.0,
+      spentThisWeekStrk: 0,
+      expiresAt: now + 7 * day,
+      active: true,
+    },
+    ledger: [],
+  };
+}
+
 export function createSeedNotes(): Note[] {
   const now = Date.now();
   const min = 60 * 1000;
