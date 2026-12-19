@@ -177,6 +177,8 @@ export interface LoadWorkspaceResult {
   keyBackends: Record<WorkspaceKey, KeyBackendMode>;
   migratedKeys: WorkspaceKey[];
   failedKeys: WorkspaceKey[];
+  /** Keys whose IndexedDB read failed when no localStorage copy existed. */
+  unreadKeys: WorkspaceKey[];
   /** True when notes could not be read from IndexedDB and no localStorage copy existed. */
   notesReadError: boolean;
 }
@@ -201,13 +203,13 @@ export async function loadAndMigrateWorkspace(params: {
   const { idb, legacyStorage, fallbacks } = params;
   const migratedKeys: WorkspaceKey[] = [];
   const failedKeys: WorkspaceKey[] = [];
+  const unreadKeys: WorkspaceKey[] = [];
   const keyBackends: Record<WorkspaceKey, KeyBackendMode> = {
     notes: 'indexeddb',
     proposals: 'indexeddb',
     batches: 'indexeddb',
     wallet: 'indexeddb',
   };
-  let notesReadError = false;
   const dirtyFallbackKeys = readFallbackDirtySet(legacyStorage);
 
   const loadSingleKey = async <T>(key: WorkspaceKey, fallback: () => T): Promise<T> => {
@@ -264,9 +266,7 @@ export async function loadAndMigrateWorkspace(params: {
       if (legacy !== undefined) {
         return legacy;
       }
-      if (key === 'notes') {
-        notesReadError = true;
-      }
+      unreadKeys.push(key);
       return fallback();
     }
   };
@@ -285,7 +285,8 @@ export async function loadAndMigrateWorkspace(params: {
     keyBackends,
     migratedKeys,
     failedKeys,
-    notesReadError,
+    unreadKeys,
+    notesReadError: unreadKeys.includes('notes'),
   };
 }
 

@@ -431,7 +431,7 @@ function LattisWorkspaceApp() {
   // IndexedDB workspace persistence (Issue #15): migrate legacy localStorage once on mount
   // and debounce serialized writes instead of blocking keystrokes on 5 MB localStorage.
   const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
-  const [storageLoadError, setStorageLoadError] = useState(false);
+  const [unreadStorageKeys, setUnreadStorageKeys] = useState<WorkspaceKey[]>([]);
   const [hydrationAttempt, setHydrationAttempt] = useState(0);
   const workspaceHydratedRef = useRef(false);
   const initialNotesRef = useRef(notes);
@@ -477,7 +477,7 @@ function LattisWorkspaceApp() {
 
   useEffect(() => {
     let cancelled = false;
-    setStorageLoadError(false);
+    setUnreadStorageKeys([]);
     void loadAndMigrateWorkspace({
       idb: workspaceStorage.idb,
       legacyStorage: getLocalStorage(),
@@ -490,8 +490,31 @@ function LattisWorkspaceApp() {
     }).then((result) => {
       if (cancelled) return;
       workspaceStorage.queue.setKeyBackends(result.keyBackends);
+      const unreadSet = new Set(result.unreadKeys);
 
-      if (!preHydrationDirtyKeysRef.current.has('proposals')) {
+      if (!unreadSet.has('notes')) {
+        const cutoff = Date.now() - TRASH_RETENTION_MS;
+        const persistedNotes = result.snapshot.notes.filter((n) => !n.deletedAt || n.deletedAt > cutoff);
+        const expiredTrashRemoved = persistedNotes.length !== result.snapshot.notes.length;
+        const hadNotePreMutations =
+          preHydrationMutatedIdsRef.current.size > 0 || preHydrationDeletedIdsRef.current.size > 0;
+        const mergedNotes = mergePreHydrationNotes(
+          persistedNotes,
+          notesRef.current,
+          preHydrationMutatedIdsRef.current,
+          preHydrationDeletedIdsRef.current
+        );
+        // Mark notes dirty when expired trash was pruned or pre-hydration edits were merged so storage updates.
+        loadedSnapshotRef.current.notes = hadNotePreMutations || expiredTrashRemoved ? null : mergedNotes;
+        notesRef.current = mergedNotes;
+        setNotes(mergedNotes);
+        setSelectedNoteId((currentId) => {
+          if (currentId && mergedNotes.some((n) => !n.deletedAt && n.id === currentId)) return currentId;
+          return mergedNotes.find((n) => !n.deletedAt)?.id ?? null;
+        });
+      }
+
+      if (!unreadSet.has('proposals') && !preHydrationDirtyKeysRef.current.has('proposals')) {
         loadedSnapshotRef.current.proposals = result.snapshot.proposals;
         proposalsRef.current = result.snapshot.proposals;
         setProposals(result.snapshot.proposals);
@@ -503,44 +526,24 @@ function LattisWorkspaceApp() {
         });
       }
 
-      if (!preHydrationDirtyKeysRef.current.has('batches')) {
+      if (!unreadSet.has('batches') && !preHydrationDirtyKeysRef.current.has('batches')) {
         loadedSnapshotRef.current.batches = result.snapshot.batches;
         batchesRef.current = result.snapshot.batches;
         setBatches(result.snapshot.batches);
       }
 
-      if (!preHydrationDirtyKeysRef.current.has('wallet')) {
+      if (!unreadSet.has('wallet') && !preHydrationDirtyKeysRef.current.has('wallet')) {
         loadedSnapshotRef.current.wallet = result.snapshot.wallet;
         walletRef.current = result.snapshot.wallet;
         setWallet(result.snapshot.wallet);
       }
 
-      // If IndexedDB exists in this browser but reading notes failed with no localStorage copy,
-      // stop hydration with a recoverable error rather than treating an unread workspace as empty.
-      if (result.notesReadError && typeof indexedDB !== 'undefined') {
-        setStorageLoadError(true);
+      // If IndexedDB exists in this browser but reading any collection failed with no localStorage copy,
+      // pause hydration with a recoverable screen rather than replacing unread data with defaults.
+      if (result.unreadKeys.length > 0 && typeof indexedDB !== 'undefined') {
+        setUnreadStorageKeys(result.unreadKeys);
         return;
       }
-
-      const cutoff = Date.now() - TRASH_RETENTION_MS;
-      const persistedNotes = result.snapshot.notes.filter((n) => !n.deletedAt || n.deletedAt > cutoff);
-      const expiredTrashRemoved = persistedNotes.length !== result.snapshot.notes.length;
-      const hadNotePreMutations =
-        preHydrationMutatedIdsRef.current.size > 0 || preHydrationDeletedIdsRef.current.size > 0;
-      const mergedNotes = mergePreHydrationNotes(
-        persistedNotes,
-        notesRef.current,
-        preHydrationMutatedIdsRef.current,
-        preHydrationDeletedIdsRef.current
-      );
-      // Mark notes dirty when expired trash was pruned or pre-hydration edits were merged so storage updates.
-      loadedSnapshotRef.current.notes = hadNotePreMutations || expiredTrashRemoved ? null : mergedNotes;
-      notesRef.current = mergedNotes;
-      setNotes(mergedNotes);
-      setSelectedNoteId((currentId) => {
-        if (currentId && mergedNotes.some((n) => !n.deletedAt && n.id === currentId)) return currentId;
-        return mergedNotes.find((n) => !n.deletedAt)?.id ?? null;
-      });
 
       workspaceHydratedRef.current = true;
       setWorkspaceHydrated(true);
@@ -2335,7 +2338,7 @@ function LattisWorkspaceApp() {
     [analyzingNoteIds]
   );
 
-  if (storageLoadError) {
+  if (unreadStorageKeys.length > 0) {
     return (
       <div className="h-[100dvh] w-full flex items-center justify-center bg-[var(--surface-base)] text-[var(--content-primary)] p-6">
         <div className="max-w-md w-full p-6 rounded-2xl bg-[var(--surface-default)] border border-[var(--border-default)] space-y-4 text-center">
@@ -2346,7 +2349,7 @@ function LattisWorkspaceApp() {
             Unable to read local workspace storage
           </h1>
           <p className="text-xs text-[var(--content-secondary)] leading-relaxed">
-            IndexedDB could not be read on this device. To protect any stored notes from being overwritten, workspace loading was paused.
+            IndexedDB could not read {unreadStorageKeys.join(', ')} on this device. To protect stored workspace data from being replaced with defaults, loading was paused.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <button
@@ -2359,9 +2362,16 @@ function LattisWorkspaceApp() {
             <button
               type="button"
               onClick={() => {
-                workspaceStorage.queue.setKeyBackends({ notes: 'localStorage' });
-                loadedSnapshotRef.current.notes = notesRef.current;
-                setStorageLoadError(false);
+                const fallbackOverrides: Partial<Record<WorkspaceKey, 'localStorage'>> = {};
+                for (const key of unreadStorageKeys) {
+                  fallbackOverrides[key] = 'localStorage';
+                  if (key === 'notes') loadedSnapshotRef.current.notes = notesRef.current;
+                  if (key === 'proposals') loadedSnapshotRef.current.proposals = proposalsRef.current;
+                  if (key === 'batches') loadedSnapshotRef.current.batches = batchesRef.current;
+                  if (key === 'wallet') loadedSnapshotRef.current.wallet = walletRef.current;
+                }
+                workspaceStorage.queue.setKeyBackends(fallbackOverrides);
+                setUnreadStorageKeys([]);
                 workspaceHydratedRef.current = true;
                 setWorkspaceHydrated(true);
               }}

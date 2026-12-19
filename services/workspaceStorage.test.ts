@@ -293,6 +293,7 @@ test('loadAndMigrateWorkspace flags notesReadError when IndexedDB fails to read 
   });
 
   assert.equal(res.notesReadError, true);
+  assert.deepEqual(res.unreadKeys, ['notes', 'proposals', 'batches', 'wallet']);
   assert.equal(res.keyBackends.notes, 'localStorage');
 });
 
