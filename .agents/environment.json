@@ -1,0 +1,9 @@
+{
+  "install": "bash .agents/setup.sh",
+  "terminals": [
+    {
+      "name": "dev",
+      "command": "npm run dev"
+    }
+  ]
+}
