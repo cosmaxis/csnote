@@ -28,7 +28,9 @@ export const requireAuth = async (
     next();
     return;
   } catch (error) {
-    console.error('Error verifying Firebase ID token:', error);
+    // One line per rejection: anyone can send bad tokens, so full stack traces would flood the logs.
+    const code = (error as { code?: unknown } | null)?.code;
+    console.warn('Rejected Firebase ID token:', typeof code === 'string' ? code : 'unknown error');
     res.status(401).json({ error: 'Unauthorized: Invalid token' });
     return;
   }

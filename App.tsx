@@ -45,6 +45,7 @@ import {
 } from './core/pqVault';
 import { createReconnectNoteDownload, mergeRemoteNoteIdempotent, parseCloudNote, removeExpiredCloudNotes } from './core/noteSync';
 import { NoteSaveQueue } from './core/noteSaveQueue';
+import { flushSyncOutbox, RetryBackoff, SyncOutbox, SyncRejectedError } from './core/syncOutbox';
 import { TRASH_RETENTION_MS } from './core/trashRetention';
 import {
   loadWorkspaceKeyPair,
@@ -113,6 +114,14 @@ const STORAGE_KEYS = {
   aiConfig: 'cosmaxis-lattis-ai-config-v1',
   registryContract: 'cosmaxis-lattis-sepolia-registry-v1',
 } as const;
+
+function getLocalStorage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
 
 function loadJson<T>(key: string, fallback: () => T): T {
   try {
@@ -265,6 +274,19 @@ function LattisWorkspaceApp() {
     loadLocalOtpShares()
   );
   const [noteSaveQueue] = useState(() => new NoteSaveQueue(1200));
+  const [syncOutbox] = useState(() => new SyncOutbox(getLocalStorage()));
+  // Every cloud download goes through this tracker so a note deleted while a download is in
+  // flight is not re-added from that download's older snapshot.
+  const [noteDownloads] = useState(() =>
+    createReconnectNoteDownload<Note, { id: string; updatedAt: number }>()
+  );
+  const [outboxFlushRequest, setOutboxFlushRequest] = useState(0);
+  const requestOutboxFlush = useCallback(() => setOutboxFlushRequest((n) => n + 1), []);
+  const [outboxRetry] = useState(() => new RetryBackoff(() => setOutboxFlushRequest((n) => n + 1)));
+  const notesRef = useRef(notes);
+  const flushingOutboxRef = useRef(false);
+  const flushOutboxAgainRef = useRef(false);
+  const storageWarningShownRef = useRef(false);
   const [pendingSealedUploads] = useState(() => {
     try {
       return new Map<string, number>(JSON.parse(sessionStorage.getItem('lattis-pending-sealed-uploads') ?? '[]'));
@@ -507,11 +529,38 @@ function LattisWorkspaceApp() {
     }
   }, [section, sepoliaStatus, refreshSepoliaStatus]);
 
+  const mergeCloudNote = useCallback(
+    (uid: string, localNotes: Note[], remoteNote: Note) => {
+      const merged = mergeRemoteNoteIdempotent(localNotes, remoteNote, pendingSealedUploads.get(`${uid}:${remoteNote.id}`));
+      if (merged === localNotes || !remoteNote.deletedAt || remoteNote.deletedAt > Date.now() - TRASH_RETENTION_MS) return merged;
+      return merged.filter((note) => note.id !== remoteNote.id);
+    },
+    [pendingSealedUploads]
+  );
+
+  const mergeCloudSnapshot = useCallback(
+    (uid: string, { notes: cloudNotes, expiredTrash }: Awaited<ReturnType<typeof loadUserSyncedNotes>>) => {
+      // A note whose permanent delete has not reached the cloud yet must not come back.
+      const pendingDeletes = new Set(syncOutbox.pendingDeletes(uid));
+      const remoteNotes = cloudNotes.filter((note) => !pendingDeletes.has(note.id));
+      if (remoteNotes.length || expiredTrash.length) {
+        setNotes((localNotes) => removeExpiredCloudNotes(
+          remoteNotes.reduce((merged, remoteNote) => mergeCloudNote(uid, merged, remoteNote), localNotes),
+          expiredTrash
+        ));
+      }
+    },
+    [mergeCloudNote, syncOutbox]
+  );
+
   // Firebase Auth listener + PostgreSQL hydration + Real-Time WebSocket Sync
   useEffect(() => {
     let authRevision = 0;
+    let hydrationRetry: RetryBackoff | null = null;
     const unsub = subscribeAuthState(async (user) => {
       const revision = ++authRevision;
+      hydrationRetry?.reset();
+      hydrationRetry = null;
       if (!user) {
         realtimeClientRef.current?.stop();
         realtimeClientRef.current = null;
@@ -528,43 +577,93 @@ function LattisWorkspaceApp() {
         emailVerified: Boolean(user.emailVerified),
         syncStatus: 'syncing',
       };
-      const mergeCloudNote = (localNotes: Note[], remoteNote: Note) => {
-        const merged = mergeRemoteNoteIdempotent(localNotes, remoteNote, pendingSealedUploads.get(`${user.uid}:${remoteNote.id}`));
-        if (merged === localNotes || !remoteNote.deletedAt || remoteNote.deletedAt > Date.now() - TRASH_RETENTION_MS) return merged;
-        return merged.filter((note) => note.id !== remoteNote.id);
-      };
-      const applyCloudNotes = ({ notes: remoteNotes, expiredTrash }: Awaited<ReturnType<typeof loadUserSyncedNotes>>) => {
+      const applyCloudNotes = (snapshot: Awaited<ReturnType<typeof loadUserSyncedNotes>>) => {
         if (revision !== authRevision) return;
-        if (remoteNotes.length || expiredTrash.length) {
-          setNotes((localNotes) => removeExpiredCloudNotes(remoteNotes.reduce(mergeCloudNote, localNotes), expiredTrash));
+        mergeCloudSnapshot(user.uid, snapshot);
+        requestOutboxFlush();
+      };
+      setAccount(nextAccount);
+
+      // The first download fails when the app starts offline or the API is unavailable; it is
+      // repeated with backoff, and immediately once sync connects.
+      let hydrationPending = false;
+      let hydrating = false;
+      const retryHydration = new RetryBackoff(() => void hydrate());
+      hydrationRetry = retryHydration;
+      const hydrate = async () => {
+        if (revision !== authRevision || hydrating) return;
+        hydrating = true;
+        try {
+          await registerOrUpdateUserProfile(
+            user,
+            keyPair?.publicKeyFingerprint || 'pending-pq-key'
+          );
+          const [, cloudShares, cloudBatches] = await Promise.all([
+            noteDownloads.load(() => loadUserSyncedNotes(user.uid, keyPair), applyCloudNotes),
+            listUserOtpShares(user.uid),
+            loadPersistedStarknetBatches().catch(() => [] as StarknetIntegrityBatch[]),
+          ]);
+
+          if (revision !== authRevision) return;
+
+          if (cloudBatches.length > 0) {
+            setBatches((localBatches) => {
+              const merged = new Map<string, StarknetIntegrityBatch>();
+              localBatches.forEach((b) => merged.set(b.batchId, b));
+              cloudBatches.forEach((cb) => merged.set(cb.batchId, cb));
+              return Array.from(merged.values()).sort((a, b) => b.anchoredAt - a.anchoredAt);
+            });
+          }
+
+          const localShares = loadLocalOtpShares();
+          const combinedShares = new Map<string, OtpShareRecord>();
+          localShares.forEach((s) => combinedShares.set(s.shareId, s));
+          cloudShares.forEach((s) => combinedShares.set(s.shareId, s));
+          setActiveShares(Array.from(combinedShares.values()));
+
+          hydrationPending = false;
+          retryHydration.reset();
+          setAccount((prev) =>
+            prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
+          );
+        } catch {
+          if (revision !== authRevision) return;
+          hydrationPending = true;
+          retryHydration.schedule();
+          setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
+        } finally {
+          hydrating = false;
         }
       };
-      const reconnectDownload = createReconnectNoteDownload<Note, { id: string; updatedAt: number }>();
-      setAccount(nextAccount);
 
       // Start authenticated multi-device WebSocket sync (/ws/sync)
       realtimeClientRef.current?.stop();
       const wsClient = new RealtimeSyncClient({
         onStatusChange: (status) => {
-          if (status === 'connected') {
-            setAccount((prev) =>
-              prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
-            );
+          if (status !== 'connected' || revision !== authRevision) return;
+          if (hydrationPending) {
+            retryHydration.reset();
+            void hydrate();
+            return;
           }
+          setAccount((prev) =>
+            prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
+          );
         },
         onRemoteNoteUpserted: async (row) => {
           const remoteNote = await parseCloudNote(row, keyPair);
-          if (revision === authRevision) {
-            setNotes((prev) => mergeCloudNote(prev, remoteNote));
+          if (revision === authRevision && !syncOutbox.hasPendingDelete(user.uid, remoteNote.id)) {
+            setNotes((prev) => mergeCloudNote(user.uid, prev, remoteNote));
           }
         },
         onRemoteNoteDeleted: (deletedId) => {
           if (revision !== authRevision) return;
-          reconnectDownload.recordDeletion(deletedId);
+          noteDownloads.recordDeletion(deletedId);
+          syncOutbox.dropUpsert(user.uid, deletedId);
           setNotes((prev) => prev.filter((n) => n.id !== deletedId));
         },
         onReconnect: () => {
-          void reconnectDownload.load(() => loadUserSyncedNotes(user.uid, keyPair), applyCloudNotes)
+          void noteDownloads.load(() => loadUserSyncedNotes(user.uid, keyPair), applyCloudNotes)
             .catch(() => undefined);
         },
         onRemoteBatchAnchored: (remoteBatch) => {
@@ -576,59 +675,34 @@ function LattisWorkspaceApp() {
       realtimeClientRef.current = wsClient;
       wsClient.start();
 
-      try {
-        await registerOrUpdateUserProfile(
-          user,
-          keyPair?.publicKeyFingerprint || 'pending-pq-key'
-        );
-        const [cloudNotes, cloudShares, cloudBatches] = await Promise.all([
-          loadUserSyncedNotes(user.uid, keyPair),
-          listUserOtpShares(user.uid),
-          loadPersistedStarknetBatches().catch(() => [] as StarknetIntegrityBatch[]),
-        ]);
-
-        if (revision !== authRevision) return;
-        applyCloudNotes(cloudNotes);
-
-        if (cloudBatches.length > 0) {
-          setBatches((localBatches) => {
-            const merged = new Map<string, StarknetIntegrityBatch>();
-            localBatches.forEach((b) => merged.set(b.batchId, b));
-            cloudBatches.forEach((cb) => merged.set(cb.batchId, cb));
-            return Array.from(merged.values()).sort((a, b) => b.anchoredAt - a.anchoredAt);
-          });
-        }
-
-        const localShares = loadLocalOtpShares();
-        const combinedShares = new Map<string, OtpShareRecord>();
-        localShares.forEach((s) => combinedShares.set(s.shareId, s));
-        cloudShares.forEach((s) => combinedShares.set(s.shareId, s));
-        setActiveShares(Array.from(combinedShares.values()));
-
-        setAccount((prev) =>
-          prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
-        );
-      } catch {
-        if (revision !== authRevision) return;
-        setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
-      }
+      await hydrate();
     });
 
     return () => {
       authRevision++;
+      hydrationRetry?.reset();
       unsub();
       realtimeClientRef.current?.stop();
     };
-  }, [keyPair?.publicKeyFingerprint, pendingSealedUploads]);
+  }, [keyPair?.publicKeyFingerprint, mergeCloudNote, mergeCloudSnapshot, noteDownloads, requestOutboxFlush, syncOutbox]);
 
   // Persist workspace state locally
   useEffect(() => {
+    notesRef.current = notes;
     try {
       localStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes));
+      storageWarningShownRef.current = false;
     } catch {
-      // ignore
+      // Silently dropping the write would lose every later edit on reload.
+      if (!storageWarningShownRef.current) {
+        storageWarningShownRef.current = true;
+        showToast(
+          'This browser is out of storage space, so new changes are not being saved on this device. Export your workspace or free up space.',
+          'danger'
+        );
+      }
     }
-  }, [notes]);
+  }, [notes, showToast]);
 
   useEffect(() => {
     try {
@@ -660,22 +734,84 @@ function LattisWorkspaceApp() {
       if (!account?.emailVerified || note.security.locked) return;
       trackSealedUpload(account.uid, note, false);
       const { uid } = account;
+      // Recorded before the upload so a failed or interrupted save is retried later.
+      syncOutbox.markUpsert(uid, note.id, note.updatedAt);
       noteSaveQueue.schedule(`${uid}:${note.id}`, async () => {
         setAccount((prev) => prev?.uid === uid ? { ...prev, syncStatus: 'syncing' } : prev);
         try {
           await syncNoteToCloud(uid, note, syncKeyPair, deviceIdRef.current);
           trackSealedUpload(uid, note, true);
+          syncOutbox.clearUpsert(uid, note.id, note.updatedAt);
           setAccount((prev) =>
             prev?.uid === uid ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : prev
           );
         } catch (error) {
           setAccount((prev) => prev?.uid === uid ? { ...prev, syncStatus: 'error' } : prev);
-          if (error instanceof WorkspaceKeyChangedError) showStaleWorkspaceKeyNotice();
+          if (error instanceof WorkspaceKeyChangedError) {
+            showStaleWorkspaceKeyNotice();
+          } else if (error instanceof SyncRejectedError) {
+            syncOutbox.clearUpsert(uid, note.id, note.updatedAt);
+            showToast(error.message, 'danger');
+          } else {
+            outboxRetry.schedule();
+          }
         }
       });
     },
-    [account, keyPair, noteSaveQueue, showStaleWorkspaceKeyNotice, trackSealedUpload]
+    [account, keyPair, noteSaveQueue, outboxRetry, showStaleWorkspaceKeyNotice, showToast, syncOutbox, trackSealedUpload]
   );
+
+  // Send changes that never reached the cloud (offline edits, failed saves, bulk imports)
+  useEffect(() => {
+    if (outboxFlushRequest === 0 || !account?.emailVerified) return;
+    if (flushingOutboxRef.current) {
+      flushOutboxAgainRef.current = true;
+      return;
+    }
+    const { uid } = account;
+    if (syncOutbox.isEmpty(uid)) return;
+
+    flushingOutboxRef.current = true;
+    setAccount((prev) => prev?.uid === uid ? { ...prev, syncStatus: 'syncing' } : prev);
+    void flushSyncOutbox({
+      outbox: syncOutbox,
+      uid,
+      getNote: (noteId) => notesRef.current.find((note) => note.id === noteId),
+      canUpload: (note) => !note.security.locked,
+      upload: (note) => noteSaveQueue.run(`${uid}:${note.id}`, async () => {
+        await syncNoteToCloud(uid, note, keyPair, deviceIdRef.current);
+        trackSealedUpload(uid, note, true);
+      }),
+      remove: (noteId) => noteSaveQueue.run(`${uid}:${noteId}`, async () => {
+        await deleteNoteFromCloud(uid, noteId, deviceIdRef.current);
+        noteDownloads.recordDeletion(noteId);
+      }),
+    }).then((result) => {
+      if (result.failed > 0) outboxRetry.schedule();
+      else outboxRetry.reset();
+      setAccount((prev) => {
+        if (prev?.uid !== uid) return prev;
+        return result.failed > 0
+          ? { ...prev, syncStatus: 'error' }
+          : { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() };
+      });
+      if (result.rejected.length > 0) showToast(result.rejected[0].message, 'danger');
+    }).finally(() => {
+      flushingOutboxRef.current = false;
+      if (flushOutboxAgainRef.current) {
+        flushOutboxAgainRef.current = false;
+        requestOutboxFlush();
+      }
+    });
+  }, [outboxFlushRequest]);
+
+  useEffect(() => {
+    window.addEventListener('online', requestOutboxFlush);
+    return () => {
+      window.removeEventListener('online', requestOutboxFlush);
+      outboxRetry.reset();
+    };
+  }, [outboxRetry, requestOutboxFlush]);
 
   const handleSyncAllToCloud = async () => {
     if (!account?.emailVerified) return;
@@ -683,8 +819,21 @@ function LattisWorkspaceApp() {
     try {
       const { uid } = account;
       const isPending = (note: Note) => Number(pendingSealedUploads.get(`${uid}:${note.id}`) === note.updatedAt);
-      const syncableNotes = notes.filter((note) => !note.security.locked)
-        .sort((a, b) => isPending(b) - isPending(a)).slice(0, 50);
+      for (const noteId of syncOutbox.pendingDeletes(uid)) {
+        await noteSaveQueue.run(`${uid}:${noteId}`, () => deleteNoteFromCloud(uid, noteId, deviceIdRef.current));
+        noteDownloads.recordDeletion(noteId);
+        syncOutbox.clearDelete(uid, noteId);
+      }
+      // Upload only what the cloud is missing or holds an older copy of, however many notes that is.
+      const cloudUpdatedAt = new Map<string, number>();
+      await noteDownloads.load(() => loadUserSyncedNotes(uid, keyPair), (cloud) => {
+        cloud.notes.forEach((note) => cloudUpdatedAt.set(note.id, note.updatedAt));
+        mergeCloudSnapshot(uid, cloud);
+      });
+      const syncableNotes = notesRef.current
+        .filter((note) => !note.security.locked &&
+          (isPending(note) === 1 || note.updatedAt > (cloudUpdatedAt.get(note.id) ?? -Infinity)))
+        .sort((a, b) => isPending(b) - isPending(a));
       let staleKeyError: WorkspaceKeyChangedError | undefined;
       await noteSaveQueue.runBatch(syncableNotes.map((note) => ({
         key: `${uid}:${note.id}`,
@@ -692,6 +841,7 @@ function LattisWorkspaceApp() {
           try {
             await syncNoteToCloud(uid, note, keyPair, deviceIdRef.current);
             trackSealedUpload(uid, note, true);
+            syncOutbox.clearUpsert(uid, note.id, note.updatedAt);
           } catch (error) {
             if (!(error instanceof WorkspaceKeyChangedError)) throw error;
             trackSealedUpload(uid, note, false);
@@ -700,13 +850,19 @@ function LattisWorkspaceApp() {
         },
       })));
       if (staleKeyError) throw staleKeyError;
+      outboxRetry.reset();
       setAccount((prev) =>
         prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
       );
-      showToast(`Synced ${syncableNotes.length} notes to cloud workspace`);
+      showToast(
+        syncableNotes.length > 0
+          ? `Synced ${syncableNotes.length} ${syncableNotes.length === 1 ? 'note' : 'notes'} to cloud workspace`
+          : 'Cloud workspace is already up to date'
+      );
     } catch (error) {
       setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
-      reportWorkspaceKeyError(error, 'Cloud sync failed. Please check your connection and try again.');
+      if (error instanceof SyncRejectedError) showToast(error.message, 'danger');
+      else reportWorkspaceKeyError(error, 'Cloud sync failed. Please check your connection and try again.');
     }
   };
 
@@ -1139,13 +1295,16 @@ function LattisWorkspaceApp() {
 
   const handleUpdateNote = useCallback(
     (id: string, patch: Partial<Note>) => {
+      // Read the clock once, outside the updater: React may run updaters twice, and the
+      // timestamp handed to cloud sync must be the one stored in state.
+      const updatedAt = Date.now();
       setNotes((prev) =>
         prev.map((n) => {
           if (n.id !== id || n.security.locked) return n;
           const updated: Note = {
             ...n,
             ...patch,
-            updatedAt: Date.now(),
+            updatedAt,
           };
           scheduleCloudNoteSync(updated);
           return updated;
@@ -1160,13 +1319,14 @@ function LattisWorkspaceApp() {
       const target = notes.find((note) => note.id === id);
       if (!target || target.security.locked) return;
       const restoredTitle = target.title || 'Untitled Note';
+      const updatedAt = Date.now();
       setNotes((prev) =>
         prev.map((n) => {
           if (n.id !== id || n.security.locked) return n;
           const restored: Note = {
             ...n,
             deletedAt: undefined,
-            updatedAt: Date.now(),
+            updatedAt,
           };
           scheduleCloudNoteSync(restored);
           return restored;
@@ -1226,8 +1386,16 @@ function LattisWorkspaceApp() {
     if (!account?.emailVerified) return;
     const { uid } = account;
     const key = `${uid}:${id}`;
-    void noteSaveQueue.run(key, () => deleteNoteFromCloud(uid, id, deviceIdRef.current)).catch(() => undefined);
-  }, [account, noteSaveQueue]);
+    // Kept until the cloud confirms, so a failed delete is retried and the note cannot come back.
+    syncOutbox.markDelete(uid, id);
+    void noteSaveQueue.run(key, () => deleteNoteFromCloud(uid, id, deviceIdRef.current)).then(
+      () => {
+        noteDownloads.recordDeletion(id);
+        syncOutbox.clearDelete(uid, id);
+      },
+      () => outboxRetry.schedule()
+    );
+  }, [account, noteDownloads, noteSaveQueue, outboxRetry, syncOutbox]);
 
   const handlePermanentDeleteNote = useCallback(
     (id: string) => {
@@ -1268,8 +1436,12 @@ function LattisWorkspaceApp() {
       }));
 
       setNotes((prev) => [...created, ...prev]);
-      for (const item of created.slice(0, 20)) {
-        scheduleCloudNoteSync(item);
+      if (account?.emailVerified) {
+        // Queue every imported note; the outbox uploads them one at a time within rate limits.
+        for (const item of created) {
+          syncOutbox.markUpsert(account.uid, item.id, item.updatedAt);
+        }
+        requestOutboxFlush();
       }
       setSelectedNoteId(created[0].id);
       setSection('workspace');
@@ -1281,7 +1453,7 @@ function LattisWorkspaceApp() {
         'success'
       );
     },
-    [scheduleCloudNoteSync, showToast]
+    [account, requestOutboxFlush, showToast, syncOutbox]
   );
 
   const handleChangeRegistryContract = useCallback(
@@ -1311,13 +1483,14 @@ function LattisWorkspaceApp() {
   const handleDeleteTagGlobally = useCallback(
     (tag: string) => {
       const affected = notes.filter((n) => n.tags.includes(tag)).length;
+      const updatedAt = Date.now();
       setNotes((prev) =>
         prev.map((n) => {
           if (!n.tags.includes(tag)) return n;
           const updated: Note = {
             ...n,
             tags: n.tags.filter((t) => t !== tag),
-            updatedAt: Date.now(),
+            updatedAt,
           };
           scheduleCloudNoteSync(updated);
           return updated;
@@ -1528,6 +1701,7 @@ function LattisWorkspaceApp() {
         byNoteId.set(prop.noteId, prop);
       }
 
+      const updatedAt = Date.now();
       setNotes((prevNotes) =>
         prevNotes.map((n) => {
           const prop = byNoteId.get(n.id);
@@ -1551,7 +1725,7 @@ function LattisWorkspaceApp() {
             tags: organization ? prop.proposedTags : n.tags,
             summary: summary ? prop.proposedSummary : n.summary,
             aiStatus: 'organized',
-            updatedAt: Date.now(),
+            updatedAt,
           };
           scheduleCloudNoteSync(updated);
           return updated;
@@ -1612,6 +1786,7 @@ function LattisWorkspaceApp() {
     const { previousNotes, proposalIds } = lastUndoBatch;
     const idSet = new Set(proposalIds);
 
+    const updatedAt = Date.now();
     setNotes((prev) =>
       prev.map((n) => {
         const snap = previousNotes[n.id];
@@ -1619,7 +1794,7 @@ function LattisWorkspaceApp() {
         const updated = {
           ...n,
           ...snap,
-          updatedAt: Date.now(),
+          updatedAt,
         };
         scheduleCloudNoteSync(updated);
         return updated;
@@ -1944,8 +2119,7 @@ function LattisWorkspaceApp() {
       setActiveShares((prev) => prev.filter((s) => s.shareId !== share.shareId));
       showToast('OTP share link revoked');
     } catch {
-      setActiveShares((prev) => prev.filter((s) => s.shareId !== share.shareId));
-      showToast('Removed share from local list');
+      showToast('Could not revoke the share link. It is still active, so try again.', 'danger');
     }
   };
 

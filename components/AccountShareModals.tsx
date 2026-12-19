@@ -298,11 +298,13 @@ export const OtpShareModal: React.FC<OtpShareModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<{ record: OtpShareRecord; otp: string } | null>(null);
+  const [cloudSaveError, setCloudSaveError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<'otp' | 'link' | null>(null);
 
   useEffect(() => {
     setCreated(null);
     setError(null);
+    setCloudSaveError(null);
   }, [note?.id]);
 
   if (!note) return null;
@@ -314,6 +316,7 @@ export const OtpShareModal: React.FC<OtpShareModalProps> = ({
   const handleGenerate = async () => {
     setBusy(true);
     setError(null);
+    setCloudSaveError(null);
     try {
       const ownerId = account?.uid || 'local-device';
       const ownerName = account?.displayName || 'Local Cosmaxis User';
@@ -330,8 +333,9 @@ export const OtpShareModal: React.FC<OtpShareModalProps> = ({
       if (account?.emailVerified) {
         try {
           storedRecord = await saveOtpShareToFirestore(record);
-        } catch {
+        } catch (err) {
           // Keep local share available if Firestore write fails
+          setCloudSaveError(err instanceof Error ? err.message : 'The cloud copy could not be saved.');
         }
       }
 
@@ -473,6 +477,15 @@ export const OtpShareModal: React.FC<OtpShareModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {cloudSaveError && (
+                <p
+                  role="alert"
+                  className="text-[11px] text-[var(--semantic-warning)] bg-[var(--semantic-warning)]/10 border border-[var(--semantic-warning)]/25 rounded-lg p-2.5"
+                >
+                  This link only opens in this browser because the cloud copy was not saved. {cloudSaveError}
+                </p>
+              )}
 
               <div className="flex items-center justify-between gap-2 pt-1">
                 <button

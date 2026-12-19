@@ -108,6 +108,8 @@ export function createRateLimitMiddleware(options: {
   windowMs: number;
   maxRequests: number;
   scope: string;
+  /** Identity to limit instead of the client IP; requests without one fall back to the IP. */
+  keyFn?: (req: Request) => string | undefined;
 }) {
   const limiter = new SlidingWindowRateLimiter({
     windowMs: options.windowMs,
@@ -115,7 +117,7 @@ export function createRateLimitMiddleware(options: {
   });
 
   return (req: Request, res: Response, next: NextFunction) => {
-    const key = `${options.scope}:${getClientIp(req)}`;
+    const key = `${options.scope}:${options.keyFn?.(req) ?? getClientIp(req)}`;
     const result = limiter.check(key);
 
     res.setHeader('X-RateLimit-Limit', String(result.limit));
@@ -133,18 +135,95 @@ export function createRateLimitMiddleware(options: {
   };
 }
 
+const FRAME_ANCESTOR_SOURCE = /^(?:'self'|'none'|https:\/\/[a-z0-9*.-]+(?::\d{1,5})?)$/i;
+
 /**
- * Production HTTP security headers safe for embedded iframe preview and standalone deployments.
+ * Parses the FRAME_ANCESTORS setting (space-separated CSP sources) and rejects anything that
+ * could smuggle extra directives into the header.
  */
-export function securityHeadersMiddleware(req: Request, res: Response, next: NextFunction) {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  res.setHeader('X-DNS-Prefetch-Control', 'off');
-
-  if (process.env.NODE_ENV === 'production' && req.secure) {
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+export function resolveFrameAncestors(raw?: string): string {
+  const sources = (raw ?? '').trim().split(/\s+/).filter(Boolean);
+  if (sources.length === 0) return "'self'";
+  for (const source of sources) {
+    if (!FRAME_ANCESTOR_SOURCE.test(source)) {
+      throw new Error(
+        `Invalid FRAME_ANCESTORS source: "${source}". Expected 'self', 'none', or https:// origins.`
+      );
+    }
   }
+  if (sources.length > 1 && sources.some((source) => source.toLowerCase() === "'none'")) {
+    throw new Error("FRAME_ANCESTORS cannot combine 'none' with other sources.");
+  }
+  return sources.join(' ');
+}
 
-  next();
+const REQUEST_HOST = /^[a-z0-9.-]+(?::\d{1,5})?$/i;
+
+export function buildContentSecurityPolicy(options: {
+  frameAncestors: string;
+  /** Firebase Auth domain hosting the sign-in helper iframe and popup. */
+  authDomain?: string;
+  /** Host header of the request. Older browsers do not let 'self' cover WebSocket URLs. */
+  requestHost?: string;
+}): string {
+  const authFrame = options.authDomain ? ` https://${options.authDomain}` : '';
+  const syncSocket =
+    options.requestHost && REQUEST_HOST.test(options.requestHost)
+      ? ` ws://${options.requestHost} wss://${options.requestHost}`
+      : '';
+  return [
+    "default-src 'self'",
+    "script-src 'self' https://apis.google.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https://*.googleusercontent.com",
+    `connect-src 'self'${syncSocket} https://*.googleapis.com https://fonts.gstatic.com`,
+    `frame-src 'self'${authFrame} https://accounts.google.com`,
+    "worker-src 'self'",
+    "manifest-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    `frame-ancestors ${options.frameAncestors}`,
+  ].join('; ');
+}
+
+/**
+ * HTTP security headers. The Content-Security-Policy and framing restrictions apply to
+ * production only: the Vite dev server needs inline scripts and may run inside a preview iframe.
+ */
+export function createSecurityHeadersMiddleware(options: {
+  production: boolean;
+  frameAncestors?: string;
+  authDomain?: string;
+}) {
+  const frameAncestors = options.frameAncestors ?? "'self'";
+  const frameOptions =
+    frameAncestors === "'self'" ? 'SAMEORIGIN' : frameAncestors === "'none'" ? 'DENY' : null;
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+
+    if (options.production) {
+      res.setHeader(
+        'Content-Security-Policy',
+        buildContentSecurityPolicy({
+          frameAncestors,
+          authDomain: options.authDomain,
+          requestHost: req.headers.host,
+        })
+      );
+      // Google sign-in runs in a popup that must keep its opener reference.
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+      if (frameOptions) res.setHeader('X-Frame-Options', frameOptions);
+      if (req.secure) {
+        res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      }
+    }
+
+    next();
+  };
 }

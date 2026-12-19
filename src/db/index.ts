@@ -18,6 +18,14 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
+let poolClosed = false;
+
+export async function closeDatabasePool(): Promise<void> {
+  if (poolClosed || !global._postgresPool) return;
+  poolClosed = true;
+  await global._postgresPool.end();
+}
+
 export interface DatabaseHealthResult {
   ok: boolean;
   configured: boolean;
@@ -128,7 +136,6 @@ export async function checkDatabaseHealth(options?: {
       releaseClient(true);
       resolve({ ok: false, error: `Database health check timed out after ${timeoutMs}ms.` });
     }, timeoutMs);
-    timer.unref?.();
   });
 
   try {

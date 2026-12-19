@@ -8,9 +8,9 @@
 [![PQ Crypto](https://img.shields.io/badge/Crypto-ML--KEM--768_%2B_SLH--DSA-10b981?style=flat-square)](#security--cryptography)
 [![Database](https://img.shields.io/badge/DB-Cloud_SQL_PostgreSQL_%2B_R2-3b82f6?style=flat-square)](#architecture)
 [![Starknet](https://img.shields.io/badge/Starknet-Sepolia_Live_RPC-8b5cf6?style=flat-square)](#roadmap)
-[![Tests](https://img.shields.io/badge/Core_Tests-14%2F14_Passing-0ea5e9?style=flat-square)](#quick-start)
+[![CI](https://github.com/cosmaxis/csnote/actions/workflows/ci.yml/badge.svg)](https://github.com/cosmaxis/csnote/actions/workflows/ci.yml)
 
-[Features](#features) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Shortcuts](#shortcuts--interactions) · [API](#api) · [Roadmap](#roadmap)
+[Features](#features) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Deployment](#deployment) · [Shortcuts](#shortcuts--interactions) · [API](#api) · [Roadmap](#roadmap)
 
 </div>
 
@@ -71,6 +71,8 @@ flowchart LR
 
 ## Quick Start
 
+Requires Node.js 24.12 or newer.
+
 ```bash
 npm install
 npm run dev          # Express + Vite + WebSocket on http://localhost:3000
@@ -78,15 +80,33 @@ npm run dev          # Express + Vite + WebSocket on http://localhost:3000
 
 | Command | Action |
 |---|---|
-| `npm run dev` | Start full-stack server + client (`:3000`) |
+| `npm run dev` | Start full-stack server + client with hot reload (`:3000`) |
 | `npm run build` | Production bundle (`dist/`) |
+| `npm start` | Serve the built app in production mode (requires `npm run build`) |
 | `npm run lint` | Strict TypeScript check (`tsc --noEmit`) |
-| `npx tsx --test core/lattisCore.test.ts` | Run all 14 core engine & crypto tests |
+| `npm test` | Unit and API tests; PostgreSQL integration tests are skipped unless a database is supplied |
+| `npm run check` | Typecheck, tests, and production build (what CI runs) |
+| `npm run db:migrate` | Apply Drizzle migrations to the configured database |
+
+PostgreSQL integration tests run against a disposable database owned by the connecting user:
+
+```bash
+CSNOTE_TEST_POSTGRES=1 DATABASE_URL=postgresql://user:password@127.0.0.1:5432/csnote_test npm test
+```
 
 <details>
 <summary><b>Environment Variables (<code>.env.example</code>)</b></summary>
 
 ```env
+# PostgreSQL (DATABASE_URL, or SQL_HOST + SQL_DB_NAME + SQL_USER + SQL_PASSWORD); SQL_SSL=require for TLS
+DATABASE_URL=
+
+# Set to 1 behind a single reverse proxy so rate limits use the real client address
+TRUST_PROXY=false
+
+# Origins allowed to embed the app in an iframe in production (default 'self')
+FRAME_ANCESTORS=
+
 # AI Providers (server-side only — never exposed to browser)
 OMNIROUTE_API_KEY=
 GEMINI_API_KEY=
@@ -103,6 +123,27 @@ R2_SECRET_ACCESS_KEY=
 ```
 
 </details>
+
+---
+
+## Deployment
+
+The server is a single Node.js process that serves the API, the WebSocket sync endpoint, and the built client.
+
+```bash
+docker build -t csnote .
+docker run --rm --env-file .env csnote npm run db:migrate    # apply migrations before each release
+docker run -d --env-file .env -p 3000:3000 csnote
+```
+
+- **Configuration**: provide the variables from `.env.example` through the environment. Keep secrets out of the image and out of Git.
+- **Database**: PostgreSQL is required for accounts, sync, and OTP shares. Run `npm run db:migrate` as a release step; the server does not migrate at startup. Back up the database: it is the only server-side copy of synced notes.
+- **Health checks**: `GET /api/health/live` reports that the process is up. `GET /api/health` also checks PostgreSQL and returns `503` while the database is unreachable; use it for readiness.
+- **Reverse proxy**: terminate TLS in front of the app, forward WebSocket upgrades for `/ws/sync`, and set `TRUST_PROXY` to the number of proxy hops. Without it, every user behind the proxy shares one rate-limit budget. The app does not compress responses; enable gzip or Brotli at the proxy or CDN.
+- **Sign-in**: add the public hostname to the Firebase project's authorized domains, or Google sign-in fails with `auth/unauthorized-domain`.
+- **Embedding**: production responses send a Content-Security-Policy that only allows same-origin framing. Set `FRAME_ANCESTORS` to allow other origins.
+- **Scaling**: run one instance. Rate limits, OTP lockouts, and WebSocket fan-out are held in process memory, so additional replicas would not share them.
+- **Rollback**: redeploy the previous image. Migrations are not reversed automatically, so review any a release added before rolling back past it.
 
 ---
 
@@ -131,6 +172,8 @@ R2_SECRET_ACCESS_KEY=
 - **Encryption**: Local **ML-KEM-768 (FIPS 203)** key encapsulation + **AES-256-GCM** payload encryption (`@noble/post-quantum` + Web Crypto).
 - **Signatures & Integrity**: **SLH-DSA (FIPS 205)** signatures + SHA-256 Merkle batch verification on Starknet Sepolia.
 - **Key Hygiene**: Server secrets stay in `process.env`; BYOK keys live only in tab-scoped `sessionStorage` (cleared on tab close).
+- **Transport hardening**: Production responses carry a Content-Security-Policy (scripts from this origin and Google sign-in only, no inline scripts), same-origin framing by default, and HSTS over HTTPS. API traffic is rate limited per client address, AI routes also per account.
+- **Offline changes**: Edits and permanent deletes made while the cloud is unreachable are queued in the browser and sent when it is reachable again. A permanent delete is not recorded on the server, so a device that was offline when it happened keeps its copy and uploads it again on its next edit or **Sync Now**.
 - **Sealed cloud sync**: New writes to PostgreSQL and its blob tier store a PQ ciphertext envelope, not a sealed note's title, content, summary, or tags. A profile without the matching workspace key shows the note as locked. Older rows originally stored in plaintext remain readable to the signed-in owner for recovery; syncing them again writes ciphertext. This does not erase historical plaintext copies or backups.
 - **Workspace keys**: The browser encrypts the PQ keypair with AES-GCM and stores it with a non-extractable Web Crypto key in IndexedDB. Legacy plaintext localStorage keys are removed only after encrypted storage succeeds. Clearing browser site data removes the key. This protects stored key material, not against malicious code running on the same origin.
 
@@ -143,8 +186,10 @@ R2_SECRET_ACCESS_KEY=
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/health` | Engine, DB, WebSocket, AI & Starknet status |
-| `GET/POST/DELETE /api/notes` | Authenticated note sync (PostgreSQL + R2) |
+| `GET /api/health` | Readiness: engine, DB, WebSocket, AI & Starknet status (`503` when PostgreSQL is unreachable) |
+| `GET /api/health/live` | Liveness: process is up |
+| `GET /api/notes?limit=&cursor=` | Authenticated note download, newest first, up to 200 per page; follow `nextCursor` |
+| `PUT/DELETE /api/notes/:id` | Authenticated note upsert and permanent delete (PostgreSQL + R2); content over 200,000 characters is rejected with `413` |
 | `POST /api/ai/analyze` | Stateless grammar, formatting, category & summary proposal |
 | `POST /api/ai/ask` | Grounded Q&A across workspace notes |
 | `GET/POST/DELETE /api/shares` | 6-digit OTP encrypted note shares |

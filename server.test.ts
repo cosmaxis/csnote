@@ -1,15 +1,26 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { RequestHandler } from 'express';
+import express, { type RequestHandler } from 'express';
+import { WebSocket } from 'ws';
 import { createApp } from './server.ts';
 import type { AuthRequest } from './src/middleware/auth.ts';
-import { resolveTrustProxy } from './src/middleware/security.ts';
+import {
+  buildContentSecurityPolicy,
+  resolveFrameAncestors,
+  resolveTrustProxy,
+} from './src/middleware/security.ts';
+import { registerProductionSite } from './src/lib/staticSite.ts';
+import { SYNC_CLOSE_CODES } from './src/lib/realtimeHub.ts';
 import {
   buildPinnedHttpsTlsTarget,
   isPrivateOrReservedIp,
@@ -19,19 +30,77 @@ import { OtpShareConflictError, type PersistedOtpShareInput } from './src/db/rep
 import { decryptOtpShare, encryptNoteForOtpShare, hashOtp } from './core/otpShare.ts';
 import { createSeedNotes } from './core/seedWorkspace.ts';
 
-async function listenEphemeral(app: ReturnType<typeof createApp>['app']) {
+async function listenEphemeral(
+  app: ReturnType<typeof createApp>['app'],
+  syncHub?: ReturnType<typeof createApp>['syncHub']
+) {
   const server = http.createServer(app);
+  syncHub?.attachToHttpServer(server, { exclusive: true });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return {
     baseUrl: `http://127.0.0.1:${port}`,
-    close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+    wsUrl: `ws://127.0.0.1:${port}/ws/sync`,
+    close: () => {
+      syncHub?.closeAll();
+      server.closeAllConnections();
+      return new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    },
   };
 }
 
+const fakeAuth: RequestHandler = (req, res, next) => {
+  const uid = req.header('x-test-uid');
+  if (!uid) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  (req as AuthRequest).user = { uid, email: `${uid}@example.com` } as AuthRequest['user'];
+  next();
+};
+
+// The build sits under a dot-directory, as it does on hosts that deploy into hidden paths.
+function createTestSite(): string {
+  const dist = path.join(fs.mkdtempSync(path.join(os.tmpdir(), '.lattis-site-')), 'dist');
+  fs.mkdirSync(path.join(dist, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(dist, 'index.html'), '<!doctype html><title>Lattis shell</title>');
+  fs.writeFileSync(path.join(dist, 'sw.js'), '// service worker');
+  fs.writeFileSync(path.join(dist, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  fs.writeFileSync(path.join(dist, 'assets', 'index-AbCd1234.js'), 'console.log("app")');
+  return dist;
+}
+
+function openSocket(url: string): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    ws.once('open', () => resolve(ws));
+    ws.once('error', reject);
+  });
+}
+
+function waitForClose(ws: WebSocket): Promise<number> {
+  return new Promise((resolve) => ws.once('close', (code) => resolve(code)));
+}
+
+function collectMessages(ws: WebSocket): Array<Record<string, unknown>> {
+  const messages: Array<Record<string, unknown>> = [];
+  ws.on('message', (raw) => messages.push(JSON.parse(String(raw))));
+  return messages;
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) assert.fail('Timed out waiting for condition');
+    await delay(10);
+  }
+}
+
 test('production server starts with the SPA fallback registered', { timeout: 15_000 }, async (t) => {
+  const dist = createTestSite();
+  t.after(() => fs.rmSync(path.dirname(dist), { recursive: true, force: true }));
   const server = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
-    env: { ...process.env, NODE_ENV: 'production', PORT: '0' },
+    env: { ...process.env, NODE_ENV: 'production', PORT: '0', STATIC_DIR: dist },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const closed = once(server, 'close');
@@ -217,16 +286,6 @@ test('OTP shares enforce ownership, server-side expiry, lockout, and never expos
   type StoredShare = PersistedOtpShareInput & { createdAt: Date };
   const store = new Map<string, StoredShare>();
 
-  const fakeAuth: RequestHandler = (req, res, next) => {
-    const uid = req.header('x-test-uid');
-    if (!uid) {
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
-    (req as AuthRequest).user = { uid, email: `${uid}@example.com` } as AuthRequest['user'];
-    next();
-  };
-
   const { app } = createApp({
     authMiddleware: fakeAuth,
     shareFailedAttemptLimit: 2,
@@ -379,4 +438,386 @@ test('OTP shares enforce ownership, server-side expiry, lockout, and never expos
     body: JSON.stringify({ otpHash: validHash }),
   });
   assert.equal(expiredUnlock.status, 410);
+});
+
+test('production server refuses to start without a build', { timeout: 15_000 }, async (t) => {
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lattis-empty-'));
+  t.after(() => fs.rmSync(emptyDir, { recursive: true, force: true }));
+  const server = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
+    env: { ...process.env, NODE_ENV: 'production', PORT: '0', STATIC_DIR: emptyDir },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  server.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  const [code] = await once(server, 'close');
+  assert.equal(code, 1);
+  assert.match(stderr, /Production build not found/);
+});
+
+test('production site serves the app shell to navigations only, with cache and framing policy', async (t) => {
+  const dist = createTestSite();
+  t.after(() => fs.rmSync(path.dirname(dist), { recursive: true, force: true }));
+  const { app } = createApp({ production: true, frameAncestors: "'self'" });
+  registerProductionSite(app, dist);
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+
+  for (const route of ['/', '/workspace/note-1']) {
+    const shell = await fetch(`${srv.baseUrl}${route}`, { headers: { Accept: 'text/html' } });
+    assert.equal(shell.status, 200);
+    assert.match(await shell.text(), /Lattis shell/);
+    assert.equal(shell.headers.get('cache-control'), 'no-cache');
+    assert.match(shell.headers.get('content-security-policy') ?? '', /frame-ancestors 'self'/);
+    assert.equal(shell.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(shell.headers.get('x-powered-by'), null);
+  }
+
+  const hashed = await fetch(`${srv.baseUrl}/assets/index-AbCd1234.js`);
+  assert.equal(hashed.status, 200);
+  assert.equal(hashed.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  const worker = await fetch(`${srv.baseUrl}/sw.js`);
+  assert.equal(worker.headers.get('cache-control'), 'no-cache');
+
+  const icon = await fetch(`${srv.baseUrl}/icon.svg`);
+  assert.equal(icon.headers.get('cache-control'), 'public, max-age=3600');
+
+  // A missing asset must not be answered with the HTML shell
+  const missingAsset = await fetch(`${srv.baseUrl}/assets/index-Zz999999.js`, {
+    headers: { Accept: '*/*' },
+  });
+  assert.equal(missingAsset.status, 404);
+  assert.doesNotMatch(await missingAsset.text(), /Lattis shell/);
+
+  const unknownApi = await fetch(`${srv.baseUrl}/api/does-not-exist`, {
+    headers: { Accept: 'text/html' },
+  });
+  assert.equal(unknownApi.status, 404);
+  assert.match(unknownApi.headers.get('content-type') ?? '', /application\/json/);
+
+  assert.throws(
+    () => registerProductionSite(express(), path.join(dist, 'missing')),
+    /Production build not found/
+  );
+});
+
+test('security headers: CSP is production-only and FRAME_ANCESTORS cannot inject directives', async (t) => {
+  assert.equal(resolveFrameAncestors(undefined), "'self'");
+  assert.equal(resolveFrameAncestors("  'none' "), "'none'");
+  assert.equal(
+    resolveFrameAncestors("'self' https://aistudio.google.com https://*.example.com:8443"),
+    "'self' https://aistudio.google.com https://*.example.com:8443"
+  );
+  assert.throws(() => resolveFrameAncestors("'self'; script-src *"), /Invalid FRAME_ANCESTORS/);
+  assert.throws(() => resolveFrameAncestors('http://insecure.example.com'), /Invalid FRAME_ANCESTORS/);
+  assert.throws(() => resolveFrameAncestors("'none' https://a.example.com"), /cannot combine/);
+
+  const csp = buildContentSecurityPolicy({ frameAncestors: "'none'", authDomain: 'demo.firebaseapp.com' });
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /object-src 'none'/);
+  assert.match(csp, /frame-src 'self' https:\/\/demo\.firebaseapp\.com https:\/\/accounts\.google\.com/);
+  assert.match(csp, /frame-ancestors 'none'$/);
+  assert.doesNotMatch(csp, /script-src[^;]*'unsafe-(inline|eval)'/);
+  assert.match(csp, /connect-src 'self' https:\/\/\*\.googleapis\.com/);
+  assert.match(
+    buildContentSecurityPolicy({ frameAncestors: "'self'", requestHost: 'notes.example.com:8443' }),
+    /connect-src 'self' ws:\/\/notes\.example\.com:8443 wss:\/\/notes\.example\.com:8443 https/
+  );
+  // A hostile Host header must not be able to add sources or directives
+  for (const host of ['evil.example.com; script-src *', 'a b', "x'y", 'h\r\nSet-Cookie: a=b', '*']) {
+    assert.match(
+      buildContentSecurityPolicy({ frameAncestors: "'self'", requestHost: host }),
+      /connect-src 'self' https:\/\/\*\.googleapis\.com/
+    );
+  }
+
+  const dev = await listenEphemeral(createApp({ production: false }).app);
+  t.after(() => dev.close());
+  const devRes = await fetch(`${dev.baseUrl}/api/health/live`);
+  assert.equal(devRes.status, 200);
+  assert.deepEqual(await devRes.json(), { status: 'ok' });
+  assert.equal(devRes.headers.get('content-security-policy'), null);
+  assert.equal(devRes.headers.get('x-frame-options'), null);
+  assert.equal(devRes.headers.get('x-content-type-options'), 'nosniff');
+
+  const embedded = await listenEphemeral(
+    createApp({ production: true, frameAncestors: "'self' https://aistudio.google.com" }).app
+  );
+  t.after(() => embedded.close());
+  const embeddedRes = await fetch(`${embedded.baseUrl}/api/health/live`);
+  const embeddedCsp = embeddedRes.headers.get('content-security-policy') ?? '';
+  assert.match(embeddedCsp, /frame-ancestors 'self' https:\/\/aistudio\.google\.com$/);
+  const { host } = new URL(embedded.baseUrl);
+  assert.ok(embeddedCsp.includes(`connect-src 'self' ws://${host} wss://${host} `), embeddedCsp);
+  assert.equal(embeddedRes.headers.get('x-frame-options'), null);
+});
+
+test('API failures are JSON: malformed bodies, oversized bodies, and unknown routes', async (t) => {
+  const { app } = createApp({ authMiddleware: fakeAuth });
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+  const headers = { 'Content-Type': 'application/json', 'x-test-uid': 'alice' };
+
+  const malformed = await fetch(`${srv.baseUrl}/api/shares`, { method: 'POST', headers, body: '{"shareId":' });
+  assert.equal(malformed.status, 400);
+  assert.deepEqual(await malformed.json(), { error: 'Request body is not valid JSON.' });
+
+  const oversized = await fetch(`${srv.baseUrl}/api/shares`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ padding: 'x'.repeat(3 * 1024 * 1024) }),
+  });
+  assert.equal(oversized.status, 413);
+  assert.deepEqual(await oversized.json(), { error: 'Request body is too large.' });
+
+  for (const method of ['GET', 'POST']) {
+    const unknown = await fetch(`${srv.baseUrl}/api/unknown/route`, { method });
+    assert.equal(unknown.status, 404);
+    assert.deepEqual(await unknown.json(), { error: 'API route not found.' });
+  }
+});
+
+test('realtime sync survives oversized and malformed frames from unauthenticated clients', async (t) => {
+  const { app, syncHub } = createApp({
+    syncHub: { verifyIdToken: async (token) => ({ uid: token }) },
+  });
+  const srv = await listenEphemeral(app, syncHub);
+  t.after(() => srv.close());
+
+  // An oversized frame used to surface as an unhandled 'error' event and crash the process
+  const oversized = await openSocket(srv.wsUrl);
+  oversized.on('error', () => undefined);
+  const oversizedClosed = waitForClose(oversized);
+  oversized.send('x'.repeat(300 * 1024));
+  await oversizedClosed;
+
+  const garbage = await openSocket(srv.wsUrl);
+  const garbageClosed = waitForClose(garbage);
+  garbage.send('{not json');
+  assert.equal(await garbageClosed, SYNC_CLOSE_CODES.invalidToken);
+
+  const binary = await openSocket(srv.wsUrl);
+  binary.send(Buffer.from([0, 1, 2, 3]));
+  const binaryMessages = collectMessages(binary);
+  binary.send(JSON.stringify({ type: 'auth', token: 'alice', deviceId: 'device-a' }));
+  await waitFor(() => binaryMessages.some((m) => m.type === 'sync:ready'));
+
+  // Upgrade requests for any other path are closed instead of being left open
+  await assert.rejects(() => openSocket(srv.wsUrl.replace('/ws/sync', '/ws/other')));
+
+  const live = await fetch(`${srv.baseUrl}/api/health/live`);
+  assert.equal(live.status, 200);
+  assert.deepEqual(syncHub.getStats(), { activeRooms: 1, totalConnections: 1, pendingConnections: 0 });
+});
+
+test('realtime sync authenticates once, isolates accounts, caps connections, and ends with the token', async (t) => {
+  const verified: string[] = [];
+  const { app, syncHub } = createApp({
+    syncHub: {
+      authTimeoutMs: 150,
+      maxConnectionsPerUser: 2,
+      maxPendingConnections: 3,
+      verifyIdToken: async (token) => {
+        verified.push(token);
+        await delay(20);
+        if (token.startsWith('bad')) throw new Error('invalid token');
+        const [uid, ttlSeconds] = token.split(':');
+        return { uid, exp: ttlSeconds ? Date.now() / 1000 + Number(ttlSeconds) : undefined };
+      },
+    },
+  });
+  const srv = await listenEphemeral(app, syncHub);
+  t.after(() => srv.close());
+  const auth = (token: string, deviceId: string) => JSON.stringify({ type: 'auth', token, deviceId });
+
+  // Two auth frames racing on one socket must register a single connection
+  const alice = await openSocket(srv.wsUrl);
+  const aliceMessages = collectMessages(alice);
+  alice.send(auth('alice', 'alice-1'));
+  alice.send(auth('alice', 'alice-1'));
+  await waitFor(() => aliceMessages.some((m) => m.type === 'sync:ready'));
+  await delay(60);
+  assert.deepEqual(verified, ['alice']);
+  assert.deepEqual(syncHub.getStats(), { activeRooms: 1, totalConnections: 1, pendingConnections: 0 });
+
+  const bob = await openSocket(srv.wsUrl);
+  const bobMessages = collectMessages(bob);
+  bob.send(auth('bob', 'bob-1'));
+  await waitFor(() => bobMessages.some((m) => m.type === 'sync:ready'));
+
+  // Events reach only the owning account, and never the originating device
+  syncHub.broadcastToUser('alice', {
+    type: 'note:upserted',
+    payload: { id: 'private-note' },
+    serverTime: Date.now(),
+  });
+  await waitFor(() => aliceMessages.some((m) => m.type === 'note:upserted'));
+  syncHub.broadcastToUser('alice', {
+    type: 'note:deleted',
+    originDeviceId: 'alice-1',
+    payload: { id: 'private-note' },
+    serverTime: Date.now(),
+  });
+  await delay(60);
+  assert.equal(bobMessages.some((m) => m.type === 'note:upserted' || m.type === 'note:deleted'), false);
+  assert.equal(aliceMessages.some((m) => m.type === 'note:deleted'), false);
+
+  const rejected = await openSocket(srv.wsUrl);
+  const rejectedClosed = waitForClose(rejected);
+  rejected.send(auth('bad-token', 'x'));
+  assert.equal(await rejectedClosed, SYNC_CLOSE_CODES.invalidToken);
+
+  const silent = await openSocket(srv.wsUrl);
+  assert.equal(await waitForClose(silent), SYNC_CLOSE_CODES.authTimeout);
+
+  // Per-account connection cap (2): a third device is refused instead of evicting another
+  const aliceSecond = await openSocket(srv.wsUrl);
+  const aliceSecondMessages = collectMessages(aliceSecond);
+  aliceSecond.send(auth('alice', 'alice-2'));
+  await waitFor(() => aliceSecondMessages.some((m) => m.type === 'sync:ready'));
+  const aliceThird = await openSocket(srv.wsUrl);
+  const aliceThirdClosed = waitForClose(aliceThird);
+  aliceThird.send(auth('alice', 'alice-3'));
+  assert.equal(await aliceThirdClosed, SYNC_CLOSE_CODES.tooManyConnections);
+  assert.equal(alice.readyState, WebSocket.OPEN);
+
+  // The connection ends when the ID token that authorized it expires
+  const carol = await openSocket(srv.wsUrl);
+  const carolMessages = collectMessages(carol);
+  const carolClosed = waitForClose(carol);
+  carol.send(auth('carol:0.25', 'carol-1'));
+  await waitFor(() => carolMessages.some((m) => m.type === 'sync:ready'));
+  assert.equal(await carolClosed, SYNC_CLOSE_CODES.sessionExpired);
+  await waitFor(() => syncHub.getStats().activeRooms === 2);
+
+  // Unauthenticated sockets are bounded: beyond the pending cap the upgrade is refused
+  const pending = await Promise.all([openSocket(srv.wsUrl), openSocket(srv.wsUrl), openSocket(srv.wsUrl)]);
+  await assert.rejects(() => openSocket(srv.wsUrl), /503/);
+  pending.forEach((ws) => ws.terminate());
+});
+
+test('AI routes tolerate malformed note payloads and are rate limited per account', async (t) => {
+  const { app } = createApp({ authMiddleware: fakeAuth, aiApiMaxRequests: 100, aiUserMaxRequests: 2 });
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+
+  // The openai provider without a key is rejected before any upstream call is made
+  const ask = (uid: string) =>
+    fetch(`${srv.baseUrl}/api/ai/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-uid': uid, 'x-ai-provider': 'openai' },
+      body: JSON.stringify({
+        query: 'What did I decide?',
+        notes: [null, 42, 'text', { id: 7 }, { id: 'note-1', title: 9, tags: 'nope', content: {} }],
+      }),
+    });
+
+  const first = await ask('alice');
+  assert.equal(first.status, 400);
+  assert.match(((await first.json()) as { error: string }).error, /OPENAI API key/);
+  assert.equal((await ask('alice')).status, 400);
+
+  const limited = await ask('alice');
+  assert.equal(limited.status, 429);
+  assert.match(((await limited.json()) as { error: string }).error, /ai-user/);
+
+  // Another account from the same address still has its own budget
+  assert.equal((await ask('bob')).status, 400);
+});
+
+test('Starknet anchor rejects malformed batches before touching storage', async (t) => {
+  const { app } = createApp({ authMiddleware: fakeAuth });
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+
+  const valid = { batchId: 'strk_batch_0123456789', merkleRoot: '0xabc', txHash: '0xdef', leafCount: 2 };
+  const invalidBodies: unknown[] = [
+    { ...valid, batchId: 'bad id!' },
+    { ...valid, batchId: 'x'.repeat(65) },
+    { ...valid, merkleRoot: '' },
+    { ...valid, txHash: 'x'.repeat(133) },
+    { ...valid, leafCount: 'two' },
+    { ...valid, leafCount: -1 },
+    { ...valid, leafCount: 1.5 },
+    { ...valid, anchoredAt: 'yesterday' },
+    { ...valid, sepoliaBlockNumber: 1e12 },
+    { ...valid, strkFee: 'free' },
+    { ...valid, proofs: [1, 2, 3] },
+    [],
+  ];
+  for (const body of invalidBodies) {
+    const res = await fetch(`${srv.baseUrl}/api/starknet/sepolia/anchor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(res.status, 400, `Expected 400 for ${JSON.stringify(body).slice(0, 80)}`);
+  }
+
+  const unauthenticated = await fetch(`${srv.baseUrl}/api/starknet/sepolia/anchor`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(valid),
+  });
+  assert.equal(unauthenticated.status, 401);
+});
+
+test('OTP share creation rejects unsafe IDs, distant expiry, and oversized ciphertext without truncating', async (t) => {
+  const stored: PersistedOtpShareInput[] = [];
+  const { app } = createApp({
+    authMiddleware: fakeAuth,
+    otpShareDeps: {
+      saveOtpShare: async (input) => {
+        stored.push(input);
+        return { ...input, createdAt: new Date() };
+      },
+    },
+  });
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+
+  const { record } = await encryptNoteForOtpShare({
+    note: createSeedNotes()[0],
+    ownerId: 'alice',
+    ownerName: 'Alice',
+    ttlMs: 60_000,
+  });
+  const create = (body: unknown) =>
+    fetch(`${srv.baseUrl}/api/shares`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+      body: JSON.stringify(body),
+    });
+
+  for (const invalid of [
+    { ...record, shareId: 'abc' },
+    { ...record, shareId: 'sh_bad!chars' },
+    { ...record, shareId: `sh_${'x'.repeat(64)}` },
+    { ...record, saltHex: 'not-hex' },
+    { ...record, ivBase64: '***' },
+    { ...record, encryptedPayload: 'not base64 !' },
+    { ...record, expiresAtMs: Date.now() + 31 * 86_400_000 },
+  ]) {
+    assert.equal((await create(invalid)).status, 400);
+  }
+
+  const tooLarge = await create({ ...record, encryptedPayload: 'A'.repeat(1_000_004) });
+  assert.equal(tooLarge.status, 413);
+  assert.equal(stored.length, 0);
+
+  // Ciphertext beyond the old 120,000-character cut-off must be stored intact
+  const largePayload = 'A'.repeat(400_000);
+  const accepted = await create({ ...record, encryptedPayload: largePayload });
+  assert.equal(accepted.status, 200);
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].encryptedPayload, largePayload);
+
+  for (const badId of ['bad%21id', 'x'.repeat(65)]) {
+    assert.equal((await fetch(`${srv.baseUrl}/api/shares/${badId}`)).status, 400);
+    const revoke = await fetch(`${srv.baseUrl}/api/shares/${badId}`, {
+      method: 'DELETE',
+      headers: { 'x-test-uid': 'alice' },
+    });
+    assert.equal(revoke.status, 400);
+  }
 });

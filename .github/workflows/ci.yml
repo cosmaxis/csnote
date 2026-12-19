@@ -10,18 +10,42 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   verify:
-    name: Typecheck, Core Tests & Production Build
-    runs-on: ubuntu-latest
+    name: Typecheck, Tests & Production Build
+    # The cosmaxis organization has no GitHub-hosted runners; jobs must select the self-hosted pool.
+    runs-on:
+      group: Default
+      labels: [self-hosted, Linux, ARM64, mac-server]
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: csnote
+          POSTGRES_PASSWORD: csnote
+          POSTGRES_DB: csnote_test
+        # No fixed host port: several runners share one machine.
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U csnote -d csnote_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -30,11 +54,17 @@ jobs:
       - name: TypeScript typecheck
         run: npm run lint
 
-      - name: Run unit tests
+      - name: Run unit and PostgreSQL integration tests
         run: npm test
+        env:
+          CSNOTE_TEST_POSTGRES: '1'
+          DATABASE_URL: postgresql://csnote:csnote@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/csnote_test
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Verify no committed secrets
         run: |

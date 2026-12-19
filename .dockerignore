@@ -1,0 +1,15 @@
+.git
+.github
+node_modules
+dist
+dev-dist
+.scratch
+
+# Secrets are injected at runtime, never baked into the image
+.env
+.env.*
+!.env.example
+
+**/*.test.ts
+*.log
+.DS_Store

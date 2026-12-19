@@ -52,6 +52,9 @@ export function getObjectStorageConfig(): ObjectStorageConfig {
   };
 }
 
+// Bounds every storage call so an unresponsive endpoint cannot hold a note save open indefinitely.
+const REQUEST_TIMEOUT_MS = 15_000;
+
 function sha256Hex(data: string | Buffer): string {
   return crypto.createHash('sha256').update(data).digest('hex');
 }
@@ -60,7 +63,7 @@ function hmacSha256(key: Buffer | string, data: string): Buffer {
   return crypto.createHmac('sha256', key).update(data).digest();
 }
 
-function sanitizeBlobKey(key: string): string {
+export function sanitizeBlobKey(key: string): string {
   return key.replace(/[^a-zA-Z0-9/_.-]/g, '_').replace(/^\/+/, '').slice(0, 256);
 }
 
@@ -149,6 +152,7 @@ export async function putObjectToR2(
     method: 'PUT',
     headers,
     body: buf,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   if (!resp.ok) {
@@ -174,7 +178,11 @@ export async function getObjectFromR2(rawKey: string): Promise<string | null> {
     payloadHash: emptyHash,
   });
 
-  const resp = await fetch(url.toString(), { method: 'GET', headers });
+  const resp = await fetch(url.toString(), {
+    method: 'GET',
+    headers,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
   if (resp.status === 404) return null;
   if (!resp.ok) {
     throw new Error(`Object storage GET failed (${resp.status})`);
@@ -198,5 +206,9 @@ export async function deleteObjectFromR2(rawKey: string): Promise<void> {
     payloadHash: emptyHash,
   });
 
-  await fetch(url.toString(), { method: 'DELETE', headers }).catch(() => undefined);
+  await fetch(url.toString(), {
+    method: 'DELETE',
+    headers,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  }).catch(() => undefined);
 }
