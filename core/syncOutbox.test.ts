@@ -64,6 +64,19 @@ test('sync outbox keeps unsent changes per account across reloads and tabs', () 
   afterReload.clearDelete('alice', 'n2');
   assert.equal(tabA.isEmpty('alice'), true);
   assert.equal(tabA.isEmpty('bob'), false);
+
+  // Account-independent localDirty tracking survives reloads and respects newer edits
+  assert.equal(tabA.hasLocalDirty('signed-out-note'), false);
+  tabA.markLocalDirty('signed-out-note', 500);
+  assert.equal(afterReload.hasLocalDirty('signed-out-note'), true);
+  tabA.markLocalDirty('signed-out-note', 700);
+  tabA.clearLocalDirty('signed-out-note', 500);
+  assert.equal(tabB.hasLocalDirty('signed-out-note'), true);
+  tabA.clearLocalDirty('signed-out-note', 700);
+  assert.equal(tabB.hasLocalDirty('signed-out-note'), false);
+  tabA.markLocalDirty('signed-out-note', 800);
+  tabA.dropLocalDirty('signed-out-note');
+  assert.equal(tabB.hasLocalDirty('signed-out-note'), false);
 });
 
 test('sync outbox survives corrupt or unavailable storage', () => {

@@ -214,6 +214,15 @@ export function createReconnectNoteDownload<
     recordDeletion(id: string) {
       for (const deleted of pendingDeletes) deleted.add(id);
     },
+    async track<R>(run: (wasDeleted: (id: string) => boolean) => Promise<R>): Promise<R> {
+      const deleted = new Set<string>();
+      pendingDeletes.add(deleted);
+      try {
+        return await run((id) => deleted.has(id));
+      } finally {
+        pendingDeletes.delete(deleted);
+      }
+    },
     async load(
       download: () => Promise<{ notes: T[]; expiredTrash: U[]; tombstones?: V[] }>,
       apply: (snapshot: { notes: T[]; expiredTrash: U[]; tombstones?: V[] }) => void,

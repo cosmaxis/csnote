@@ -424,6 +424,16 @@ test('reconnect hydration cannot reinsert a note permanently deleted during the 
 
   await reconnect.load(async () => ({ notes: [deleted], expiredTrash: [] }), apply);
   assert.deepEqual(local, [deleted, kept]);
+
+  // track() also detects permanent deletions recorded while a single-note PUT/409 is in flight
+  let releaseTrack!: () => void;
+  const trackedPromise = reconnect.track(async (wasDeleted) => {
+    await new Promise<void>((resolve) => { releaseTrack = resolve; });
+    return { deletedFlag: wasDeleted(deleted.id), keptFlag: wasDeleted(kept.id) };
+  });
+  reconnect.recordDeletion(deleted.id);
+  releaseTrack();
+  assert.deepEqual(await trackedPromise, { deletedFlag: true, keptFlag: false });
 });
 
 test('note saves debounce independently and do not overtake an in-flight save of the same note', async (t) => {
@@ -448,6 +458,12 @@ test('note saves debounce independently and do not overtake an in-flight save of
 
   finishFirstSave();
   await queue.run('a', async () => { calls.push('a after save'); });
+  assert.deepEqual(calls, ['a first', 'b', 'a latest', 'a after save']);
+
+  queue.schedule('a', async () => { calls.push('a cancelled on conflict'); });
+  queue.cancelPending('a');
+  t.mock.timers.tick(1200);
+  await Promise.resolve();
   assert.deepEqual(calls, ['a first', 'b', 'a latest', 'a after save']);
 
   queue.schedule('a', async () => { calls.push('a pending trash save'); });

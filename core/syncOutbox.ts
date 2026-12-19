@@ -46,11 +46,42 @@ export class SyncConflictError extends Error {
  */
 export class SyncOutbox {
   private fallback: OutboxState = {};
+  private localDirtyFallback: Record<string, number> = {};
 
   constructor(
     private readonly storage: SyncOutboxStorage | null,
     private readonly storageKey = 'lattis-sync-outbox-v1'
   ) {}
+
+  private get localDirtyStorageKey(): string {
+    return `${this.storageKey}:local-dirty`;
+  }
+
+  private readLocalDirty(): Record<string, number> {
+    if (!this.storage) return this.localDirtyFallback;
+    try {
+      const parsed: unknown = JSON.parse(this.storage.getItem(this.localDirtyStorageKey) ?? '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const state: Record<string, number> = {};
+      for (const [noteId, updatedAt] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof updatedAt === 'number' && Number.isFinite(updatedAt)) state[noteId] = updatedAt;
+      }
+      return state;
+    } catch {
+      return this.localDirtyFallback;
+    }
+  }
+
+  private updateLocalDirty(change: (dirty: Record<string, number>) => void): void {
+    const state = { ...this.readLocalDirty() };
+    change(state);
+    this.localDirtyFallback = state;
+    try {
+      this.storage?.setItem(this.localDirtyStorageKey, JSON.stringify(state));
+    } catch {
+      // Storage is full or unavailable: keep tracking in memory for this tab.
+    }
+  }
 
   private read(): OutboxState {
     if (!this.storage) return this.fallback;
@@ -89,6 +120,29 @@ export class SyncOutbox {
     } catch {
       // Storage is full or unavailable: keep tracking in memory for this tab.
     }
+  }
+
+  markLocalDirty(noteId: string, updatedAt: number): void {
+    this.updateLocalDirty((dirty) => {
+      dirty[noteId] = Math.max(dirty[noteId] ?? -Infinity, updatedAt);
+    });
+  }
+
+  clearLocalDirty(noteId: string, uploadedUpdatedAt: number): void {
+    this.updateLocalDirty((dirty) => {
+      if ((dirty[noteId] ?? Infinity) <= uploadedUpdatedAt) delete dirty[noteId];
+    });
+  }
+
+  dropLocalDirty(noteId: string): void {
+    this.updateLocalDirty((dirty) => {
+      delete dirty[noteId];
+    });
+  }
+
+  hasLocalDirty(noteId: string): boolean {
+    const dirty = this.readLocalDirty();
+    return Object.prototype.hasOwnProperty.call(dirty, noteId);
   }
 
   markUpsert(uid: string, noteId: string, updatedAt: number): void {

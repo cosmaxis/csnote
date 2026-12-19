@@ -12,6 +12,10 @@ export class NoteSaveQueue {
     }, this.delayMs));
   }
 
+  cancelPending(key: string): void {
+    this.cancel(key);
+  }
+
   private cancel(key: string): void {
     const timer = this.timers.get(key);
     if (timer !== undefined) clearTimeout(timer);
