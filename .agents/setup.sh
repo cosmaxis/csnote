@@ -3,8 +3,26 @@ set -euo pipefail
 
 # Allow ~/.bashrc exports to apply in non-interactive bash invocations.
 if [ -f "$HOME/.bashrc" ]; then
-  sed -i '/case \$- in/,/esac/d' "$HOME/.bashrc" 2>/dev/null || true
+  sed -i -E \
+    -e '/case \$- in/,/esac/d' \
+    -e '/^[[:space:]]*(\[\[?[[:space:]]*-z[[:space:]]*"?\$(\{PS1[^}]*\}|PS1)"?[[:space:]]*\]\]?|\[\[[[:space:]]*\$-[[:space:]]*!=[[:space:]]*\*i\*[[:space:]]*\]\])[[:space:]]*&&[[:space:]]*return([[:space:]]+[0-9]+)?[[:space:]]*;?[[:space:]]*$/d' \
+    "$HOME/.bashrc" 2>/dev/null || true
 fi
+
+persist_path_in_bashrc() {
+  local line="export PATH=\"$1:\$PATH\""
+  touch "$HOME/.bashrc"
+  if [ "$(head -n 1 "$HOME/.bashrc" 2>/dev/null || true)" != "$line" ]; then
+    local tmp
+    tmp="$(mktemp)"
+    {
+      printf '%s\n' "$line"
+      grep -vxF "$line" "$HOME/.bashrc" || true
+    } > "$tmp"
+    cat "$tmp" > "$HOME/.bashrc"
+    rm -f "$tmp"
+  fi
+}
 
 # Ensure Node.js >= 24.12.0 via nvm when available.
 node_meets_requirement() {
@@ -35,12 +53,9 @@ if ! node_meets_requirement && [ -n "$NVM_SH" ]; then
   nvm alias default 24 >/dev/null
   set -u
 
-  if [ -f "$HOME/.bashrc" ]; then
-    if ! ([ "$NVM_DIR" = "/opt/nvm" ] && [ -x /opt/nvm/current/bin/node ] && echo ":$PATH:" | grep -q ":/opt/nvm/current/bin:"); then
-      NODE_BIN="$(dirname "$(command -v node)")"
-      LINE="export PATH=\"$NODE_BIN:\$PATH\""
-      grep -qxF "$LINE" "$HOME/.bashrc" || echo "$LINE" >> "$HOME/.bashrc"
-    fi
+  if ! ([ "$NVM_DIR" = "/opt/nvm" ] && [ -x /opt/nvm/current/bin/node ] && echo ":$PATH:" | grep -q ":/opt/nvm/current/bin:"); then
+    NODE_BIN="$(dirname "$(command -v node)")"
+    persist_path_in_bashrc "$NODE_BIN"
   fi
 fi
 
