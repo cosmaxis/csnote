@@ -47,6 +47,7 @@ import {
   parseMarkdownProseLines,
 } from '../core/markdownFormat';
 import {
+  MAX_NOTE_SUMMARY_CHARS,
   MAX_NOTE_TAG_CHARS,
   MAX_NOTE_TAGS_COUNT,
   MAX_NOTE_TITLE_CHARS,
@@ -875,15 +876,42 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             </div>
           )}
 
-          {/* Executive Summary Block */}
+          {/* Executive Summary Block (editable & clearable so oversized summaries can always be fixed) */}
           {note.summary && (
-            <div className="p-3.5 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] cosmaxis-edge space-y-1">
-              <div className="text-[11px] font-medium text-[var(--accent)]">
-                Approved Summary
+            <div className="p-3.5 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] cosmaxis-edge space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[var(--accent)]">
+                  Approved Summary
+                </span>
+                <div className="flex items-center gap-2">
+                  {!note.security.sealed && note.summary.length >= MAX_NOTE_SUMMARY_CHARS - 200 && (
+                    <span
+                      className={`text-[11px] font-mono tabular-nums ${
+                        note.summary.length > MAX_NOTE_SUMMARY_CHARS
+                          ? 'text-[var(--status-danger)]'
+                          : 'text-[var(--content-tertiary)]'
+                      }`}
+                    >
+                      {note.summary.length} / {MAX_NOTE_SUMMARY_CHARS}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onUpdateNote(note.id, { summary: '' })}
+                    aria-label="Clear summary"
+                    className="text-[11px] text-[var(--content-tertiary)] hover:text-[var(--status-danger)] cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
               </div>
-              <p className="text-[13.5px] leading-relaxed text-[var(--content-secondary)]">
-                {note.summary}
-              </p>
+              <textarea
+                value={note.summary}
+                onChange={(e) => onUpdateNote(note.id, { summary: e.target.value })}
+                aria-label="Approved summary"
+                rows={Math.min(6, Math.max(2, Math.ceil(note.summary.length / 90)))}
+                className="w-full bg-transparent text-[13.5px] leading-relaxed text-[var(--content-secondary)] focus:text-[var(--content-primary)] focus:outline-none resize-y"
+              />
             </div>
           )}
 

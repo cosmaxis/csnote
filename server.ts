@@ -6,7 +6,14 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import firebaseConfig from './firebase-applet-config.json';
-import { validateNoteLimits } from './core/noteLimits.ts';
+import {
+  MAX_NOTE_CATEGORY_CHARS,
+  MAX_NOTE_SUMMARY_CHARS,
+  MAX_NOTE_TAG_CHARS,
+  MAX_NOTE_TAGS_COUNT,
+  MAX_NOTE_TITLE_CHARS,
+  validateNoteLimits,
+} from './core/noteLimits.ts';
 import { canonicalizeSealedContent } from './core/noteSync.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { isDatabaseConfigured } from './src/db/config.ts';
@@ -1183,14 +1190,34 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
       }
 
       const parsed = extractJsonObject(rawText);
+      const proposedTitle =
+        typeof parsed.proposedTitle === 'string'
+          ? parsed.proposedTitle.slice(0, MAX_NOTE_TITLE_CHARS)
+          : parsed.proposedTitle;
       const proposedContent = typeof parsed.proposedContent === 'string' ? parsed.proposedContent : '';
-      const proposedSummary = typeof parsed.proposedSummary === 'string' ? parsed.proposedSummary : '';
+      const proposedSummary =
+        typeof parsed.proposedSummary === 'string'
+          ? parsed.proposedSummary.slice(0, MAX_NOTE_SUMMARY_CHARS)
+          : '';
+      const proposedCategory =
+        typeof parsed.proposedCategory === 'string'
+          ? parsed.proposedCategory.slice(0, MAX_NOTE_CATEGORY_CHARS)
+          : parsed.proposedCategory;
+      const proposedTags = Array.isArray(parsed.proposedTags)
+        ? parsed.proposedTags
+            .map((t) => String(t).slice(0, MAX_NOTE_TAG_CHARS))
+            .slice(0, MAX_NOTE_TAGS_COUNT)
+        : parsed.proposedTags;
       const metering = estimateStrkCost(
         promptInput.length + proposedContent.length + proposedSummary.length
       );
 
       res.json({
         ...parsed,
+        ...(proposedTitle !== undefined ? { proposedTitle } : {}),
+        proposedSummary,
+        ...(proposedCategory !== undefined ? { proposedCategory } : {}),
+        ...(proposedTags !== undefined ? { proposedTags } : {}),
         ...metering,
         providerUsed: provider,
       });
