@@ -1,10 +1,14 @@
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import type { Pool } from 'pg';
+import type { RequestHandler } from 'express';
+import { Client, type Pool } from 'pg';
 import {
   buildDrizzleDbCredentials,
   buildPgPoolConfig,
@@ -12,12 +16,94 @@ import {
   parsePgPort,
   resolvePgSslConfig,
 } from './config.ts';
-import { checkDatabaseHealth, createPool, db } from './index.ts';
-import { deleteNoteForUid, listNotesForUid, upsertNoteForUid } from './repository.ts';
-import { notes } from './schema.ts';
+import { checkDatabaseHealth, closeDatabasePool, db } from './index.ts';
+import {
+  decodeNoteCursor,
+  deleteNoteForUid,
+  encodeNoteCursor,
+  getOtpSharePg,
+  listNotesForUid,
+  listOtpSharesForUid,
+  listStarknetBatchesForUid,
+  MAX_ACTIVE_OTP_SHARES,
+  MAX_NOTE_CONTENT_CHARS,
+  OtpShareConflictError,
+  OtpShareLimitError,
+  saveOtpSharePg,
+  saveStarknetBatchPg,
+  StarknetBatchConflictError,
+  upsertNoteForUid,
+} from './repository.ts';
+import { blobObjects, notes, otpShares, users } from './schema.ts';
+import { createApp } from '../../server.ts';
+import type { AuthRequest } from '../middleware/auth.ts';
 import { createSeedNotes } from '../../core/seedWorkspace.ts';
 import { TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
 import { mergeRemoteNoteIdempotent, parseCloudNote, removeExpiredCloudNotes } from '../../core/noteSync.ts';
+
+const pgSkip = process.env.CSNOTE_TEST_POSTGRES !== '1' || !process.env.DATABASE_URL
+  ? 'Set CSNOTE_TEST_POSTGRES=1 and DATABASE_URL to a disposable PostgreSQL database' : false;
+const runId = crypto.randomUUID().slice(0, 8);
+
+// Sessions of the disposable test database run in a non-UTC zone, so every test also proves
+// that stored times do not depend on the database session time zone.
+async function setTestDatabaseTimeZone(setting: string): Promise<void> {
+  const admin = new Client(buildPgPoolConfig());
+  await admin.connect();
+  try {
+    const { rows } = await admin.query('select quote_ident(current_database()) as name');
+    await admin.query(`alter database ${rows[0].name} ${setting}`);
+  } finally {
+    await admin.end();
+  }
+}
+
+before(async () => {
+  if (pgSkip) return;
+  await setTestDatabaseTimeZone("set timezone to 'Asia/Tokyo'");
+  await migrate(db, { migrationsFolder: new URL('../../drizzle', import.meta.url).pathname });
+});
+after(async () => {
+  if (pgSkip) return;
+  await closeDatabasePool();
+  await setTestDatabaseTimeZone('reset timezone');
+});
+
+const plainNote = {
+  title: 'Paging note',
+  content: 'body',
+  summary: '',
+  category: 'Ideas',
+  tags: [],
+  pinned: false,
+  aiStatus: 'organized',
+  sealed: false,
+};
+
+const fakeAuth: RequestHandler = (req, res, next) => {
+  const uid = req.header('x-test-uid');
+  if (!uid) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  (req as AuthRequest).user = { uid, email: `${uid}@example.test` } as AuthRequest['user'];
+  next();
+};
+
+async function listenWithFakeAuth() {
+  const { app } = createApp({ authMiddleware: fakeAuth });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    request: (uid: string, route: string, init: RequestInit = {}) =>
+      fetch(`http://127.0.0.1:${port}${route}`, {
+        ...init,
+        headers: { 'Content-Type': 'application/json', 'x-test-uid': uid, ...init.headers },
+      }),
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
 
 test('note IDs are unique within a user, not globally', () => {
   assert.equal(notes.id.primary, false);
@@ -26,12 +112,7 @@ test('note IDs are unique within a user, not globally', () => {
   ]);
 });
 
-test('PostgreSQL isolates identical seed IDs and persists Trash across reads', {
-  skip: process.env.CSNOTE_TEST_POSTGRES !== '1' || !process.env.DATABASE_URL
-    ? 'Set CSNOTE_TEST_POSTGRES=1 and DATABASE_URL to a disposable PostgreSQL database' : false,
-}, async (t) => {
-  t.after(() => createPool().end());
-  await migrate(db, { migrationsFolder: new URL('../../drizzle', import.meta.url).pathname });
+test('PostgreSQL isolates identical seed IDs and persists Trash across reads', { skip: pgSkip }, async () => {
   const seed = { ...createSeedNotes()[0], sealed: false, deletedAt: undefined };
   const alice = 'note-test-alice';
   const bob = 'note-test-bob';
@@ -65,7 +146,7 @@ test('PostgreSQL isolates identical seed IDs and persists Trash across reads', {
     id: expiredId,
     deletedAt: expiredAt,
   });
-  const limited = await listNotesForUid(alice, 1);
+  const limited = await listNotesForUid(alice, { limit: 1 });
   assert.deepEqual(limited.notes.map((note) => note.id), [seed.id]);
   assert.deepEqual(limited.expiredTrash, [{ id: expiredId, deletedAt: expiredAt, updatedAt: expired.updatedAt }]);
   const staleActive = { ...createSeedNotes()[0], id: expiredId, updatedAt: expiredAt.getTime() - 1000 };
@@ -77,6 +158,346 @@ test('PostgreSQL isolates identical seed IDs and persists Trash across reads', {
   const bobDownload = await listNotesForUid(bob);
   assert.equal(bobDownload.notes[0].title, 'Bob');
   assert.deepEqual(bobDownload.expiredTrash, []);
+});
+
+test('PostgreSQL stores application-clock timestamps whatever the session time zone is', { skip: pgSkip }, async () => {
+  const zone = await db.execute(sql`select current_setting('TimeZone') as zone`);
+  assert.equal(zone.rows[0].zone, 'Asia/Tokyo');
+
+  const uid = `tz-test-${runId}`;
+  const email = `${uid}@example.test`;
+  const startedAt = Date.now();
+  const isNow = (value: Date) => Math.abs(value.getTime() - startedAt) < 60_000;
+
+  const inserted = await upsertNoteForUid(uid, email, { ...plainNote, id: 'tz', content: 'x'.repeat(20_000) });
+  assert.ok(isNow(inserted.createdAt), `note createdAt ${inserted.createdAt.toISOString()}`);
+  assert.ok(isNow(inserted.updatedAt), `note updatedAt ${inserted.updatedAt.toISOString()}`);
+
+  // Other devices keep whichever copy is newer, so an edit must never be stamped before the insert
+  const edited = await upsertNoteForUid(uid, email, { ...plainNote, id: 'tz', content: 'x'.repeat(20_001) });
+  assert.ok(edited.updatedAt.getTime() >= inserted.updatedAt.getTime());
+  assert.equal(edited.createdAt.getTime(), inserted.createdAt.getTime());
+
+  const [user] = await db.select().from(users).where(eq(users.uid, uid));
+  assert.ok(isNow(user.createdAt) && isNow(user.updatedAt));
+  const [blob] = await db.select().from(blobObjects).where(eq(blobObjects.ownerUid, uid));
+  assert.ok(isNow(blob.createdAt) && isNow(blob.updatedAt));
+
+  const share = await saveOtpSharePg({
+    shareId: `sh_tz_${runId}`,
+    ownerUid: uid,
+    ownerName: 'TZ',
+    titleHint: 'TZ',
+    otpHash: 'a'.repeat(64),
+    saltHex: 'b'.repeat(32),
+    ivBase64: 'c'.repeat(16),
+    encryptedPayload: 'QUJD',
+    expiresAtMs: Date.now() + 60_000,
+  });
+  assert.ok(isNow(share.createdAt));
+  const batch = await saveStarknetBatchPg({
+    batchId: `strk_tz_${runId}`,
+    ownerUid: uid,
+    merkleRoot: '0x1',
+    leafCount: 1,
+    txHash: '0x2',
+    network: 'Starknet Sepolia Testnet',
+    algorithm: 'ML-KEM-768 + SLH-DSA',
+    anchorMode: 'sepolia_block_bound',
+    strkFee: 0,
+    sponsoredByPaymaster: true,
+    proofs: {},
+    anchoredAtMs: Date.now(),
+  });
+  assert.ok(isNow(batch.createdAt));
+});
+
+test('note cursors round-trip and reject anything that is not an exact page position', () => {
+  const cursor = { updatedAt: '2026-01-01 00:00:00.123456', id: 'note-1_a' };
+  assert.deepEqual(decodeNoteCursor(encodeNoteCursor(cursor)), cursor);
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  for (const invalid of [
+    '',
+    'not-base64url!',
+    encode({ updatedAt: cursor.updatedAt, id: cursor.id }),
+    encode([cursor.updatedAt]),
+    encode(['2026-01-01T00:00:00.123Z', cursor.id]),
+    encode([cursor.updatedAt, "x'; drop table notes; --"]),
+    encode([cursor.updatedAt, 'x'.repeat(129)]),
+    'A'.repeat(600),
+  ]) {
+    assert.equal(decodeNoteCursor(invalid), null, `Expected ${invalid.slice(0, 40)} to be rejected`);
+  }
+});
+
+test('PostgreSQL pages notes newest-first without skipping or repeating rows inside one millisecond', {
+  skip: pgSkip,
+}, async (t) => {
+  const uid = `page-test-${runId}`;
+  const email = `${uid}@example.test`;
+  for (let i = 0; i < 7; i++) {
+    await upsertNoteForUid(uid, email, { ...plainNote, id: `n${i}` });
+  }
+  // Space the rows one microsecond apart: JavaScript dates cannot tell them apart, the cursor must.
+  await db.execute(sql`
+    update notes
+    set updated_at = timestamp '2026-01-01 00:00:00.123000' + substring(id from 2)::int * interval '1 microsecond'
+    where user_id = (select id from users where uid = ${uid})
+  `);
+  const expiredAt = new Date(Date.now() - TRASH_RETENTION_MS - 1000);
+  await upsertNoteForUid(uid, email, { ...plainNote, id: 'expired', deletedAt: expiredAt });
+
+  const seen: string[] = [];
+  const pageSizes: number[] = [];
+  let cursor: ReturnType<typeof decodeNoteCursor> = null;
+  do {
+    const page = await listNotesForUid(uid, { limit: 2, cursor });
+    assert.equal(page.expiredTrash.length, cursor ? 0 : 1);
+    seen.push(...page.notes.map((note) => note.id));
+    pageSizes.push(page.notes.length);
+    cursor = page.nextCursor ? decodeNoteCursor(page.nextCursor) : null;
+  } while (cursor);
+  assert.deepEqual(seen, ['n6', 'n5', 'n4', 'n3', 'n2', 'n1', 'n0']);
+  assert.deepEqual(pageSizes, [2, 2, 2, 1]);
+
+  // A page that ends exactly on the last row must not advertise an empty follow-up page
+  const exact = await listNotesForUid(uid, { limit: 7 });
+  assert.equal(exact.notes.length, 7);
+  assert.equal(exact.nextCursor, null);
+
+  const srv = await listenWithFakeAuth();
+  t.after(() => srv.close());
+  const httpSeen: string[] = [];
+  let next: string | null = null;
+  do {
+    const res: Response = await srv.request(
+      uid,
+      `/api/notes?limit=3${next ? `&cursor=${encodeURIComponent(next)}` : ''}`
+    );
+    assert.equal(res.status, 200);
+    const page = (await res.json()) as { notes: { id: string }[]; nextCursor: string | null };
+    httpSeen.push(...page.notes.map((note) => note.id));
+    next = page.nextCursor;
+  } while (next);
+  assert.deepEqual(httpSeen, seen);
+
+  // Clients that predate paging send no parameters and still receive the newest page
+  const legacy = await srv.request(uid, '/api/notes');
+  const legacyPage = (await legacy.json()) as { notes: { id: string }[]; expiredTrash: { id: string }[] };
+  assert.equal(legacyPage.notes.length, 7);
+  assert.deepEqual(legacyPage.expiredTrash.map((row) => row.id), ['expired']);
+
+  for (const query of ['cursor=garbage', 'limit=0', 'limit=201', 'limit=abc']) {
+    assert.equal((await srv.request(uid, `/api/notes?${query}`)).status, 400, query);
+  }
+  // Another account never sees these rows, whatever cursor it presents
+  const otherAccount = await srv.request(`${uid}-other`, `/api/notes?cursor=${encodeNoteCursor({
+    updatedAt: '2099-01-01 00:00:00.000000',
+    id: 'zzz',
+  })}`);
+  assert.deepEqual(((await otherAccount.json()) as { notes: unknown[] }).notes, []);
+});
+
+test('PostgreSQL blob tier drops the stored body when a note shrinks or is deleted', { skip: pgSkip }, async () => {
+  const uid = `blob-test-${runId}`;
+  const email = `${uid}@example.test`;
+  const blobs = () => db.select().from(blobObjects).where(eq(blobObjects.ownerUid, uid));
+  const largeBody = `confidential ${'x'.repeat(20_000)}`;
+
+  await upsertNoteForUid(uid, email, { ...plainNote, id: 'big', content: largeBody });
+  assert.deepEqual((await blobs()).map((blob) => blob.payload), [largeBody]);
+  assert.equal((await listNotesForUid(uid)).notes[0].content, largeBody);
+
+  await upsertNoteForUid(uid, email, { ...plainNote, id: 'big', content: 'short now' });
+  assert.deepEqual(await blobs(), []);
+  assert.equal((await listNotesForUid(uid)).notes[0].content, 'short now');
+
+  // Rows written before this cleanup existed can still point inline while a blob lingers
+  await upsertNoteForUid(uid, email, { ...plainNote, id: 'big', content: largeBody });
+  const [{ id: userId }] = await db.select({ id: users.id }).from(users).where(eq(users.uid, uid));
+  await db
+    .update(notes)
+    .set({ blobKey: null, blobTier: 'postgres_inline', content: 'short now' })
+    .where(and(eq(notes.userId, userId), eq(notes.id, 'big')));
+  assert.equal((await blobs()).length, 1);
+  await deleteNoteForUid(uid, 'big');
+  assert.deepEqual(await blobs(), []);
+  assert.deepEqual((await listNotesForUid(uid)).notes, []);
+});
+
+test('PostgreSQL keeps a note body whole when large saves, small saves, and deletes of it race', {
+  skip: pgSkip,
+}, async () => {
+  const uid = `race-test-${runId}`;
+  const email = `${uid}@example.test`;
+  const blobs = () => db.select().from(blobObjects).where(eq(blobObjects.ownerUid, uid));
+  const save = (content: string) => upsertNoteForUid(uid, email, { ...plainNote, id: 'race', content });
+
+  for (let round = 0; round < 30; round++) {
+    const large = `large-${round} ${'L'.repeat(20_000)}`;
+    const small = `small-${round}`;
+    await Promise.all(round % 2 ? [save(large), save(small)] : [save(small), save(large)]);
+
+    // Whichever save landed last, the stored note is one complete version, never a cut-off preview
+    const { notes: [stored] } = await listNotesForUid(uid);
+    const storedBlobs = await blobs();
+    if (stored.content === small) {
+      assert.deepEqual(storedBlobs, [], `round ${round}: stale blob left behind`);
+    } else {
+      assert.equal(stored.content, large, `round ${round}: stored ${stored.content.length} characters`);
+      assert.deepEqual(storedBlobs.map((blob) => blob.payload), [large]);
+    }
+  }
+
+  for (let round = 0; round < 30; round++) {
+    const large = `large-${round} ${'L'.repeat(20_000)}`;
+    await Promise.all(
+      round % 2 ? [save(large), deleteNoteForUid(uid, 'race')] : [deleteNoteForUid(uid, 'race'), save(large)]
+    );
+
+    const { notes: found } = await listNotesForUid(uid);
+    const storedBlobs = await blobs();
+    if (found.length === 0) {
+      assert.deepEqual(storedBlobs, [], `round ${round}: blob left behind by a deleted note`);
+    } else {
+      assert.equal(found[0].content, large, `round ${round}: stored ${found[0].content.length} characters`);
+      assert.equal(storedBlobs.length, 1);
+    }
+    await deleteNoteForUid(uid, 'race');
+  }
+});
+
+test('PostgreSQL note routes store, reject oversized bodies explicitly, and delete per account', {
+  skip: pgSkip,
+}, async (t) => {
+  const uid = `route-test-${runId}`;
+  const srv = await listenWithFakeAuth();
+  t.after(() => srv.close());
+  const put = (id: string, body: unknown, account = uid) =>
+    srv.request(account, `/api/notes/${id}`, { method: 'PUT', body: JSON.stringify(body) });
+
+  const saved = await put('r1', { ...plainNote, title: 'Kept', content: 'x'.repeat(MAX_NOTE_CONTENT_CHARS) });
+  assert.equal(saved.status, 200);
+  assert.equal(((await saved.json()) as { note: { content: string } }).note.content.length, MAX_NOTE_CONTENT_CHARS);
+
+  // One character past the limit is refused instead of silently truncated
+  const oversized = await put('r1', { ...plainNote, content: 'x'.repeat(MAX_NOTE_CONTENT_CHARS + 1) });
+  assert.equal(oversized.status, 413);
+  assert.match(((await oversized.json()) as { error: string }).error, /200,000 character/);
+  const { notes: [stored] } = await listNotesForUid(uid);
+  assert.equal(stored.title, 'Kept');
+  assert.equal(stored.content.length, MAX_NOTE_CONTENT_CHARS);
+
+  assert.equal((await put('r1', { ...plainNote, sealed: true, content: 'not an envelope' })).status, 400);
+  assert.equal((await put('r1', { ...plainNote, deletedAt: 'soon' })).status, 400);
+
+  // Deleting from another account is a no-op for this account's note
+  assert.equal((await srv.request(`${uid}-other`, '/api/notes/r1', { method: 'DELETE' })).status, 200);
+  assert.equal((await listNotesForUid(uid)).notes.length, 1);
+  assert.equal((await srv.request(uid, '/api/notes/r1', { method: 'DELETE' })).status, 200);
+  assert.deepEqual((await listNotesForUid(uid)).notes, []);
+});
+
+test('PostgreSQL keeps the stored profile when notes are read or written', { skip: pgSkip }, async (t) => {
+  const uid = `profile-test-${runId}`;
+  const srv = await listenWithFakeAuth();
+  t.after(() => srv.close());
+  const profile = await srv.request(uid, '/api/account/profile', {
+    method: 'POST',
+    body: JSON.stringify({ displayName: 'Ada Lovelace', photoURL: 'https://example.test/ada.png', pqPublicKeyFingerprint: 'aaaa:bbbb' }),
+  });
+  assert.equal(profile.status, 200);
+
+  assert.equal((await srv.request(uid, '/api/notes')).status, 200);
+  const saved = await srv.request(uid, '/api/notes/p1', { method: 'PUT', body: JSON.stringify(plainNote) });
+  assert.equal(saved.status, 200);
+
+  const [user] = await db.select().from(users).where(eq(users.uid, uid));
+  assert.equal(user.displayName, 'Ada Lovelace');
+  assert.equal(user.photoUrl, 'https://example.test/ada.png');
+  assert.equal(user.pqPublicKeyFingerprint, 'aaaa:bbbb');
+  assert.equal(user.email, `${uid}@example.test`);
+});
+
+test('PostgreSQL OTP shares keep full ciphertext, purge expired rows, and cap active shares per account', {
+  skip: pgSkip,
+}, async () => {
+  const owner = `share-test-${runId}`;
+  const share = (shareId: string, overrides: Partial<Parameters<typeof saveOtpSharePg>[0]> = {}) => ({
+    shareId,
+    ownerUid: owner,
+    ownerName: 'Share Owner',
+    titleHint: 'Shared note',
+    otpHash: 'a'.repeat(64),
+    saltHex: 'b'.repeat(32),
+    ivBase64: 'c'.repeat(16),
+    encryptedPayload: 'QUJD',
+    expiresAtMs: Date.now() + 60_000,
+    ...overrides,
+  });
+
+  // Ciphertext beyond the old 120,000-character cut-off is stored intact
+  const largePayload = 'A'.repeat(300_000);
+  const largeId = `sh_large_${runId}`;
+  await saveOtpSharePg(share(largeId, { encryptedPayload: largePayload }));
+  assert.equal((await getOtpSharePg(largeId))?.encryptedPayload, largePayload);
+  await assert.rejects(
+    () => saveOtpSharePg(share(largeId, { ownerUid: `${owner}-other` })),
+    OtpShareConflictError
+  );
+
+  const expiredId = `sh_expired_${runId}`;
+  await db.insert(otpShares).values({ ...share(expiredId), expiresAtMs: Date.now() - 1000 });
+  for (let i = 1; i < MAX_ACTIVE_OTP_SHARES; i++) {
+    await saveOtpSharePg(share(`sh_${runId}_${i}`));
+  }
+  assert.equal(await getOtpSharePg(expiredId), null);
+  assert.equal((await listOtpSharesForUid(owner)).length, MAX_ACTIVE_OTP_SHARES);
+
+  await assert.rejects(() => saveOtpSharePg(share(`sh_${runId}_overflow`)), OtpShareLimitError);
+  // Replacing a share the account already holds stays possible at the cap
+  const replaced = await saveOtpSharePg(share(largeId, { titleHint: 'Replaced' }));
+  assert.equal(replaced.titleHint, 'Replaced');
+});
+
+test('PostgreSQL Starknet batch IDs cannot be overwritten by another account', { skip: pgSkip }, async (t) => {
+  const alice = `batch-alice-${runId}`;
+  const bob = `batch-bob-${runId}`;
+  const batch = {
+    batchId: `strk_batch_${runId}`,
+    merkleRoot: '0xa11ce',
+    leafCount: 3,
+    txHash: '0x01',
+    network: 'Starknet Sepolia Testnet',
+    algorithm: 'ML-KEM-768 + SLH-DSA',
+    anchorMode: 'sepolia_block_bound',
+    strkFee: 0,
+    sponsoredByPaymaster: true,
+    proofs: {},
+    anchoredAtMs: Date.now(),
+  };
+  await saveStarknetBatchPg({ ...batch, ownerUid: alice });
+  await assert.rejects(
+    () => saveStarknetBatchPg({ ...batch, ownerUid: bob, merkleRoot: '0xb0b' }),
+    StarknetBatchConflictError
+  );
+
+  const srv = await listenWithFakeAuth();
+  t.after(() => srv.close());
+  const anchor = (uid: string, body: unknown) =>
+    srv.request(uid, '/api/starknet/sepolia/anchor', { method: 'POST', body: JSON.stringify(body) });
+  const wire = { ...batch, anchoredAt: batch.anchoredAtMs };
+
+  const hijack = await anchor(bob, { ...wire, merkleRoot: '0xb0b' });
+  assert.equal(hijack.status, 409);
+  const owned = await anchor(alice, { ...wire, txHash: '0x02' });
+  assert.equal(owned.status, 200);
+  assert.equal(((await owned.json()) as { batch: { txHash: string } }).batch.txHash, '0x02');
+
+  const [stored] = await listStarknetBatchesForUid(alice);
+  assert.equal(stored.merkleRoot, '0xa11ce');
+  assert.equal(stored.txHash, '0x02');
+  assert.deepEqual(await listStarknetBatchesForUid(bob), []);
 });
 
 test('resolvePgSslConfig disables SSL by default and for disabled/opportunistic values', () => {
