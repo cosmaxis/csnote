@@ -984,6 +984,52 @@ test('mergeRemoteNoteIdempotent uses monotonic syncVersion under clock skew and 
   assert.equal(afterRecovery[0].title, 'Sealed v2 title');
   assert.equal(afterRecovery[0].content, 'Sealed v2 content');
   assert.equal(afterRecovery[0].syncVersion, 2);
+
+  // Unsealed >16 KiB note with temporary R2 read failure (contentUnavailable: true):
+  // 1) Existing full local copy keeps its full body & v1 so v2 recovers once R2 is back
+  const fullPlainV1: Note = {
+    ...base,
+    title: 'Large doc',
+    content: 'Full local v1 body '.repeat(1200),
+    syncVersion: 1,
+    syncAccountUid: 'uid-a',
+    security: { sealed: false },
+  };
+  const truncatedPlainV2 = await parseCloudNote(
+    {
+      ...base,
+      title: 'Large doc',
+      content: 'Truncated 1200 char preview',
+      version: 2,
+      sealed: false,
+      contentUnavailable: true,
+    },
+    null,
+    'uid-a'
+  );
+  assert.equal(truncatedPlainV2.syncContentIncomplete, true);
+  const keptFullDuringOutage = mergeRemoteNoteIdempotent([fullPlainV1], truncatedPlainV2);
+  assert.equal(keptFullDuringOutage[0].content, fullPlainV1.content);
+  assert.equal(keptFullDuringOutage[0].syncVersion, 1);
+
+  // 2) Fresh device downloading the truncated preview recovers full body on equal-version retry
+  const freshWithTruncated = mergeRemoteNoteIdempotent([], truncatedPlainV2);
+  assert.equal(freshWithTruncated[0].syncContentIncomplete, true);
+  const fullPlainV2 = await parseCloudNote(
+    {
+      ...base,
+      title: 'Large doc',
+      content: 'Full recovered v2 body '.repeat(1200),
+      version: 2,
+      sealed: false,
+    },
+    null,
+    'uid-a'
+  );
+  const recoveredPlainV2 = mergeRemoteNoteIdempotent(freshWithTruncated, fullPlainV2);
+  assert.equal(recoveredPlainV2[0].content, fullPlainV2.content);
+  assert.equal(recoveredPlainV2[0].syncContentIncomplete, undefined);
+  assert.equal(recoveredPlainV2[0].syncVersion, 2);
 });
 
 test('buildConflictCopyNote caps title length, skips identical notes, and re-seals sealed notes without plaintext', async () => {

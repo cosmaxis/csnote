@@ -138,6 +138,7 @@ export async function parseCloudNote(
     ...(syncVersion !== undefined
       ? { syncVersion, ...(accountUid ? { syncAccountUid: accountUid } : {}) }
       : {}),
+    ...(data.contentUnavailable === true ? { syncContentIncomplete: true } : {}),
     ...(data.deletedAt !== undefined && {
       deletedAt: typeof deletedAt === 'number' && Number.isFinite(deletedAt) ? deletedAt : undefined,
     }),
@@ -321,6 +322,7 @@ export function buildConflictCopyNote(
     deletedAt: undefined,
     syncVersion: undefined,
     syncAccountUid: undefined,
+    syncContentIncomplete: undefined,
     security: localNote.security.sealed ? { sealed: true } : { sealed: false },
   };
 }
@@ -359,9 +361,10 @@ export function mergeRemoteNoteIdempotent(
   if (hasVersions && sameAccountLineage) {
     if (remoteNote.syncVersion! < local.syncVersion!) return currentNotes;
     if (remoteNote.syncVersion! === local.syncVersion!) {
-      // Allow equal-version downloads to replace a locked local placeholder once readable content is available.
+      // Allow equal-version downloads to recover a locked sealed placeholder or truncated offloaded body.
       const recoversLockedContent = Boolean(local.security.locked && !remoteNote.security.locked);
-      if (!recoversLockedContent) return currentNotes;
+      const recoversIncompleteBody = Boolean(local.syncContentIncomplete && !remoteNote.syncContentIncomplete);
+      if (!recoversLockedContent && !recoversIncompleteBody) return currentNotes;
     }
     // remoteNote.syncVersion! > local.syncVersion!: server version wins regardless of clock skew.
   } else if (
@@ -371,15 +374,20 @@ export function mergeRemoteNoteIdempotent(
     return currentNotes;
   }
 
-  const keepLocalContent = !hasPendingUpload && remoteNote.security.locked && !local.security.locked &&
+  const keepLocalSealedContent = !hasPendingUpload && remoteNote.security.locked && !local.security.locked &&
     local.security.sealed &&
     (!remoteNote.security.cipherPayload ||
       (local.security.cipherPayload === remoteNote.security.cipherPayload &&
         local.security.ivBase64 === remoteNote.security.ivBase64 &&
         local.security.kemCiphertext === remoteNote.security.kemCiphertext));
-  const remoteBodyUnavailable = keepLocalContent && !remoteNote.security.cipherPayload;
+  const keepLocalPlaintextBody = Boolean(
+    remoteNote.syncContentIncomplete && !local.syncContentIncomplete && !local.security.locked
+  );
+  const keepLocalContent = keepLocalSealedContent || keepLocalPlaintextBody;
+  const remoteBodyUnavailable =
+    (keepLocalSealedContent && !remoteNote.security.cipherPayload) || keepLocalPlaintextBody;
   const next = [...currentNotes];
-  next[idx] = keepLocalContent ? {
+  const mergedNote: Note = keepLocalContent ? {
     ...local,
     ...remoteNote,
     title: local.title,
@@ -392,5 +400,12 @@ export function mergeRemoteNoteIdempotent(
       ? { syncVersion: local.syncVersion, syncAccountUid: local.syncAccountUid }
       : {}),
   } : { ...local, ...remoteNote };
+  if (keepLocalContent) {
+    if (local.syncContentIncomplete) mergedNote.syncContentIncomplete = true;
+    else delete mergedNote.syncContentIncomplete;
+  } else if (!remoteNote.syncContentIncomplete) {
+    delete mergedNote.syncContentIncomplete;
+  }
+  next[idx] = mergedNote;
   return next;
 }

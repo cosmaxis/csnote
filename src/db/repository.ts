@@ -223,7 +223,10 @@ async function hydrateNoteRowForDownload<
   }
 
   const visible = resolvedRow.sealed ? sealedRowForDownload(resolvedRow, contentAvailable) : resolvedRow;
-  return noteSyncPayload(visible);
+  return {
+    ...noteSyncPayload(visible),
+    ...(!contentAvailable ? { contentUnavailable: true } : {}),
+  };
 }
 
 export async function listNotesForUid(

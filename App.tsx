@@ -732,7 +732,11 @@ function LattisWorkspaceApp() {
       if (!hasPendingLocalEdit && typeof remoteNote.syncVersion === 'number') {
         const mergedNote = merged.find((n) => n.id === remoteNote.id);
         const sameAccount = !mergedNote?.syncAccountUid || mergedNote.syncAccountUid === uid;
-        if (sameAccount && mergedNote?.syncVersion === remoteNote.syncVersion) {
+        if (
+          sameAccount &&
+          !mergedNote?.syncContentIncomplete &&
+          mergedNote?.syncVersion === remoteNote.syncVersion
+        ) {
           const key = `${uid}:${remoteNote.id}`;
           confirmedVersionsRef.current.set(
             key,
@@ -1069,7 +1073,7 @@ function LattisWorkspaceApp() {
       // the newly adopted server version and overwrite the other device's edits.
       bumpNoteSyncEpoch(uid, attemptedNote.id);
       tabEditedNotesRef.current.delete(attemptedNote.id);
-      if (!serverExpired && typeof serverNote.syncVersion === 'number') {
+      if (!serverExpired && !serverNote.syncContentIncomplete && typeof serverNote.syncVersion === 'number') {
         confirmedVersionsRef.current.set(key, serverNote.syncVersion);
       } else {
         confirmedVersionsRef.current.delete(key);
@@ -1085,7 +1089,11 @@ function LattisWorkspaceApp() {
         } else {
           const exists = prev.some((item) => item.id === serverNote.id);
           updated = exists
-            ? prev.map((item) => (item.id === serverNote.id ? { ...item, ...serverNote } : item))
+            ? prev.map((item) =>
+                item.id === serverNote.id
+                  ? { ...item, ...serverNote, syncContentIncomplete: serverNote.syncContentIncomplete }
+                  : item
+              )
             : [serverNote, ...prev];
         }
         if (!conflictCopy) return updated;
@@ -1129,10 +1137,13 @@ function LattisWorkspaceApp() {
       ) {
         return 'skipped';
       }
-      // Only send a persisted version if it came from this same cloud account.
+      // If this copy is only a truncated offloaded preview, send expectedVersion = 0 so it
+      // triggers a 409 Conflict instead of overwriting the full cloud body.
       const localVersionForAccount =
         !note.syncAccountUid || note.syncAccountUid === uid ? note.syncVersion : undefined;
-      const expectedVersion = confirmedVersionsRef.current.get(key) ?? localVersionForAccount;
+      const expectedVersion = note.syncContentIncomplete
+        ? 0
+        : (confirmedVersionsRef.current.get(key) ?? localVersionForAccount);
       return noteDownloads.track(async (wasDeleted) => {
         try {
           const result = await syncNoteToCloud(
