@@ -17,8 +17,6 @@ export const LEGACY_LOCAL_STORAGE_KEYS: Record<WorkspaceKey, string> = {
   wallet: 'cosmaxis-lattis-strk-wallet-v1',
 };
 
-export const FALLBACK_DIRTY_KEY = 'cosmaxis-lattis-idb-fallback-dirty-v1';
-
 export interface WorkspaceSnapshot {
   notes: Note[];
   proposals: AiReviewProposal[];
@@ -37,48 +35,27 @@ export interface LegacyStorageLike {
   removeItem(key: string): void;
 }
 
-function readFallbackDirtySet(storage: LegacyStorageLike | null): Set<WorkspaceKey> {
-  if (!storage) return new Set();
-  try {
-    const raw = storage.getItem(FALLBACK_DIRTY_KEY);
-    if (!raw) return new Set();
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(
-      parsed.filter(
-        (k): k is WorkspaceKey =>
-          k === 'notes' || k === 'proposals' || k === 'batches' || k === 'wallet'
-      )
-    );
-  } catch {
-    return new Set();
-  }
+interface AuthoritativeFallbackEnvelope<T> {
+  __lattisFallbackAuthoritative: true;
+  data: T;
 }
 
-function writeFallbackDirtySet(storage: LegacyStorageLike | null, keys: Set<WorkspaceKey>): void {
-  if (!storage) return;
-  try {
-    if (keys.size === 0) {
-      storage.removeItem(FALLBACK_DIRTY_KEY);
-    } else {
-      storage.setItem(FALLBACK_DIRTY_KEY, JSON.stringify(Array.from(keys)));
-    }
-  } catch {
-    // ignore storage errors when updating dirty marker
-  }
+function isAuthoritativeEnvelope<T>(raw: unknown): raw is AuthoritativeFallbackEnvelope<T> {
+  return (
+    typeof raw === 'object' &&
+    raw !== null &&
+    !Array.isArray(raw) &&
+    (raw as Record<string, unknown>).__lattisFallbackAuthoritative === true &&
+    'data' in (raw as Record<string, unknown>)
+  );
 }
 
-export function markFallbackDirty(storage: LegacyStorageLike | null, key: WorkspaceKey): void {
-  const dirty = readFallbackDirtySet(storage);
-  dirty.add(key);
-  writeFallbackDirtySet(storage, dirty);
-}
-
-export function clearFallbackDirty(storage: LegacyStorageLike | null, key: WorkspaceKey): void {
-  const dirty = readFallbackDirtySet(storage);
-  if (!dirty.has(key)) return;
-  dirty.delete(key);
-  writeFallbackDirtySet(storage, dirty);
+function writeAuthoritativeFallback<T>(storage: LegacyStorageLike, key: WorkspaceKey, value: T): void {
+  const envelope: AuthoritativeFallbackEnvelope<T> = {
+    __lattisFallbackAuthoritative: true,
+    data: value,
+  };
+  storage.setItem(LEGACY_LOCAL_STORAGE_KEYS[key], JSON.stringify(envelope));
 }
 
 function openWorkspaceDb(): Promise<IDBDatabase> {
@@ -158,12 +135,19 @@ export function createMemoryWorkspaceBackend(initial: Partial<Record<WorkspaceKe
   };
 }
 
-function readLegacyJson<T>(storage: LegacyStorageLike | null, key: WorkspaceKey): T | undefined {
+function readLegacyEntry<T>(
+  storage: LegacyStorageLike | null,
+  key: WorkspaceKey
+): { value: T; authoritative: boolean } | undefined {
   if (!storage) return undefined;
   try {
     const raw = storage.getItem(LEGACY_LOCAL_STORAGE_KEYS[key]);
     if (!raw) return undefined;
-    return JSON.parse(raw) as T;
+    const parsed: unknown = JSON.parse(raw);
+    if (isAuthoritativeEnvelope<T>(parsed)) {
+      return { value: parsed.data, authoritative: true };
+    }
+    return { value: parsed as T, authoritative: false };
   } catch {
     return undefined;
   }
@@ -185,10 +169,9 @@ export interface LoadWorkspaceResult {
 
 /**
  * Loads each workspace key independently from IndexedDB so a failure on one key never
- * discards another key's persisted data. If a prior IndexedDB write failed transiently
- * and fell back to localStorage (recorded in FALLBACK_DIRTY_KEY), that newer fallback
- * snapshot takes precedence over the stale IndexedDB copy and is reconciled back into
- * IndexedDB before the localStorage copy is removed.
+ * discards another key's persisted data. If a prior write fell back to localStorage,
+ * it is stored atomically in an authoritative fallback envelope so the next launch
+ * reconciles it into IndexedDB before accepting any older IndexedDB snapshot.
  */
 export async function loadAndMigrateWorkspace(params: {
   idb: AsyncKvBackend;
@@ -210,35 +193,32 @@ export async function loadAndMigrateWorkspace(params: {
     batches: 'indexeddb',
     wallet: 'indexeddb',
   };
-  const dirtyFallbackKeys = readFallbackDirtySet(legacyStorage);
 
   const loadSingleKey = async <T>(key: WorkspaceKey, fallback: () => T): Promise<T> => {
-    const legacy = readLegacyJson<T>(legacyStorage, key);
+    const legacy = readLegacyEntry<T>(legacyStorage, key);
 
-    // If a previous transient IndexedDB write fell back to localStorage, reconcile it first
-    // so an older IndexedDB snapshot never silently overwrites newer localStorage edits.
-    if (dirtyFallbackKeys.has(key) && legacy !== undefined) {
+    // If a previous write fell back to localStorage, reconcile the authoritative fallback
+    // copy into IndexedDB first so an older IndexedDB snapshot never overwrites newer edits.
+    if (legacy?.authoritative) {
       try {
-        await idb.set(key, legacy);
+        await idb.set(key, legacy.value);
         migratedKeys.push(key);
-        clearFallbackDirty(legacyStorage, key);
         try {
           legacyStorage?.removeItem(LEGACY_LOCAL_STORAGE_KEYS[key]);
         } catch {
           // ignore cleanup error
         }
-        return legacy;
+        return legacy.value;
       } catch {
         keyBackends[key] = 'localStorage';
         failedKeys.push(key);
-        return legacy;
+        return legacy.value;
       }
     }
 
     try {
       const existing = await idb.get<T>(key);
       if (existing !== undefined) {
-        clearFallbackDirty(legacyStorage, key);
         try {
           legacyStorage?.removeItem(LEGACY_LOCAL_STORAGE_KEYS[key]);
         } catch {
@@ -248,15 +228,14 @@ export async function loadAndMigrateWorkspace(params: {
       }
 
       if (legacy !== undefined) {
-        await idb.set(key, legacy);
+        await idb.set(key, legacy.value);
         migratedKeys.push(key);
-        clearFallbackDirty(legacyStorage, key);
         try {
           legacyStorage?.removeItem(LEGACY_LOCAL_STORAGE_KEYS[key]);
         } catch {
           // ignore cleanup error
         }
-        return legacy;
+        return legacy.value;
       }
 
       return fallback();
@@ -264,7 +243,7 @@ export async function loadAndMigrateWorkspace(params: {
       keyBackends[key] = 'localStorage';
       failedKeys.push(key);
       if (legacy !== undefined) {
-        return legacy;
+        return legacy.value;
       }
       unreadKeys.push(key);
       return fallback();
@@ -414,8 +393,7 @@ export class WorkspacePersistenceQueue {
     if (this.keyBackends[key] === 'indexeddb') {
       try {
         await this.idb.set(key, value);
-        // IndexedDB now holds the authoritative copy; clear any prior fallback copy.
-        clearFallbackDirty(this.legacyStorage, key);
+        // IndexedDB now holds the authoritative copy; remove any prior fallback copy.
         try {
           this.legacyStorage?.removeItem(LEGACY_LOCAL_STORAGE_KEYS[key]);
         } catch {
@@ -423,11 +401,10 @@ export class WorkspacePersistenceQueue {
         }
         return;
       } catch (idbErr) {
-        // Fall back to localStorage and mark it dirty so the next launch recovers it
-        // instead of accepting the older IndexedDB snapshot.
+        // Fall back to localStorage atomically with the authoritative envelope so the next
+        // launch reconciles this copy before accepting any older IndexedDB snapshot.
         if (!this.legacyStorage) throw idbErr;
-        this.legacyStorage.setItem(LEGACY_LOCAL_STORAGE_KEYS[key], JSON.stringify(value));
-        markFallbackDirty(this.legacyStorage, key);
+        writeAuthoritativeFallback(this.legacyStorage, key, value);
         return;
       }
     }
@@ -435,7 +412,6 @@ export class WorkspacePersistenceQueue {
     if (!this.legacyStorage) {
       throw new Error(`No workspace persistence backend available for ${key}.`);
     }
-    this.legacyStorage.setItem(LEGACY_LOCAL_STORAGE_KEYS[key], JSON.stringify(value));
-    markFallbackDirty(this.legacyStorage, key);
+    writeAuthoritativeFallback(this.legacyStorage, key, value);
   }
 }
