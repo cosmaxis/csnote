@@ -800,3 +800,47 @@ test('workspacePortability exports & imports JSON and Markdown while excluding t
   assert.ok(importedSingle.tags.includes('security'));
   assert.ok(importedSingle.tags.includes('ops'));
 });
+
+test('validateNoteLimits rejects oversized metadata explicitly and skips sealed notes', async () => {
+  const {
+    MAX_NOTE_CATEGORY_CHARS,
+    MAX_NOTE_CONTENT_CHARS,
+    MAX_NOTE_SUMMARY_CHARS,
+    MAX_NOTE_TAG_CHARS,
+    MAX_NOTE_TAGS_COUNT,
+    MAX_NOTE_TITLE_CHARS,
+    validateNoteLimits,
+  } = await import('./noteLimits');
+
+  assert.equal(validateNoteLimits({ title: 'a'.repeat(MAX_NOTE_TITLE_CHARS), content: 'ok' }), null);
+  assert.match(validateNoteLimits({ title: 'a'.repeat(MAX_NOTE_TITLE_CHARS + 1) }) ?? '', /title/i);
+  assert.match(validateNoteLimits({ content: 'a'.repeat(MAX_NOTE_CONTENT_CHARS + 1) }) ?? '', /content/i);
+  assert.match(validateNoteLimits({ summary: 'a'.repeat(MAX_NOTE_SUMMARY_CHARS + 1) }) ?? '', /summary/i);
+  assert.match(validateNoteLimits({ category: 'a'.repeat(MAX_NOTE_CATEGORY_CHARS + 1) }) ?? '', /category/i);
+  assert.match(
+    validateNoteLimits({ tags: Array.from({ length: MAX_NOTE_TAGS_COUNT + 1 }, (_, i) => `t${i}`) }) ?? '',
+    /12 tags/i
+  );
+  assert.match(validateNoteLimits({ tags: ['t'.repeat(MAX_NOTE_TAG_CHARS + 1)] }) ?? '', /48 character/i);
+  assert.equal(
+    validateNoteLimits({ sealed: true, title: 'x'.repeat(MAX_NOTE_TITLE_CHARS + 50), content: 'x'.repeat(MAX_NOTE_CONTENT_CHARS + 50) }),
+    null
+  );
+});
+
+test('production onboarding starts with a single Welcome note and zeroed preview STRK wallet', async () => {
+  const { WELCOME_NOTE_ID, createInitialStrkWallet, createWelcomeNotes } = await import('./seedWorkspace');
+  const notes = createWelcomeNotes();
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].id, WELCOME_NOTE_ID);
+  assert.equal(notes[0].createdAt, notes[0].updatedAt);
+
+  const wallet = createInitialStrkWallet();
+  assert.equal(wallet.accountAddress, '');
+  assert.equal(wallet.balanceStrk, 0);
+  assert.equal(wallet.stakedStrk, 0);
+  assert.equal(wallet.shieldedBalanceStrk, 0);
+  assert.equal(wallet.shieldedViewingKey, '');
+  assert.deepEqual(wallet.ledger, []);
+});
+

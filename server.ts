@@ -6,6 +6,14 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import firebaseConfig from './firebase-applet-config.json';
+import {
+  MAX_NOTE_CATEGORY_CHARS,
+  MAX_NOTE_SUMMARY_CHARS,
+  MAX_NOTE_TAG_CHARS,
+  MAX_NOTE_TAGS_COUNT,
+  MAX_NOTE_TITLE_CHARS,
+  validateNoteLimits,
+} from './core/noteLimits.ts';
 import { canonicalizeSealedContent } from './core/noteSync.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { isDatabaseConfigured } from './src/db/config.ts';
@@ -20,6 +28,7 @@ import {
   listStarknetBatchesForUid,
   MAX_NOTE_CONTENT_CHARS,
   MAX_OTP_SHARE_PAYLOAD_CHARS,
+  NoteLimitError,
   OtpShareConflictError,
   OtpShareLimitError,
   type PersistedStarknetBatchInput,
@@ -802,19 +811,31 @@ export function createApp(options: CreateAppOptions = {}) {
         res.status(400).json({ error: 'Sealed notes require a valid PQ ciphertext envelope.' });
         return;
       }
-      if (!sealed && content.length > MAX_NOTE_CONTENT_CHARS) {
-        res.status(413).json({
-          error: `Note content exceeds the ${MAX_NOTE_CONTENT_CHARS.toLocaleString('en-US')} character sync limit.`,
-        });
+      const title = !sealed && typeof body.title === 'string' ? body.title : '';
+      const summary = !sealed && typeof body.summary === 'string' ? body.summary : '';
+      const category = !sealed && typeof body.category === 'string' ? body.category : 'Uncategorized';
+      const tags = !sealed && Array.isArray(body.tags) ? body.tags.map(String) : [];
+
+      const limitError = validateNoteLimits({
+        title,
+        content,
+        summary,
+        category,
+        tags,
+        sealed,
+      });
+      if (limitError) {
+        res.status(413).json({ error: limitError });
         return;
       }
+
       const saved = await upsertNoteForUid(uid, email, {
         id: noteId,
-        title: !sealed && typeof body.title === 'string' ? body.title : '',
+        title,
         content,
-        summary: !sealed && typeof body.summary === 'string' ? body.summary : '',
-        category: !sealed && typeof body.category === 'string' ? body.category : 'Uncategorized',
-        tags: !sealed && Array.isArray(body.tags) ? body.tags.map(String) : [],
+        summary,
+        category,
+        tags,
         pinned: Boolean(body.pinned),
         aiStatus: typeof body.aiStatus === 'string' ? body.aiStatus : 'organized',
         sortRank: typeof body.sortRank === 'number' ? body.sortRank : null,
@@ -833,6 +854,10 @@ export function createApp(options: CreateAppOptions = {}) {
 
       res.json({ note: saved });
     } catch (error: unknown) {
+      if (error instanceof NoteLimitError) {
+        res.status(413).json({ error: error.message });
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Failed to save note.';
       res.status(500).json({ error: message });
     }
@@ -1165,14 +1190,34 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
       }
 
       const parsed = extractJsonObject(rawText);
+      const proposedTitle =
+        typeof parsed.proposedTitle === 'string'
+          ? parsed.proposedTitle.slice(0, MAX_NOTE_TITLE_CHARS)
+          : parsed.proposedTitle;
       const proposedContent = typeof parsed.proposedContent === 'string' ? parsed.proposedContent : '';
-      const proposedSummary = typeof parsed.proposedSummary === 'string' ? parsed.proposedSummary : '';
+      const proposedSummary =
+        typeof parsed.proposedSummary === 'string'
+          ? parsed.proposedSummary.slice(0, MAX_NOTE_SUMMARY_CHARS)
+          : '';
+      const proposedCategory =
+        typeof parsed.proposedCategory === 'string'
+          ? parsed.proposedCategory.slice(0, MAX_NOTE_CATEGORY_CHARS)
+          : parsed.proposedCategory;
+      const proposedTags = Array.isArray(parsed.proposedTags)
+        ? parsed.proposedTags
+            .map((t) => String(t).slice(0, MAX_NOTE_TAG_CHARS))
+            .slice(0, MAX_NOTE_TAGS_COUNT)
+        : parsed.proposedTags;
       const metering = estimateStrkCost(
         promptInput.length + proposedContent.length + proposedSummary.length
       );
 
       res.json({
         ...parsed,
+        ...(proposedTitle !== undefined ? { proposedTitle } : {}),
+        proposedSummary,
+        ...(proposedCategory !== undefined ? { proposedCategory } : {}),
+        ...(proposedTags !== undefined ? { proposedTags } : {}),
         ...metering,
         providerUsed: provider,
       });

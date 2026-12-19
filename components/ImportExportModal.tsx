@@ -7,6 +7,7 @@ import {
   FileText,
   CheckCircle2,
   AlertCircle,
+  Sparkles,
 } from 'lucide-react';
 import { Note } from '../types';
 import {
@@ -22,6 +23,7 @@ interface ImportExportModalProps {
   notes: Note[];
   onClose: () => void;
   onImportDrafts: (drafts: ImportedNoteDraft[]) => void;
+  onLoadDemoWorkspace?: () => void;
   onShowToast: (
     message: string,
     tone?: 'success' | 'security' | 'ai' | 'warning' | 'danger' | 'info'
@@ -45,6 +47,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   notes,
   onClose,
   onImportDrafts,
+  onLoadDemoWorkspace,
   onShowToast,
 }) => {
   const [dragOver, setDragOver] = useState(false);
@@ -265,6 +268,33 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               />
             </div>
           </div>
+
+          {onLoadDemoWorkspace && (
+            <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-[var(--content-primary)]">
+                  Explore Sample Workspace
+                </div>
+                <div className="text-[11px] text-[var(--content-tertiary)]">
+                  Add sample engineering notes and AI review diffs to test Lattis features.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onLoadDemoWorkspace();
+                  setStatusMessage({
+                    kind: 'success',
+                    text: 'Loaded sample demo notes and AI review proposals.',
+                  });
+                }}
+                className="h-8 px-3 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-primary)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                Load Demo Workspace
+              </button>
+            </div>
+          )}
 
           {statusMessage && (
             <div
