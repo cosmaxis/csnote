@@ -431,6 +431,8 @@ function LattisWorkspaceApp() {
   // IndexedDB workspace persistence (Issue #15): migrate legacy localStorage once on mount
   // and debounce serialized writes instead of blocking keystrokes on 5 MB localStorage.
   const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
+  const [storageLoadError, setStorageLoadError] = useState(false);
+  const [hydrationAttempt, setHydrationAttempt] = useState(0);
   const workspaceHydratedRef = useRef(false);
   const initialNotesRef = useRef(notes);
   const initialProposalsRef = useRef(proposals);
@@ -475,6 +477,7 @@ function LattisWorkspaceApp() {
 
   useEffect(() => {
     let cancelled = false;
+    setStorageLoadError(false);
     void loadAndMigrateWorkspace({
       idb: workspaceStorage.idb,
       legacyStorage: getLocalStorage(),
@@ -486,10 +489,18 @@ function LattisWorkspaceApp() {
       },
     }).then((result) => {
       if (cancelled) return;
-      workspaceStorage.queue.setBackendMode(result.backend);
+      workspaceStorage.queue.setKeyBackends(result.keyBackends);
+
+      // If IndexedDB exists in this browser but reading notes failed with no localStorage copy,
+      // stop hydration with a recoverable error rather than treating an unread workspace as empty.
+      if (result.notesReadError && typeof indexedDB !== 'undefined') {
+        setStorageLoadError(true);
+        return;
+      }
 
       const cutoff = Date.now() - TRASH_RETENTION_MS;
       const persistedNotes = result.snapshot.notes.filter((n) => !n.deletedAt || n.deletedAt > cutoff);
+      const expiredTrashRemoved = persistedNotes.length !== result.snapshot.notes.length;
       const hadNotePreMutations =
         preHydrationMutatedIdsRef.current.size > 0 || preHydrationDeletedIdsRef.current.size > 0;
       const mergedNotes = mergePreHydrationNotes(
@@ -498,7 +509,8 @@ function LattisWorkspaceApp() {
         preHydrationMutatedIdsRef.current,
         preHydrationDeletedIdsRef.current
       );
-      loadedSnapshotRef.current.notes = hadNotePreMutations ? null : mergedNotes;
+      // Mark notes dirty when expired trash was pruned or pre-hydration edits were merged so storage updates.
+      loadedSnapshotRef.current.notes = hadNotePreMutations || expiredTrashRemoved ? null : mergedNotes;
       notesRef.current = mergedNotes;
       setNotes(mergedNotes);
       setSelectedNoteId((currentId) => {
@@ -553,7 +565,7 @@ function LattisWorkspaceApp() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       flushPendingWrites();
     };
-  }, [workspaceStorage]);
+  }, [workspaceStorage, hydrationAttempt]);
 
   // Check server health for configured AI providers and auto-select OmniRoute when Managed Gemini isn't configured
   useEffect(() => {
@@ -2322,6 +2334,56 @@ function LattisWorkspaceApp() {
     () => (analyzingNoteIds.size > 0 ? Array.from(analyzingNoteIds)[0] : null),
     [analyzingNoteIds]
   );
+
+  if (storageLoadError) {
+    return (
+      <div className="h-[100dvh] w-full flex items-center justify-center bg-[var(--surface-base)] text-[var(--content-primary)] p-6">
+        <div className="max-w-md w-full p-6 rounded-2xl bg-[var(--surface-default)] border border-[var(--border-default)] space-y-4 text-center">
+          <div className="flex justify-center">
+            <CosmaxisMark className="w-8 h-8 text-[var(--accent)]" />
+          </div>
+          <h1 className="font-display text-base font-semibold">
+            Unable to read local workspace storage
+          </h1>
+          <p className="text-xs text-[var(--content-secondary)] leading-relaxed">
+            IndexedDB could not be read on this device. To protect any stored notes from being overwritten, workspace loading was paused.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setHydrationAttempt((n) => n + 1)}
+              className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--content-on-accent)] text-xs font-semibold cursor-pointer"
+            >
+              Retry Loading
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                workspaceStorage.queue.setKeyBackends({ notes: 'localStorage' });
+                setStorageLoadError(false);
+                workspaceHydratedRef.current = true;
+                setWorkspaceHydrated(true);
+              }}
+              className="h-9 px-3.5 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-secondary)] cursor-pointer"
+            >
+              Continue with Browser Storage
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!workspaceHydrated) {
+    return (
+      <div className="h-[100dvh] w-full flex items-center justify-center bg-[var(--surface-base)] text-[var(--content-secondary)]">
+        <div className="flex items-center gap-2.5 text-xs font-medium">
+          <CosmaxisMark className="w-5 h-5 text-[var(--accent)] animate-pulse" />
+          <span>Loading workspace…</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-[100dvh] w-full flex flex-col bg-[var(--surface-base)] text-[var(--content-primary)] overflow-hidden">

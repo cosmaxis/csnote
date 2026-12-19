@@ -17,6 +17,8 @@ export const LEGACY_LOCAL_STORAGE_KEYS: Record<WorkspaceKey, string> = {
   wallet: 'cosmaxis-lattis-strk-wallet-v1',
 };
 
+export const FALLBACK_DIRTY_KEY = 'cosmaxis-lattis-idb-fallback-dirty-v1';
+
 export interface WorkspaceSnapshot {
   notes: Note[];
   proposals: AiReviewProposal[];
@@ -33,6 +35,50 @@ export interface LegacyStorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+}
+
+function readFallbackDirtySet(storage: LegacyStorageLike | null): Set<WorkspaceKey> {
+  if (!storage) return new Set();
+  try {
+    const raw = storage.getItem(FALLBACK_DIRTY_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(
+      parsed.filter(
+        (k): k is WorkspaceKey =>
+          k === 'notes' || k === 'proposals' || k === 'batches' || k === 'wallet'
+      )
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function writeFallbackDirtySet(storage: LegacyStorageLike | null, keys: Set<WorkspaceKey>): void {
+  if (!storage) return;
+  try {
+    if (keys.size === 0) {
+      storage.removeItem(FALLBACK_DIRTY_KEY);
+    } else {
+      storage.setItem(FALLBACK_DIRTY_KEY, JSON.stringify(Array.from(keys)));
+    }
+  } catch {
+    // ignore storage errors when updating dirty marker
+  }
+}
+
+export function markFallbackDirty(storage: LegacyStorageLike | null, key: WorkspaceKey): void {
+  const dirty = readFallbackDirtySet(storage);
+  dirty.add(key);
+  writeFallbackDirtySet(storage, dirty);
+}
+
+export function clearFallbackDirty(storage: LegacyStorageLike | null, key: WorkspaceKey): void {
+  const dirty = readFallbackDirtySet(storage);
+  if (!dirty.has(key)) return;
+  dirty.delete(key);
+  writeFallbackDirtySet(storage, dirty);
 }
 
 function openWorkspaceDb(): Promise<IDBDatabase> {
@@ -123,17 +169,24 @@ function readLegacyJson<T>(storage: LegacyStorageLike | null, key: WorkspaceKey)
   }
 }
 
+export type KeyBackendMode = 'indexeddb' | 'localStorage';
+
 export interface LoadWorkspaceResult {
   snapshot: WorkspaceSnapshot;
-  backend: 'indexeddb' | 'localStorage';
+  backend: KeyBackendMode;
+  keyBackends: Record<WorkspaceKey, KeyBackendMode>;
   migratedKeys: WorkspaceKey[];
+  failedKeys: WorkspaceKey[];
+  /** True when notes could not be read from IndexedDB and no localStorage copy existed. */
+  notesReadError: boolean;
 }
 
 /**
- * Loads the persisted workspace from IndexedDB, seamlessly migrating any legacy
- * localStorage keys into IndexedDB on first run and removing the old localStorage
- * copies only after the IndexedDB write succeeds. Falls back to localStorage when
- * IndexedDB is unavailable (for example, restricted private browsing).
+ * Loads each workspace key independently from IndexedDB so a failure on one key never
+ * discards another key's persisted data. If a prior IndexedDB write failed transiently
+ * and fell back to localStorage (recorded in FALLBACK_DIRTY_KEY), that newer fallback
+ * snapshot takes precedence over the stale IndexedDB copy and is reconciled back into
+ * IndexedDB before the localStorage copy is removed.
  */
 export async function loadAndMigrateWorkspace(params: {
   idb: AsyncKvBackend;
@@ -147,60 +200,93 @@ export async function loadAndMigrateWorkspace(params: {
 }): Promise<LoadWorkspaceResult> {
   const { idb, legacyStorage, fallbacks } = params;
   const migratedKeys: WorkspaceKey[] = [];
+  const failedKeys: WorkspaceKey[] = [];
+  const keyBackends: Record<WorkspaceKey, KeyBackendMode> = {
+    notes: 'indexeddb',
+    proposals: 'indexeddb',
+    batches: 'indexeddb',
+    wallet: 'indexeddb',
+  };
+  let notesReadError = false;
+  const dirtyFallbackKeys = readFallbackDirtySet(legacyStorage);
 
-  try {
-    const keysToCleanup: WorkspaceKey[] = [];
-    const loadKeyFromIdb = async <T>(key: WorkspaceKey, fallback: () => T): Promise<T> => {
+  const loadSingleKey = async <T>(key: WorkspaceKey, fallback: () => T): Promise<T> => {
+    const legacy = readLegacyJson<T>(legacyStorage, key);
+
+    // If a previous transient IndexedDB write fell back to localStorage, reconcile it first
+    // so an older IndexedDB snapshot never silently overwrites newer localStorage edits.
+    if (dirtyFallbackKeys.has(key) && legacy !== undefined) {
+      try {
+        await idb.set(key, legacy);
+        migratedKeys.push(key);
+        clearFallbackDirty(legacyStorage, key);
+        try {
+          legacyStorage?.removeItem(LEGACY_LOCAL_STORAGE_KEYS[key]);
+        } catch {
+          // ignore cleanup error
+        }
+        return legacy;
+      } catch {
+        keyBackends[key] = 'localStorage';
+        failedKeys.push(key);
+        return legacy;
+      }
+    }
+
+    try {
       const existing = await idb.get<T>(key);
       if (existing !== undefined) {
-        keysToCleanup.push(key);
+        clearFallbackDirty(legacyStorage, key);
+        try {
+          legacyStorage?.removeItem(LEGACY_LOCAL_STORAGE_KEYS[key]);
+        } catch {
+          // ignore cleanup error
+        }
         return existing;
       }
 
-      const legacy = readLegacyJson<T>(legacyStorage, key);
       if (legacy !== undefined) {
         await idb.set(key, legacy);
         migratedKeys.push(key);
-        keysToCleanup.push(key);
+        clearFallbackDirty(legacyStorage, key);
+        try {
+          legacyStorage?.removeItem(LEGACY_LOCAL_STORAGE_KEYS[key]);
+        } catch {
+          // ignore cleanup error
+        }
         return legacy;
       }
 
       return fallback();
-    };
-
-    const [notes, proposals, batches, wallet] = await Promise.all([
-      loadKeyFromIdb<Note[]>('notes', fallbacks.notes),
-      loadKeyFromIdb<AiReviewProposal[]>('proposals', fallbacks.proposals),
-      loadKeyFromIdb<StarknetIntegrityBatch[]>('batches', fallbacks.batches),
-      loadKeyFromIdb<StrkWalletState>('wallet', fallbacks.wallet),
-    ]);
-
-    for (const key of keysToCleanup) {
-      try {
-        legacyStorage?.removeItem(LEGACY_LOCAL_STORAGE_KEYS[key]);
-      } catch {
-        // ignore storage cleanup errors
+    } catch {
+      keyBackends[key] = 'localStorage';
+      failedKeys.push(key);
+      if (legacy !== undefined) {
+        return legacy;
       }
+      if (key === 'notes') {
+        notesReadError = true;
+      }
+      return fallback();
     }
+  };
 
-    return {
-      snapshot: { notes, proposals, batches, wallet },
-      backend: 'indexeddb',
-      migratedKeys,
-    };
-  } catch {
-    // IndexedDB unavailable or blocked: fall back to legacy localStorage cleanly.
-    return {
-      snapshot: {
-        notes: readLegacyJson<Note[]>(legacyStorage, 'notes') ?? fallbacks.notes(),
-        proposals: readLegacyJson<AiReviewProposal[]>(legacyStorage, 'proposals') ?? fallbacks.proposals(),
-        batches: readLegacyJson<StarknetIntegrityBatch[]>(legacyStorage, 'batches') ?? fallbacks.batches(),
-        wallet: readLegacyJson<StrkWalletState>(legacyStorage, 'wallet') ?? fallbacks.wallet(),
-      },
-      backend: 'localStorage',
-      migratedKeys: [],
-    };
-  }
+  // Load sequentially so fallback dirty-set updates in localStorage never race each other.
+  const notes = await loadSingleKey<Note[]>('notes', fallbacks.notes);
+  const proposals = await loadSingleKey<AiReviewProposal[]>('proposals', fallbacks.proposals);
+  const batches = await loadSingleKey<StarknetIntegrityBatch[]>('batches', fallbacks.batches);
+  const wallet = await loadSingleKey<StrkWalletState>('wallet', fallbacks.wallet);
+
+  const allLocalStorage = Object.values(keyBackends).every((m) => m === 'localStorage');
+
+  return {
+    snapshot: { notes, proposals, batches, wallet },
+    backend: allLocalStorage ? 'localStorage' : 'indexeddb',
+    keyBackends,
+    migratedKeys,
+    failedKeys,
+    notesReadError,
+  };
 }
 
 /**
@@ -234,12 +320,19 @@ export function mergePreHydrationNotes(
 /**
  * Debounced, serialized writer per workspace key so rapid typing never triggers
  * overlapping out-of-order IndexedDB writes and pending writes can be flushed on pagehide.
+ * When a transient IndexedDB write fails and falls back to localStorage, the key is
+ * recorded in FALLBACK_DIRTY_KEY so the next startup recovers the newer fallback copy.
  */
 export class WorkspacePersistenceQueue {
   private readonly timers = new Map<WorkspaceKey, ReturnType<typeof setTimeout>>();
   private readonly pendingValues = new Map<WorkspaceKey, unknown>();
   private readonly inFlight = new Map<WorkspaceKey, Promise<void>>();
-  private backendMode: 'indexeddb' | 'localStorage' = 'indexeddb';
+  private readonly keyBackends: Record<WorkspaceKey, KeyBackendMode> = {
+    notes: 'indexeddb',
+    proposals: 'indexeddb',
+    batches: 'indexeddb',
+    wallet: 'indexeddb',
+  };
 
   constructor(
     private readonly idb: AsyncKvBackend,
@@ -249,8 +342,17 @@ export class WorkspacePersistenceQueue {
     private readonly onSuccess?: (key: WorkspaceKey) => void
   ) {}
 
-  setBackendMode(mode: 'indexeddb' | 'localStorage'): void {
-    this.backendMode = mode;
+  setBackendMode(mode: KeyBackendMode): void {
+    this.keyBackends.notes = mode;
+    this.keyBackends.proposals = mode;
+    this.keyBackends.batches = mode;
+    this.keyBackends.wallet = mode;
+  }
+
+  setKeyBackends(modes: Partial<Record<WorkspaceKey, KeyBackendMode>>): void {
+    for (const [k, v] of Object.entries(modes) as Array<[WorkspaceKey, KeyBackendMode]>) {
+      if (v) this.keyBackends[k] = v;
+    }
   }
 
   schedule<T>(key: WorkspaceKey, value: T): void {
@@ -308,14 +410,23 @@ export class WorkspacePersistenceQueue {
   }
 
   private async writeOnce(key: WorkspaceKey, value: unknown): Promise<void> {
-    if (this.backendMode === 'indexeddb') {
+    if (this.keyBackends[key] === 'indexeddb') {
       try {
         await this.idb.set(key, value);
+        // IndexedDB now holds the authoritative copy; clear any prior fallback copy.
+        clearFallbackDirty(this.legacyStorage, key);
+        try {
+          this.legacyStorage?.removeItem(LEGACY_LOCAL_STORAGE_KEYS[key]);
+        } catch {
+          // ignore cleanup error
+        }
         return;
       } catch (idbErr) {
-        // Fall back to localStorage only if IndexedDB fails unexpectedly.
+        // Fall back to localStorage and mark it dirty so the next launch recovers it
+        // instead of accepting the older IndexedDB snapshot.
         if (!this.legacyStorage) throw idbErr;
         this.legacyStorage.setItem(LEGACY_LOCAL_STORAGE_KEYS[key], JSON.stringify(value));
+        markFallbackDirty(this.legacyStorage, key);
         return;
       }
     }
