@@ -436,5 +436,6 @@ export class WorkspacePersistenceQueue {
       throw new Error(`No workspace persistence backend available for ${key}.`);
     }
     this.legacyStorage.setItem(LEGACY_LOCAL_STORAGE_KEYS[key], JSON.stringify(value));
+    markFallbackDirty(this.legacyStorage, key);
   }
 }

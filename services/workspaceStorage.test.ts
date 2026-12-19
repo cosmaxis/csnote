@@ -297,3 +297,58 @@ test('loadAndMigrateWorkspace flags notesReadError when IndexedDB fails to read 
   assert.equal(res.keyBackends.notes, 'localStorage');
 });
 
+test('edits written in localStorage recovery mode survive next launch when IndexedDB recovers', async () => {
+  const [n1, n2] = createSeedNotes().slice(0, 2);
+  const idbStore = createMemoryWorkspaceBackend({ notes: [n1] });
+  let failReads = true;
+  const flakyIdb: AsyncKvBackend = {
+    get: async (key) => {
+      if (failReads) throw new Error('Transient IDB read failure');
+      return idbStore.get(key);
+    },
+    set: (key, value) => idbStore.set(key, value),
+  };
+  const legacy = createMemoryLegacyStorage();
+
+  // Initial load fails reading notes from IndexedDB
+  const firstLoad = await loadAndMigrateWorkspace({
+    idb: flakyIdb,
+    legacyStorage: legacy,
+    fallbacks: {
+      notes: createWelcomeNotes,
+      proposals: () => [],
+      batches: () => [],
+      wallet: createInitialStrkWallet,
+    },
+  });
+  assert.equal(firstLoad.notesReadError, true);
+
+  // User continues in localStorage mode and writes a new note
+  const queue = new WorkspacePersistenceQueue(flakyIdb, legacy, 5);
+  queue.setKeyBackends(firstLoad.keyBackends);
+  const recoveryNotes = [{ ...n2, title: 'Created during browser-storage recovery' }];
+  queue.schedule('notes', recoveryNotes);
+  await queue.flushAll();
+
+  // Next launch: IndexedDB is readable again and still has the older snapshot [n1];
+  // the newer recovery write must be reconciled into IndexedDB instead of discarded.
+  failReads = false;
+  const secondLoad = await loadAndMigrateWorkspace({
+    idb: flakyIdb,
+    legacyStorage: legacy,
+    fallbacks: {
+      notes: createWelcomeNotes,
+      proposals: () => [],
+      batches: () => [],
+      wallet: createInitialStrkWallet,
+    },
+  });
+
+  assert.equal(secondLoad.notesReadError, false);
+  assert.equal(secondLoad.snapshot.notes.length, 1);
+  assert.equal(secondLoad.snapshot.notes[0].title, 'Created during browser-storage recovery');
+  assert.equal((await idbStore.get<typeof recoveryNotes>('notes'))?.[0].title, 'Created during browser-storage recovery');
+  assert.equal(legacy.getItem(LEGACY_LOCAL_STORAGE_KEYS.notes), null);
+});
+
+
