@@ -29,9 +29,12 @@ test('sync outbox keeps unsent changes per account across reloads and tabs', () 
   const tabB = new SyncOutbox(storage);
 
   assert.equal(tabA.isEmpty('alice'), true);
+  assert.equal(tabA.hasPendingUpsert('alice', 'n1'), false);
   tabA.markUpsert('alice', 'n1', 100);
   tabB.markUpsert('alice', 'n2', 200);
   tabB.markUpsert('bob', 'n1', 300);
+  assert.equal(tabA.hasPendingUpsert('alice', 'n1'), true);
+  assert.equal(tabA.hasPendingUpsert('bob', 'n2'), false);
   assert.deepEqual(tabA.pendingUpserts('alice'), [
     { noteId: 'n1', updatedAt: 100 },
     { noteId: 'n2', updatedAt: 200 },
@@ -45,6 +48,7 @@ test('sync outbox keeps unsent changes per account across reloads and tabs', () 
   tabA.markUpsert('alice', 'n1', 120);
   assert.equal(tabB.pendingUpserts('alice')[0].updatedAt, 150);
   tabA.clearUpsert('alice', 'n1', 150);
+  assert.equal(tabB.hasPendingUpsert('alice', 'n1'), false);
   assert.deepEqual(tabB.pendingUpserts('alice'), [{ noteId: 'n2', updatedAt: 200 }]);
 
   // A permanent delete replaces any queued upload of the same note
@@ -60,6 +64,24 @@ test('sync outbox keeps unsent changes per account across reloads and tabs', () 
   afterReload.clearDelete('alice', 'n2');
   assert.equal(tabA.isEmpty('alice'), true);
   assert.equal(tabA.isEmpty('bob'), false);
+
+  // Account-independent localDirty tracking survives reloads and respects newer edits
+  assert.equal(tabA.hasLocalDirty('signed-out-note'), false);
+  assert.equal(tabA.localDirtyUpdatedAt('signed-out-note'), undefined);
+  tabA.markLocalDirty('signed-out-note', 500);
+  assert.equal(afterReload.hasLocalDirty('signed-out-note'), true);
+  assert.equal(afterReload.localDirtyUpdatedAt('signed-out-note'), 500);
+  tabA.markLocalDirty('signed-out-note', 700);
+  tabA.clearLocalDirty('signed-out-note', 500);
+  assert.equal(tabB.hasLocalDirty('signed-out-note'), true);
+  assert.equal(tabB.localDirtyUpdatedAt('signed-out-note'), 700);
+  tabA.clearLocalDirty('signed-out-note', 700);
+  assert.equal(tabB.hasLocalDirty('signed-out-note'), false);
+  tabA.markLocalDirty('signed-out-note', 800);
+  tabA.dropLocalDirty('signed-out-note');
+  assert.equal(tabB.hasLocalDirty('signed-out-note'), false);
+  assert.equal(tabB.pendingUpsertUpdatedAt('bob', 'n1'), 300);
+  assert.equal(tabB.pendingUpsertUpdatedAt('alice', 'missing'), undefined);
 });
 
 test('sync outbox survives corrupt or unavailable storage', () => {
@@ -276,15 +298,50 @@ test('cloud download requests every page and uploads surface permanent rejection
   const downloaded = await loadUserSyncedNotes('test', null);
   assert.deepEqual(downloaded.notes.map((note) => note.id), ['a', 'b', 'c']);
   assert.deepEqual(downloaded.expiredTrash, [{ id: 'expired', updatedAt: Date.parse('2025-01-01T00:00:00.000Z') }]);
+  assert.deepEqual(downloaded.tombstones, []);
   assert.deepEqual(urls, ['GET /api/notes?limit=200', 'GET /api/notes?limit=200&cursor=page%202%2F%2B']);
 
-  const note = { ...seed, security: { sealed: false } };
+  const note = { ...seed, security: { sealed: false }, syncVersion: 3 };
   uploadResponses = [
     new Response(null, { status: 429, headers: { 'Retry-After': '0.01' } }),
-    new Response(null, { status: 204 }),
+    Response.json({ note: { version: 4, updatedAt: '2026-01-03T00:00:00.000Z' } }, { status: 200 }),
   ];
-  await syncNoteToCloud('test', note, null);
+  const syncRes = await syncNoteToCloud('test', note, null);
   assert.equal(uploadResponses.length, 0);
+  assert.equal(syncRes.version, 4);
+  assert.equal(syncRes.updatedAt, Date.parse('2026-01-03T00:00:00.000Z'));
+
+  const { SyncConflictError, SyncTombstonedError } = await import('./syncOutbox');
+  uploadResponses = [
+    Response.json(
+      { error: 'This note was permanently deleted on another device.', code: 'NOTE_DELETED', deletedAt: '2026-01-04T00:00:00.000Z' },
+      { status: 410 }
+    ),
+  ];
+  await assert.rejects(syncNoteToCloud('test', note, null), (error: unknown) => {
+    assert.ok(error instanceof SyncTombstonedError);
+    assert.equal(error.status, 410);
+    assert.equal(error.deletedAt, Date.parse('2026-01-04T00:00:00.000Z'));
+    return true;
+  });
+
+  uploadResponses = [
+    Response.json(
+      {
+        error: 'This note was updated on another device.',
+        code: 'VERSION_CONFLICT',
+        note: { ...row(note.id), title: 'Server Winner', version: 5 },
+      },
+      { status: 409 }
+    ),
+  ];
+  await assert.rejects(syncNoteToCloud('test', note, null), (error: unknown) => {
+    assert.ok(error instanceof SyncConflictError);
+    assert.equal(error.status, 409);
+    assert.equal(error.serverNote.title, 'Server Winner');
+    assert.equal(error.serverNote.syncVersion, 5);
+    return true;
+  });
 
   uploadResponses = [Response.json({ error: 'Note content exceeds the 200,000 character sync limit.' }, { status: 413 })];
   await assert.rejects(syncNoteToCloud('test', note, null), (error: unknown) => {

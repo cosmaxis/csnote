@@ -27,6 +27,8 @@ import {
   listStarknetBatchesForUid,
   MAX_ACTIVE_OTP_SHARES,
   MAX_NOTE_CONTENT_CHARS,
+  NoteTombstonedError,
+  NoteVersionConflictError,
   OtpShareConflictError,
   OtpShareLimitError,
   saveOtpSharePg,
@@ -34,12 +36,18 @@ import {
   StarknetBatchConflictError,
   upsertNoteForUid,
 } from './repository.ts';
-import { blobObjects, notes, otpShares, users } from './schema.ts';
+import { blobObjects, notes, noteTombstones, otpShares, users } from './schema.ts';
 import { createApp } from '../../server.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import { createSeedNotes } from '../../core/seedWorkspace.ts';
-import { TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
-import { mergeRemoteNoteIdempotent, parseCloudNote, removeExpiredCloudNotes } from '../../core/noteSync.ts';
+import { TOMBSTONE_RETENTION_MS, TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
+import {
+  mergeRemoteNoteIdempotent,
+  parseCloudNote,
+  removeExpiredCloudNotes,
+  serializeNoteForCloud,
+} from '../../core/noteSync.ts';
+import { generatePqWorkspaceKeyPair, sealNoteWithPqVault } from '../../core/pqVault.ts';
 
 const pgSkip = process.env.CSNOTE_TEST_POSTGRES !== '1' || !process.env.DATABASE_URL
   ? 'Set CSNOTE_TEST_POSTGRES=1 and DATABASE_URL to a disposable PostgreSQL database' : false;
@@ -114,10 +122,10 @@ test('note IDs are unique within a user, not globally', () => {
 
 test('PostgreSQL isolates identical seed IDs and persists Trash across reads', { skip: pgSkip }, async () => {
   const seed = { ...createSeedNotes()[0], sealed: false, deletedAt: undefined };
-  const alice = 'note-test-alice';
-  const bob = 'note-test-bob';
-  const aliceEmail = 'alice@example.test';
-  const bobEmail = 'bob@example.test';
+  const alice = `note-test-alice-${runId}`;
+  const bob = `note-test-bob-${runId}`;
+  const aliceEmail = `${alice}@example.test`;
+  const bobEmail = `${bob}@example.test`;
   assert.equal((await upsertNoteForUid(alice, aliceEmail, { ...seed, title: 'Alice' })).id, seed.id);
   assert.equal((await upsertNoteForUid(bob, bobEmail, { ...seed, title: 'Bob' })).id, seed.id);
   const deletedAt = new Date();
@@ -349,10 +357,21 @@ test('PostgreSQL keeps a note body whole when large saves, small saves, and dele
     }
   }
 
+  // Delete the initial race note before the delete-vs-save race rounds
+  await deleteNoteForUid(uid, 'race');
+
   for (let round = 0; round < 30; round++) {
+    const id = `race-del-${round}`;
     const large = `large-${round} ${'L'.repeat(20_000)}`;
+    const saveRound = async () => {
+      try {
+        await upsertNoteForUid(uid, email, { ...plainNote, id, content: large });
+      } catch (error) {
+        if (!(error instanceof NoteTombstonedError)) throw error;
+      }
+    };
     await Promise.all(
-      round % 2 ? [save(large), deleteNoteForUid(uid, 'race')] : [deleteNoteForUid(uid, 'race'), save(large)]
+      round % 2 ? [saveRound(), deleteNoteForUid(uid, id)] : [deleteNoteForUid(uid, id), saveRound()]
     );
 
     const { notes: found } = await listNotesForUid(uid);
@@ -363,7 +382,7 @@ test('PostgreSQL keeps a note body whole when large saves, small saves, and dele
       assert.equal(found[0].content, large, `round ${round}: stored ${found[0].content.length} characters`);
       assert.equal(storedBlobs.length, 1);
     }
-    await deleteNoteForUid(uid, 'race');
+    await deleteNoteForUid(uid, id);
   }
 });
 
@@ -740,3 +759,166 @@ test('checkDatabaseHealth releases pool client cleanly on success and destroys h
   assert.deepEqual(errorReleaseCalls, [true]);
   assert.equal(emitter.listenerCount('error'), 0);
 });
+
+test('PostgreSQL records 90-day tombstones on permanent delete, blocks stale PUT with 410, and purges expired tombstones', {
+  skip: pgSkip,
+}, async (t) => {
+  const uid = `tombstone-test-${runId}`;
+  const srv = await listenWithFakeAuth();
+  t.after(() => srv.close());
+
+  const createRes = await srv.request(uid, '/api/notes/del-1', {
+    method: 'PUT',
+    body: JSON.stringify({ ...plainNote, title: 'Doomed note', content: 'A'.repeat(20_000) }),
+  });
+  assert.equal(createRes.status, 200);
+  const created = (await createRes.json()) as { note: { version: number } };
+  assert.equal(created.note.version, 1);
+
+  // Permanent delete removes note + blob and writes tombstone
+  const delRes = await srv.request(uid, '/api/notes/del-1', { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+
+  // First page of GET /api/notes exposes active tombstone so offline devices can prune local copies
+  const page1Res = await srv.request(uid, '/api/notes?limit=50');
+  assert.equal(page1Res.status, 200);
+  const page1 = (await page1Res.json()) as {
+    notes: Array<{ id: string }>;
+    tombstones: Array<{ id: string; deletedAt: string }>;
+  };
+  assert.deepEqual(page1.notes, []);
+  assert.equal(page1.tombstones.length, 1);
+  assert.equal(page1.tombstones[0].id, 'del-1');
+  assert.ok(Number.isFinite(Date.parse(page1.tombstones[0].deletedAt)));
+
+  // Stale offline PUT against tombstoned note returns 410 Gone and does not resurrect row or blob
+  const stalePut = await srv.request(uid, '/api/notes/del-1', {
+    method: 'PUT',
+    body: JSON.stringify({ ...plainNote, title: 'Zombie edit', content: 'B'.repeat(20_000), expectedVersion: 1 }),
+  });
+  assert.equal(stalePut.status, 410);
+  const staleBody = (await stalePut.json()) as { code: string; deletedAt: string };
+  assert.equal(staleBody.code, 'NOTE_DELETED');
+  assert.ok(Number.isFinite(Date.parse(staleBody.deletedAt)));
+  assert.deepEqual((await listNotesForUid(uid)).notes, []);
+  assert.deepEqual(await db.select().from(blobObjects).where(eq(blobObjects.ownerUid, uid)), []);
+
+  // Expire the tombstone past 90 days -> hidden from GET /api/notes and ID can be created cleanly again
+  const [{ id: userId }] = await db.select({ id: users.id }).from(users).where(eq(users.uid, uid));
+  await db
+    .update(noteTombstones)
+    .set({ deletedAt: new Date(Date.now() - TOMBSTONE_RETENTION_MS - 60_000) })
+    .where(and(eq(noteTombstones.userId, userId), eq(noteTombstones.noteId, 'del-1')));
+
+  const afterExpiry = await listNotesForUid(uid);
+  assert.deepEqual(afterExpiry.tombstones, []);
+
+  const recreateRes = await srv.request(uid, '/api/notes/del-1', {
+    method: 'PUT',
+    body: JSON.stringify({ ...plainNote, title: 'Recreated after 90d' }),
+  });
+  assert.equal(recreateRes.status, 200);
+  const recreated = (await recreateRes.json()) as { note: { version: number; title: string } };
+  assert.equal(recreated.note.version, 1);
+  assert.equal(recreated.note.title, 'Recreated after 90d');
+});
+
+test('PostgreSQL increments monotonic note version and returns hydrated, sealed-safe 409 Conflict on stale expectedVersion', {
+  skip: pgSkip,
+}, async (t) => {
+  const uid = `version-test-${runId}`;
+  const srv = await listenWithFakeAuth();
+  t.after(() => srv.close());
+
+  const put = (id: string, body: unknown) =>
+    srv.request(uid, `/api/notes/${id}`, { method: 'PUT', body: JSON.stringify(body) });
+
+  // Invalid expectedVersion is rejected with 400
+  assert.equal((await put('v1', { ...plainNote, expectedVersion: -1 })).status, 400);
+  assert.equal((await put('v1', { ...plainNote, expectedVersion: 1.5 })).status, 400);
+  assert.equal((await put('v1', { ...plainNote, expectedVersion: '1' })).status, 400);
+
+  // Version starts at 1 and increments monotonically on matching expectedVersion
+  const r1 = await put('v1', { ...plainNote, title: 'Rev 1', content: 'short' });
+  assert.equal(r1.status, 200);
+  assert.equal(((await r1.json()) as { note: { version: number } }).note.version, 1);
+
+  const largeWinner = `Winner body ${'W'.repeat(20_000)}`;
+  const r2 = await put('v1', { ...plainNote, title: 'Rev 2', content: largeWinner, expectedVersion: 1 });
+  assert.equal(r2.status, 200);
+  assert.equal(((await r2.json()) as { note: { version: number } }).note.version, 2);
+
+  // Stale writer sends expectedVersion: 1 with a different >16KB body -> 409 with full hydrated Rev 2 body, surviving blob intact
+  const staleConflict = await put('v1', {
+    ...plainNote,
+    title: 'Stale Rev 1 edit',
+    content: `Stale body ${'S'.repeat(20_000)}`,
+    expectedVersion: 1,
+  });
+  assert.equal(staleConflict.status, 409);
+  const conflictJson = (await staleConflict.json()) as {
+    code: string;
+    note: { id: string; title: string; content: string; version: number };
+  };
+  assert.equal(conflictJson.code, 'VERSION_CONFLICT');
+  assert.equal(conflictJson.note.version, 2);
+  assert.equal(conflictJson.note.title, 'Rev 2');
+  assert.equal(conflictJson.note.content, largeWinner);
+
+  // Verify the surviving row and blob in PostgreSQL were not clobbered by the rejected write
+  const stored = (await listNotesForUid(uid)).notes.find((n) => n.id === 'v1');
+  assert.equal(stored?.version, 2);
+  assert.equal(stored?.content, largeWinner);
+
+  // Repository-level check throws NoteVersionConflictError directly
+  await assert.rejects(
+    upsertNoteForUid(uid, `${uid}@example.test`, {
+      ...plainNote,
+      id: 'v1',
+      title: 'Stale repo call',
+      expectedVersion: 1,
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof NoteVersionConflictError);
+      assert.equal(err.currentNote.version, 2);
+      return true;
+    }
+  );
+
+  // Sealed note 409 Conflict must NEVER leak plaintext metadata and must return valid PQ envelope
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const baseNote = {
+    ...createSeedNotes()[0],
+    id: 'sealed-v',
+    title: 'Ultra Secret Title',
+    content: 'Ultra Secret Body '.repeat(1_500),
+    summary: 'Ultra Secret Summary',
+    tags: ['top-secret'],
+  };
+  const sealedV1 = { ...baseNote, security: await sealNoteWithPqVault(baseNote, keyPair) };
+  const s1Payload = await serializeNoteForCloud(sealedV1, keyPair);
+  const sr1 = await put('sealed-v', s1Payload);
+  assert.equal(sr1.status, 200);
+  assert.equal(((await sr1.json()) as { note: { version: number } }).note.version, 1);
+
+  const sealedV2Note = { ...baseNote, title: 'Updated Secret Title', content: 'Updated Secret Body '.repeat(1_500) };
+  const sealedV2 = { ...sealedV2Note, security: await sealNoteWithPqVault(sealedV2Note, keyPair) };
+  const sr2 = await put('sealed-v', await serializeNoteForCloud(sealedV2, keyPair, 1));
+  assert.equal(sr2.status, 200);
+  assert.equal(((await sr2.json()) as { note: { version: number } }).note.version, 2);
+
+  // Stale sealed PUT with expectedVersion: 1 -> 409 Conflict with decryptable envelope and zero plaintext
+  const sealedConflictRes = await put('sealed-v', await serializeNoteForCloud(sealedV1, keyPair, 1));
+  assert.equal(sealedConflictRes.status, 409);
+  const sealedConflictText = await sealedConflictRes.text();
+  assert.equal(sealedConflictText.includes('Updated Secret Title'), false);
+  assert.equal(sealedConflictText.includes('Updated Secret Body'), false);
+  assert.equal(sealedConflictText.includes('Ultra Secret Summary'), false);
+  const sealedConflictBody = JSON.parse(sealedConflictText) as { code: string; note: Record<string, unknown> };
+  assert.equal(sealedConflictBody.code, 'VERSION_CONFLICT');
+  const parsedServerSealed = await parseCloudNote(sealedConflictBody.note, keyPair);
+  assert.equal(parsedServerSealed.syncVersion, 2);
+  assert.equal(parsedServerSealed.title, 'Updated Secret Title');
+  assert.equal(parsedServerSealed.content, sealedV2Note.content);
+});
+

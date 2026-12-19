@@ -1,8 +1,10 @@
 import { Note, NoteCategory, NoteSecurityMeta, PqKeyPairMeta } from '../types';
+import { MAX_NOTE_TITLE_CHARS } from './noteLimits';
 import { computeCanonicalNoteDigest, sealNoteWithPqVault, unsealNoteWithPqVault } from './pqVault';
 
 const ENVELOPE_PREFIX = 'lattis-pq-v1:';
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const CONFLICT_COPY_SUFFIX = ' (Conflict Copy)';
 
 function readEnvelope(data: Record<string, unknown>): NoteSecurityMeta | null {
   const { cipherPayload, ivBase64, kemCiphertext, kemKeyId, merkleBatchId, sealedAt } = data;
@@ -62,7 +64,11 @@ export function sealedRowForDownload<T extends {
   };
 }
 
-export async function serializeNoteForCloud(note: Note, keyPair: PqKeyPairMeta | null) {
+export async function serializeNoteForCloud(
+  note: Note,
+  keyPair: PqKeyPairMeta | null,
+  expectedVersion?: number | null
+) {
   const { sealed, locked } = note.security;
   let security = note.security;
   let content = note.content;
@@ -78,6 +84,9 @@ export async function serializeNoteForCloud(note: Note, keyPair: PqKeyPairMeta |
     content = ENVELOPE_PREFIX + JSON.stringify(envelope);
   }
 
+  const resolvedExpectedVersion =
+    expectedVersion !== undefined ? expectedVersion : note.syncVersion;
+
   return {
     title: sealed ? '' : note.title,
     content,
@@ -90,11 +99,14 @@ export async function serializeNoteForCloud(note: Note, keyPair: PqKeyPairMeta |
     deletedAt: note.deletedAt ?? null,
     sealed,
     contentDigest: sealed ? null : security.contentDigest ?? null,
+    ...(resolvedExpectedVersion !== undefined ? { expectedVersion: resolvedExpectedVersion } : {}),
   };
 }
 
 export async function parseCloudNote(
-  data: Record<string, unknown>, keyPair: PqKeyPairMeta | null
+  data: Record<string, unknown>,
+  keyPair: PqKeyPairMeta | null,
+  accountUid?: string
 ): Promise<Note> {
   const now = Date.now();
   const sealed = Boolean(data.sealed);
@@ -102,6 +114,10 @@ export async function parseCloudNote(
   const legacy = sealed && !envelope && data.legacyUnencrypted === true;
   const readable = !sealed || legacy;
   const deletedAt = typeof data.deletedAt === 'string' ? Date.parse(data.deletedAt) : data.deletedAt;
+  const syncVersion =
+    typeof data.version === 'number' && Number.isInteger(data.version) && data.version >= 1
+      ? data.version
+      : undefined;
   const note: Note = {
     id: String(data.id || `note-${now}`),
     title: !readable ? 'Locked note' : typeof data.title === 'string' ? data.title : '',
@@ -119,6 +135,10 @@ export async function parseCloudNote(
     sortRank: typeof data.sortRank === 'number' ? data.sortRank : undefined,
     createdAt: data.createdAt ? new Date(String(data.createdAt)).getTime() : now,
     updatedAt: data.updatedAt ? new Date(String(data.updatedAt)).getTime() : now,
+    ...(syncVersion !== undefined
+      ? { syncVersion, ...(accountUid ? { syncAccountUid: accountUid } : {}) }
+      : {}),
+    ...(data.contentUnavailable === true ? { syncContentIncomplete: true } : {}),
     ...(data.deletedAt !== undefined && {
       deletedAt: typeof deletedAt === 'number' && Number.isFinite(deletedAt) ? deletedAt : undefined,
     }),
@@ -157,40 +177,71 @@ export async function parseCloudNote(
  * Follows `nextCursor` until the server reports the last page, so a workspace larger than
  * one page is downloaded completely instead of being cut off at the newest notes.
  */
-export async function downloadAllNotePages<T, U>(
-  fetchPage: (cursor: string | null) => Promise<{ notes: T[]; expiredTrash: U[]; nextCursor: string | null }>,
+export async function downloadAllNotePages<T, U, V = { id: string; deletedAt: unknown }>(
+  fetchPage: (cursor: string | null) => Promise<{
+    notes: T[];
+    expiredTrash: U[];
+    tombstones?: V[];
+    nextCursor: string | null;
+  }>,
   maxPages = 500
-): Promise<{ notes: T[]; expiredTrash: U[] }> {
+): Promise<{ notes: T[]; expiredTrash: U[]; tombstones?: V[] }> {
   const notes: T[] = [];
   let expiredTrash: U[] = [];
+  let tombstones: V[] | undefined;
   let cursor: string | null = null;
   for (let page = 0; page < maxPages; page++) {
     const result = await fetchPage(cursor);
     notes.push(...result.notes);
-    if (page === 0) expiredTrash = result.expiredTrash;
+    if (page === 0) {
+      expiredTrash = result.expiredTrash;
+      if (result.tombstones !== undefined) tombstones = result.tombstones;
+    }
     cursor = result.nextCursor;
-    if (!cursor) return { notes, expiredTrash };
+    if (!cursor) {
+      return {
+        notes,
+        expiredTrash,
+        ...(tombstones !== undefined ? { tombstones } : {}),
+      };
+    }
   }
   throw new Error('The cloud workspace is too large to download in one pass.');
 }
 
-export function createReconnectNoteDownload<T extends { id: string }, U extends { id: string }>() {
+export function createReconnectNoteDownload<
+  T extends { id: string },
+  U extends { id: string },
+  V extends { id: string } = { id: string; deletedAt: number },
+>() {
   const pendingDeletes = new Set<Set<string>>();
   return {
     recordDeletion(id: string) {
       for (const deleted of pendingDeletes) deleted.add(id);
     },
+    async track<R>(run: (wasDeleted: (id: string) => boolean) => Promise<R>): Promise<R> {
+      const deleted = new Set<string>();
+      pendingDeletes.add(deleted);
+      try {
+        return await run((id) => deleted.has(id));
+      } finally {
+        pendingDeletes.delete(deleted);
+      }
+    },
     async load(
-      download: () => Promise<{ notes: T[]; expiredTrash: U[] }>,
-      apply: (snapshot: { notes: T[]; expiredTrash: U[] }) => void,
+      download: () => Promise<{ notes: T[]; expiredTrash: U[]; tombstones?: V[] }>,
+      apply: (snapshot: { notes: T[]; expiredTrash: U[]; tombstones?: V[] }) => void,
     ) {
       const deleted = new Set<string>();
       pendingDeletes.add(deleted);
       try {
-        const { notes, expiredTrash } = await download();
+        const { notes, expiredTrash, tombstones } = await download();
         apply({
           notes: notes.filter((note) => !deleted.has(note.id)),
           expiredTrash: expiredTrash.filter((note) => !deleted.has(note.id)),
+          ...(tombstones !== undefined
+            ? { tombstones: tombstones.filter((entry) => !deleted.has(entry.id)) }
+            : {}),
         });
       } finally {
         pendingDeletes.delete(deleted);
@@ -206,21 +257,137 @@ export function removeExpiredCloudNotes(
   return notes.filter((note) => note.updatedAt > (expiredAt.get(note.id) ?? -Infinity));
 }
 
-export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note, pendingUpdatedAt?: number): Note[] {
+/**
+ * Removes any local note whose ID has an active server-side tombstone.
+ * Active tombstones are authoritative regardless of client clock skew because the server
+ * rejects writes to tombstoned IDs with 410 Gone until the 90-day retention window expires.
+ */
+export function removeTombstonedNotes(
+  notes: Note[],
+  tombstones: ReadonlyArray<{ id: string; deletedAt: number }>
+): Note[] {
+  if (tombstones.length === 0) return notes;
+  const tombstonedIds = new Set(tombstones.map((entry) => entry.id));
+  const filtered = notes.filter((note) => !tombstonedIds.has(note.id));
+  return filtered.length === notes.length ? notes : filtered;
+}
+
+function stringArraysEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Builds a local conflict copy preserving edits that collided with a newer server version.
+ * Returns null if the local note is locked (unreadable) or matches the server version.
+ * For sealed notes, stale ciphertext metadata is stripped so the conflict copy is freshly
+ * sealed with the workspace PQ key before upload — never leaking plaintext.
+ */
+export function buildConflictCopyNote(
+  localNote: Note,
+  serverNote: Note,
+  now = Date.now(),
+  randomSuffix = Math.random().toString(36).slice(2, 8)
+): Note | null {
+  if (localNote.security.locked) return null;
+
+  const sameContent =
+    localNote.title === serverNote.title &&
+    localNote.content === serverNote.content &&
+    localNote.summary === serverNote.summary &&
+    localNote.category === serverNote.category &&
+    stringArraysEqual(localNote.tags, serverNote.tags) &&
+    localNote.pinned === serverNote.pinned &&
+    (localNote.deletedAt ?? null) === (serverNote.deletedAt ?? null) &&
+    localNote.security.sealed === serverNote.security.sealed;
+
+  if (sameContent) return null;
+
+  const rawTitle = (localNote.title || 'Untitled Note').trim() || 'Untitled Note';
+  const baseTitle = rawTitle.endsWith(CONFLICT_COPY_SUFFIX)
+    ? rawTitle.slice(0, -CONFLICT_COPY_SUFFIX.length).trim() || 'Untitled Note'
+    : rawTitle;
+  const maxBaseLen = Math.max(1, MAX_NOTE_TITLE_CHARS - CONFLICT_COPY_SUFFIX.length);
+  const title = `${baseTitle.slice(0, maxBaseLen)}${CONFLICT_COPY_SUFFIX}`;
+
+  return {
+    ...localNote,
+    id: `note-conflict-${now}-${randomSuffix}`,
+    title,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: undefined,
+    syncVersion: undefined,
+    syncAccountUid: undefined,
+    syncContentIncomplete: undefined,
+    security: localNote.security.sealed ? { sealed: true } : { sealed: false },
+  };
+}
+
+export interface MergeRemoteNoteOptions {
+  /**
+   * True when this tab holds an unpushed local edit for this note.
+   * Preserves the local draft so the queued PUT checks `expectedVersion` against the server
+   * and forks a conflict copy on 409 instead of silently losing local edits.
+   */
+  hasPendingLocalEdit?: boolean;
+}
+
+export function mergeRemoteNoteIdempotent(
+  currentNotes: Note[],
+  remoteNote: Note,
+  pendingUpdatedAt?: number,
+  options?: MergeRemoteNoteOptions
+): Note[] {
   const idx = currentNotes.findIndex((n) => n.id === remoteNote.id);
   if (idx === -1) return [remoteNote, ...currentNotes];
   const local = currentNotes[idx];
   const hasPendingUpload = local.updatedAt === pendingUpdatedAt && local.security.sealed && !local.security.locked;
-  if (local.updatedAt > remoteNote.updatedAt ||
-    (hasPendingUpload && local.updatedAt === remoteNote.updatedAt)) return currentNotes;
-  const keepLocalContent = !hasPendingUpload && remoteNote.security.locked && !local.security.locked &&
+  if (options?.hasPendingLocalEdit) return currentNotes;
+
+  const hasVersions =
+    typeof local.syncVersion === 'number' &&
+    Number.isInteger(local.syncVersion) &&
+    typeof remoteNote.syncVersion === 'number' &&
+    Number.isInteger(remoteNote.syncVersion);
+  const sameAccountLineage =
+    !local.syncAccountUid ||
+    !remoteNote.syncAccountUid ||
+    local.syncAccountUid === remoteNote.syncAccountUid;
+
+  if (hasVersions && sameAccountLineage) {
+    if (remoteNote.syncVersion! < local.syncVersion!) return currentNotes;
+    if (remoteNote.syncVersion! === local.syncVersion!) {
+      // Allow equal-version downloads to recover a locked sealed placeholder or truncated offloaded body.
+      const recoversLockedContent = Boolean(local.security.locked && !remoteNote.security.locked);
+      const recoversIncompleteBody = Boolean(local.syncContentIncomplete && !remoteNote.syncContentIncomplete);
+      if (!recoversLockedContent && !recoversIncompleteBody) return currentNotes;
+    }
+    // remoteNote.syncVersion! > local.syncVersion!: server version wins regardless of clock skew.
+  } else if (
+    local.updatedAt > remoteNote.updatedAt ||
+    (hasPendingUpload && local.updatedAt === remoteNote.updatedAt)
+  ) {
+    return currentNotes;
+  }
+
+  const keepLocalSealedContent = !hasPendingUpload && remoteNote.security.locked && !local.security.locked &&
     local.security.sealed &&
     (!remoteNote.security.cipherPayload ||
       (local.security.cipherPayload === remoteNote.security.cipherPayload &&
         local.security.ivBase64 === remoteNote.security.ivBase64 &&
         local.security.kemCiphertext === remoteNote.security.kemCiphertext));
+  const keepLocalPlaintextBody = Boolean(
+    remoteNote.syncContentIncomplete && !local.syncContentIncomplete && !local.security.locked
+  );
+  const keepLocalContent = keepLocalSealedContent || keepLocalPlaintextBody;
+  const remoteBodyUnavailable =
+    (keepLocalSealedContent && !remoteNote.security.cipherPayload) || keepLocalPlaintextBody;
   const next = [...currentNotes];
-  next[idx] = keepLocalContent ? {
+  const mergedNote: Note = keepLocalContent ? {
     ...local,
     ...remoteNote,
     title: local.title,
@@ -229,6 +396,16 @@ export function mergeRemoteNoteIdempotent(currentNotes: Note[], remoteNote: Note
     category: local.category,
     tags: local.tags,
     security: local.security,
+    ...(remoteBodyUnavailable
+      ? { syncVersion: local.syncVersion, syncAccountUid: local.syncAccountUid }
+      : {}),
   } : { ...local, ...remoteNote };
+  if (keepLocalContent) {
+    if (local.syncContentIncomplete) mergedNote.syncContentIncomplete = true;
+    else delete mergedNote.syncContentIncomplete;
+  } else if (!remoteNote.syncContentIncomplete) {
+    delete mergedNote.syncContentIncomplete;
+  }
+  next[idx] = mergedNote;
   return next;
 }

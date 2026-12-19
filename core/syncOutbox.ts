@@ -1,3 +1,5 @@
+import type { Note } from '../types';
+
 export interface SyncOutboxStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -18,17 +20,68 @@ export class SyncRejectedError extends Error {
   }
 }
 
+/** The server permanently deleted this note (tombstoned); retrying cannot resurrect it. */
+export class SyncTombstonedError extends Error {
+  readonly status = 410;
+
+  constructor(message: string, readonly deletedAt?: number) {
+    super(message);
+    this.name = 'SyncTombstonedError';
+  }
+}
+
+/** The server rejected a write because another device saved a newer version of this note. */
+export class SyncConflictError extends Error {
+  readonly status = 409;
+
+  constructor(message: string, readonly serverNote: Note) {
+    super(message);
+    this.name = 'SyncConflictError';
+  }
+}
+
 /**
  * Durable record of local note changes that have not reached the cloud yet, per account.
  * Every read and write goes through storage so several tabs share one outbox.
  */
 export class SyncOutbox {
   private fallback: OutboxState = {};
+  private localDirtyFallback: Record<string, number> = {};
 
   constructor(
     private readonly storage: SyncOutboxStorage | null,
     private readonly storageKey = 'lattis-sync-outbox-v1'
   ) {}
+
+  private get localDirtyStorageKey(): string {
+    return `${this.storageKey}:local-dirty`;
+  }
+
+  private readLocalDirty(): Record<string, number> {
+    if (!this.storage) return this.localDirtyFallback;
+    try {
+      const parsed: unknown = JSON.parse(this.storage.getItem(this.localDirtyStorageKey) ?? '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const state: Record<string, number> = {};
+      for (const [noteId, updatedAt] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof updatedAt === 'number' && Number.isFinite(updatedAt)) state[noteId] = updatedAt;
+      }
+      return state;
+    } catch {
+      return this.localDirtyFallback;
+    }
+  }
+
+  private updateLocalDirty(change: (dirty: Record<string, number>) => void): void {
+    const state = { ...this.readLocalDirty() };
+    change(state);
+    this.localDirtyFallback = state;
+    try {
+      this.storage?.setItem(this.localDirtyStorageKey, JSON.stringify(state));
+    } catch {
+      // Storage is full or unavailable: keep tracking in memory for this tab.
+    }
+  }
 
   private read(): OutboxState {
     if (!this.storage) return this.fallback;
@@ -67,6 +120,34 @@ export class SyncOutbox {
     } catch {
       // Storage is full or unavailable: keep tracking in memory for this tab.
     }
+  }
+
+  markLocalDirty(noteId: string, updatedAt: number): void {
+    this.updateLocalDirty((dirty) => {
+      dirty[noteId] = Math.max(dirty[noteId] ?? -Infinity, updatedAt);
+    });
+  }
+
+  clearLocalDirty(noteId: string, uploadedUpdatedAt: number): void {
+    this.updateLocalDirty((dirty) => {
+      if ((dirty[noteId] ?? Infinity) <= uploadedUpdatedAt) delete dirty[noteId];
+    });
+  }
+
+  dropLocalDirty(noteId: string): void {
+    this.updateLocalDirty((dirty) => {
+      delete dirty[noteId];
+    });
+  }
+
+  hasLocalDirty(noteId: string): boolean {
+    const dirty = this.readLocalDirty();
+    return Object.prototype.hasOwnProperty.call(dirty, noteId);
+  }
+
+  localDirtyUpdatedAt(noteId: string): number | undefined {
+    const dirty = this.readLocalDirty();
+    return Object.prototype.hasOwnProperty.call(dirty, noteId) ? dirty[noteId] : undefined;
   }
 
   markUpsert(uid: string, noteId: string, updatedAt: number): void {
@@ -110,6 +191,18 @@ export class SyncOutbox {
 
   pendingDeletes(uid: string): string[] {
     return [...(this.read()[uid]?.deletes ?? [])];
+  }
+
+  hasPendingUpsert(uid: string, noteId: string): boolean {
+    const upserts = this.read()[uid]?.upserts;
+    return upserts !== undefined && Object.prototype.hasOwnProperty.call(upserts, noteId);
+  }
+
+  pendingUpsertUpdatedAt(uid: string, noteId: string): number | undefined {
+    const upserts = this.read()[uid]?.upserts;
+    return upserts !== undefined && Object.prototype.hasOwnProperty.call(upserts, noteId)
+      ? upserts[noteId]
+      : undefined;
   }
 
   hasPendingDelete(uid: string, noteId: string): boolean {
@@ -172,6 +265,8 @@ export async function flushSyncOutbox<TNote extends { id: string; updatedAt: num
       if (error instanceof SyncRejectedError) {
         outbox.clearUpsert(uid, noteId, note.updatedAt);
         result.rejected.push({ noteId, message: error.message });
+      } else if (error instanceof SyncTombstonedError || error instanceof SyncConflictError) {
+        outbox.dropUpsert(uid, noteId);
       } else {
         result.failed += 1;
       }

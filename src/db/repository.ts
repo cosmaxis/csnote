@@ -2,9 +2,9 @@ import crypto from 'crypto';
 import { and, desc, eq, gt, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { MAX_NOTE_CONTENT_CHARS, validateNoteLimits } from '../../core/noteLimits.ts';
 import { sealedRowForDownload } from '../../core/noteSync.ts';
-import { TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
+import { TOMBSTONE_RETENTION_MS, TRASH_RETENTION_MS } from '../../core/trashRetention.ts';
 import { db } from './index.ts';
-import { blobObjects, notes, otpShares, starknetBatches, users } from './schema.ts';
+import { blobObjects, notes, noteTombstones, otpShares, starknetBatches, users } from './schema.ts';
 import {
   deleteObjectFromR2,
   getObjectFromR2,
@@ -24,6 +24,23 @@ export class NoteLimitError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'NoteLimitError';
+  }
+}
+
+export class NoteTombstonedError extends Error {
+  constructor(
+    readonly noteId: string,
+    readonly deletedAt: Date
+  ) {
+    super('This note was permanently deleted on another device.');
+    this.name = 'NoteTombstonedError';
+  }
+}
+
+export class NoteVersionConflictError extends Error {
+  constructor(readonly currentNote: Record<string, unknown>) {
+    super('This note was updated on another device.');
+    this.name = 'NoteVersionConflictError';
   }
 }
 
@@ -130,6 +147,7 @@ export interface PersistedNoteInput {
   sealed: boolean;
   contentDigest?: string | null;
   deletedAt?: Date | null;
+  expectedVersion?: number | null;
 }
 
 export interface NotePageCursor {
@@ -161,6 +179,56 @@ export function decodeNoteCursor(raw: string): NotePageCursor | null {
   }
 }
 
+async function hydrateNoteRowForDownload<
+  T extends {
+    title: string;
+    content: string;
+    summary: string;
+    sealed: boolean;
+    contentDigest: string | null;
+    blobKey: string | null;
+    blobTier: string;
+    deletedAt: Date | null;
+    trashStateKnown: boolean;
+  },
+>(uid: string, row: T) {
+  let resolvedRow = row;
+  let contentAvailable = false;
+
+  if (row.blobTier === 'postgres_inline') {
+    contentAvailable = true;
+  } else if (row.blobKey) {
+    try {
+      if (row.blobTier === 'r2_s3_object') {
+        const r2Body = await getObjectFromR2(row.blobKey);
+        if (r2Body !== null) {
+          resolvedRow = { ...row, content: r2Body };
+          contentAvailable = true;
+        }
+      }
+      if (!contentAvailable) {
+        const [blobRow] = await db
+          .select({ payload: blobObjects.payload })
+          .from(blobObjects)
+          .where(and(eq(blobObjects.blobKey, row.blobKey), eq(blobObjects.ownerUid, uid)))
+          .limit(1);
+        if (blobRow?.payload) {
+          resolvedRow = { ...row, content: blobRow.payload };
+          contentAvailable = true;
+        }
+      }
+    } catch (blobErr) {
+      console.error('Blob hydration fallback warning:', blobErr);
+    }
+  }
+
+  const visible = resolvedRow.sealed ? sealedRowForDownload(resolvedRow, contentAvailable) : resolvedRow;
+  return {
+    ...noteSyncPayload(visible),
+    ...(!contentAvailable ? { contentUnavailable: true } : {}),
+  };
+}
+
 export async function listNotesForUid(
   uid: string,
   options: { limit?: number; cursor?: NotePageCursor | null } = {}
@@ -168,7 +236,9 @@ export async function listNotesForUid(
   try {
     const limit = Math.min(200, Math.max(1, options.limit ?? 100));
     const cursor = options.cursor ?? null;
-    const cutoff = new Date(Date.now() - TRASH_RETENTION_MS);
+    const nowMs = Date.now();
+    const cutoff = new Date(nowMs - TRASH_RETENTION_MS);
+    const tombstoneCutoff = new Date(nowMs - TOMBSTONE_RETENTION_MS);
     const visibleNotesQuery = db
       .select({
         id: notes.id,
@@ -188,6 +258,7 @@ export async function listNotesForUid(
         updatedAt: notes.updatedAt,
         deletedAt: notes.deletedAt,
         trashStateKnown: notes.trashStateKnown,
+        version: notes.version,
         cursorUpdatedAt: sql<string>`to_char(${notes.updatedAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
       })
       .from(notes)
@@ -203,7 +274,7 @@ export async function listNotesForUid(
       )
       .orderBy(desc(notes.updatedAt), desc(notes.id))
       .limit(limit + 1);
-    // The expired-trash list is not paged; it accompanies the first page only.
+    // The expired-trash and active-tombstone lists are not paged; they accompany the first page only.
     const expiredTrashQuery = cursor
       ? Promise.resolve([])
       : db
@@ -211,7 +282,18 @@ export async function listNotesForUid(
           .from(notes)
           .innerJoin(users, eq(notes.userId, users.id))
           .where(and(eq(users.uid, uid), lte(notes.deletedAt, cutoff)));
-    const [fetchedRows, expiredTrash] = await Promise.all([visibleNotesQuery, expiredTrashQuery]);
+    const tombstonesQuery = cursor
+      ? Promise.resolve([])
+      : db
+          .select({ id: noteTombstones.noteId, deletedAt: noteTombstones.deletedAt })
+          .from(noteTombstones)
+          .innerJoin(users, eq(noteTombstones.userId, users.id))
+          .where(and(eq(users.uid, uid), gt(noteTombstones.deletedAt, tombstoneCutoff)));
+    const [fetchedRows, expiredTrash, tombstones] = await Promise.all([
+      visibleNotesQuery,
+      expiredTrashQuery,
+      tombstonesQuery,
+    ]);
     const pageRows = fetchedRows.slice(0, limit);
     const lastRow = pageRows[pageRows.length - 1];
     const nextCursor =
@@ -220,40 +302,8 @@ export async function listNotesForUid(
         : null;
     const rows = pageRows.map(({ cursorUpdatedAt: _cursor, ...row }) => row);
 
-    // Hydrate any offloaded blobs transparently from R2/S3 or pg_blob_store
-    const hydrated = await Promise.all(
-      rows.map(async (row) => {
-        if (row.blobTier === 'postgres_inline') {
-          return { row, contentAvailable: true };
-        }
-        if (!row.blobKey) return { row, contentAvailable: false };
-        try {
-          if (row.blobTier === 'r2_s3_object') {
-            const r2Body = await getObjectFromR2(row.blobKey);
-            if (r2Body !== null) {
-              return { row: { ...row, content: r2Body }, contentAvailable: true };
-            }
-          }
-          const [blobRow] = await db
-            .select({ payload: blobObjects.payload })
-            .from(blobObjects)
-            .where(and(eq(blobObjects.blobKey, row.blobKey), eq(blobObjects.ownerUid, uid)))
-            .limit(1);
-          if (blobRow?.payload) {
-            return { row: { ...row, content: blobRow.payload }, contentAvailable: true };
-          }
-        } catch (blobErr) {
-          console.error('Blob hydration fallback warning:', blobErr);
-        }
-        return { row, contentAvailable: false };
-      })
-    );
-
-    const downloaded = hydrated.map(({ row, contentAvailable }) => {
-      const visible = row.sealed ? sealedRowForDownload(row, contentAvailable) : row;
-      return noteSyncPayload(visible);
-    });
-    return { notes: downloaded, expiredTrash, nextCursor };
+    const downloaded = await Promise.all(rows.map((row) => hydrateNoteRowForDownload(uid, row)));
+    return { notes: downloaded, expiredTrash, tombstones, nextCursor };
   } catch (error) {
     console.error('PostgreSQL listNotesForUid failed:', error);
     throw new Error('Failed to load synced notes. Please try again later.', { cause: error });
@@ -292,6 +342,33 @@ export async function upsertNoteForUid(
       // Timestamps come from the application clock: the columns have no time zone, so the database
       // default (now() in the session time zone) would shift rows on any server not running in UTC.
       const now = new Date();
+      const tombstoneCutoff = new Date(now.getTime() - TOMBSTONE_RETENTION_MS);
+
+      // Check tombstone and expectedVersion before writing to object storage so a rejected
+      // stale upload never overwrites the surviving note's R2 blob.
+      const [preTombstone] = await db
+        .select({ deletedAt: noteTombstones.deletedAt })
+        .from(noteTombstones)
+        .where(and(eq(noteTombstones.userId, userRow.id), eq(noteTombstones.noteId, safeId)))
+        .limit(1);
+      if (preTombstone && preTombstone.deletedAt.getTime() > tombstoneCutoff.getTime()) {
+        throw new NoteTombstonedError(safeId, preTombstone.deletedAt);
+      }
+
+      if (note.expectedVersion !== undefined) {
+        const [existingPre] = await db
+          .select()
+          .from(notes)
+          .where(and(eq(notes.userId, userRow.id), eq(notes.id, safeId)))
+          .limit(1);
+        if (
+          existingPre &&
+          (note.expectedVersion === null || note.expectedVersion !== existingPre.version)
+        ) {
+          const currentNote = await hydrateNoteRowForDownload(uid, existingPre);
+          throw new NoteVersionConflictError(currentNote);
+        }
+      }
 
       let inlineContent = fullContent;
       let blobKey: string | null = null;
@@ -307,8 +384,38 @@ export async function upsertNoteForUid(
         inlineContent = note.sealed ? '' : fullContent.slice(0, 1200);
       }
 
-      const { saved, staleObject } = await db.transaction(async (tx) => {
+      const txResult = await db.transaction(async (tx) => {
         await lockNoteRows(tx, userRow.id, safeId);
+
+        const [tombstone] = await tx
+          .select({ deletedAt: noteTombstones.deletedAt })
+          .from(noteTombstones)
+          .where(and(eq(noteTombstones.userId, userRow.id), eq(noteTombstones.noteId, safeId)))
+          .limit(1);
+        if (tombstone) {
+          if (tombstone.deletedAt.getTime() > tombstoneCutoff.getTime()) {
+            return { tombstonedAt: tombstone.deletedAt as Date };
+          }
+          await tx
+            .delete(noteTombstones)
+            .where(and(eq(noteTombstones.userId, userRow.id), eq(noteTombstones.noteId, safeId)));
+        }
+
+        const [existing] = await tx
+          .select()
+          .from(notes)
+          .where(and(eq(notes.userId, userRow.id), eq(notes.id, safeId)))
+          .limit(1);
+
+        if (
+          existing &&
+          note.expectedVersion !== undefined &&
+          (note.expectedVersion === null || note.expectedVersion !== existing.version)
+        ) {
+          return { conflictRow: existing };
+        }
+
+        const nextVersion = existing ? existing.version + 1 : 1;
 
         if (upload) {
           await tx
@@ -357,6 +464,7 @@ export async function upsertNoteForUid(
             updatedAt: now,
             deletedAt: note.deletedAt,
             trashStateKnown: note.deletedAt !== undefined,
+            version: nextVersion,
           })
           .onConflictDoUpdate({
             target: [notes.userId, notes.id],
@@ -376,6 +484,7 @@ export async function upsertNoteForUid(
               updatedAt: now,
               deletedAt: note.deletedAt,
               trashStateKnown: note.deletedAt === undefined ? undefined : true,
+              version: nextVersion,
             },
           })
           .returning();
@@ -385,15 +494,27 @@ export async function upsertNoteForUid(
         return { saved, staleObject };
       });
 
-      if (staleObject) await deleteObjectFromR2(noteBlobKey(uid, safeId));
+      if ('tombstonedAt' in txResult && txResult.tombstonedAt) {
+        throw new NoteTombstonedError(safeId, txResult.tombstonedAt);
+      }
+      if ('conflictRow' in txResult && txResult.conflictRow) {
+        const currentNote = await hydrateNoteRowForDownload(uid, txResult.conflictRow);
+        throw new NoteVersionConflictError(currentNote);
+      }
+
+      if (txResult.staleObject) await deleteObjectFromR2(noteBlobKey(uid, safeId));
 
       return noteSyncPayload({
-        ...saved,
+        ...txResult.saved,
         content: fullContent,
       });
     });
   } catch (error) {
-    if (error instanceof NoteLimitError) {
+    if (
+      error instanceof NoteLimitError ||
+      error instanceof NoteTombstonedError ||
+      error instanceof NoteVersionConflictError
+    ) {
       throw error;
     }
     console.error('PostgreSQL upsertNoteForUid failed:', error);
@@ -418,12 +539,38 @@ export async function deleteNoteForUid(uid: string, noteId: string) {
     if (!userRow) return;
 
     await withNoteWriteLock(`${userRow.id}:${safeId}`, async () => {
+      const now = new Date();
+      const tombstoneCutoff = new Date(now.getTime() - TOMBSTONE_RETENTION_MS);
+
       const staleObjects = await db.transaction(async (tx) => {
         await lockNoteRows(tx, userRow.id, safeId);
         const deleted = await tx
           .delete(notes)
           .where(and(eq(notes.id, safeId), eq(notes.userId, userRow.id)))
           .returning({ blobKey: notes.blobKey, blobTier: notes.blobTier });
+
+        // Record a 90-day tombstone so offline devices cannot resurrect this deleted note.
+        await tx
+          .insert(noteTombstones)
+          .values({
+            userId: userRow.id,
+            noteId: safeId,
+            deletedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [noteTombstones.userId, noteTombstones.noteId],
+            set: { deletedAt: now },
+          });
+
+        // Opportunistically purge expired tombstones for this user.
+        await tx
+          .delete(noteTombstones)
+          .where(
+            and(
+              eq(noteTombstones.userId, userRow.id),
+              lte(noteTombstones.deletedAt, tombstoneCutoff)
+            )
+          );
 
         // Also covers a body left behind by a note that shrank inline before this cleanup existed.
         const blobKeys = new Set([noteBlobKey(uid, safeId)]);

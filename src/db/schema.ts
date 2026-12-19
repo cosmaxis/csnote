@@ -47,11 +47,27 @@ export const notes = pgTable(
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
     deletedAt: timestamp('deleted_at'),
     trashStateKnown: boolean('trash_state_known').default(false).notNull(),
+    version: integer('version').default(1).notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.userId, table.id] }),
     index('notes_user_updated_idx').on(table.userId, table.updatedAt),
     index('notes_user_category_idx').on(table.userId, table.category),
+  ]
+);
+
+export const noteTombstones = pgTable(
+  'note_tombstones',
+  {
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    noteId: text('note_id').notNull(),
+    deletedAt: timestamp('deleted_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.noteId] }),
+    index('note_tombstones_user_deleted_idx').on(table.userId, table.deletedAt),
   ]
 );
 

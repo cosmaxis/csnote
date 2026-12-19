@@ -424,6 +424,16 @@ test('reconnect hydration cannot reinsert a note permanently deleted during the 
 
   await reconnect.load(async () => ({ notes: [deleted], expiredTrash: [] }), apply);
   assert.deepEqual(local, [deleted, kept]);
+
+  // track() also detects permanent deletions recorded while a single-note PUT/409 is in flight
+  let releaseTrack!: () => void;
+  const trackedPromise = reconnect.track(async (wasDeleted) => {
+    await new Promise<void>((resolve) => { releaseTrack = resolve; });
+    return { deletedFlag: wasDeleted(deleted.id), keptFlag: wasDeleted(kept.id) };
+  });
+  reconnect.recordDeletion(deleted.id);
+  releaseTrack();
+  assert.deepEqual(await trackedPromise, { deletedFlag: true, keptFlag: false });
 });
 
 test('note saves debounce independently and do not overtake an in-flight save of the same note', async (t) => {
@@ -448,6 +458,12 @@ test('note saves debounce independently and do not overtake an in-flight save of
 
   finishFirstSave();
   await queue.run('a', async () => { calls.push('a after save'); });
+  assert.deepEqual(calls, ['a first', 'b', 'a latest', 'a after save']);
+
+  queue.schedule('a', async () => { calls.push('a cancelled on conflict'); });
+  queue.cancelPending('a');
+  t.mock.timers.tick(1200);
+  await Promise.resolve();
   assert.deepEqual(calls, ['a first', 'b', 'a latest', 'a after save']);
 
   queue.schedule('a', async () => { calls.push('a pending trash save'); });
@@ -843,4 +859,259 @@ test('production onboarding starts with a single Welcome note and zeroed preview
   assert.equal(wallet.shieldedViewingKey, '');
   assert.deepEqual(wallet.ledger, []);
 });
+
+test('mergeRemoteNoteIdempotent uses monotonic syncVersion under clock skew and protects pending local edits', async () => {
+  const { mergeRemoteNoteIdempotent, parseCloudNote } = await import('./noteSync');
+  const base = createSeedNotes()[0];
+  const localAheadClock: Note = {
+    ...base,
+    title: 'Old local title',
+    updatedAt: base.updatedAt + 3_600_000, // Device clock 1 hour ahead of server
+    syncVersion: 2,
+  };
+  const newerServerVersionBehindClock: Note = {
+    ...base,
+    title: 'Newer server version',
+    updatedAt: base.updatedAt - 60_000,
+    syncVersion: 3,
+  };
+
+  // Higher server version wins even when local device clock is far ahead
+  const mergedNewer = mergeRemoteNoteIdempotent([localAheadClock], newerServerVersionBehindClock);
+  assert.equal(mergedNewer[0].title, 'Newer server version');
+  assert.equal(mergedNewer[0].syncVersion, 3);
+
+  // Lower server version never overwrites higher local version even with newer server clock
+  const staleServerVersionAheadClock: Note = {
+    ...base,
+    title: 'Stale server version',
+    updatedAt: base.updatedAt + 7_200_000,
+    syncVersion: 1,
+  };
+  const mergedStale = mergeRemoteNoteIdempotent([localAheadClock], staleServerVersionAheadClock);
+  assert.equal(mergedStale, mergedStale);
+  assert.equal(mergedStale[0].title, 'Old local title');
+  assert.equal(mergedStale[0].syncVersion, 2);
+
+  // Pending local edit in outbox is NOT overwritten by incoming snapshot/WS event so queued PUT can 409-fork
+  const preservedPending = mergeRemoteNoteIdempotent(
+    [localAheadClock],
+    newerServerVersionBehindClock,
+    undefined,
+    { hasPendingLocalEdit: true }
+  );
+  assert.equal(preservedPending[0].title, 'Old local title');
+  assert.equal(preservedPending[0].syncVersion, 2);
+
+  // parseCloudNote extracts integer version and scopes it to the downloading account
+  const parsed = await parseCloudNote({ ...base, version: 7 }, null, 'uid-a');
+  assert.equal(parsed.syncVersion, 7);
+  assert.equal(parsed.syncAccountUid, 'uid-a');
+
+  // Equal-version download recovers a previously locked local placeholder once readable content is available
+  const lockedLocal: Note = {
+    ...base,
+    title: 'Locked note',
+    content: '',
+    syncVersion: 4,
+    syncAccountUid: 'uid-a',
+    security: { sealed: true, locked: true },
+  };
+  const unlockedSameVersion: Note = {
+    ...base,
+    title: 'Decrypted title',
+    content: 'Recovered secret content',
+    syncVersion: 4,
+    syncAccountUid: 'uid-a',
+    security: { sealed: true },
+  };
+  const recovered = mergeRemoteNoteIdempotent([lockedLocal], unlockedSameVersion);
+  assert.equal(recovered[0].security.locked, undefined);
+  assert.equal(recovered[0].title, 'Decrypted title');
+  assert.equal(recovered[0].content, 'Recovered secret content');
+
+  // A note synced to version 5 in account A must not block account B's newer version 2 download
+  const accountALocal: Note = {
+    ...base,
+    title: 'Account A copy',
+    updatedAt: base.updatedAt,
+    syncVersion: 5,
+    syncAccountUid: 'uid-a',
+  };
+  const accountBRemote: Note = {
+    ...base,
+    title: 'Account B version 2',
+    updatedAt: base.updatedAt + 1000,
+    syncVersion: 2,
+    syncAccountUid: 'uid-b',
+  };
+  const switchedAccount = mergeRemoteNoteIdempotent([accountALocal], accountBRemote);
+  assert.equal(switchedAccount[0].title, 'Account B version 2');
+  assert.equal(switchedAccount[0].syncVersion, 2);
+  assert.equal(switchedAccount[0].syncAccountUid, 'uid-b');
+
+  // If a newer sealed version arrives without ciphertext (offloaded blob temporarily unavailable),
+  // keep local readable content AND keep local syncVersion so the real v2 recovers once available
+  const readableSealedV1: Note = {
+    ...base,
+    title: 'Sealed v1 title',
+    content: 'Sealed v1 content',
+    syncVersion: 1,
+    syncAccountUid: 'uid-a',
+    security: { sealed: true },
+  };
+  const unavailableSealedV2: Note = {
+    ...base,
+    title: 'Locked note',
+    content: '',
+    syncVersion: 2,
+    syncAccountUid: 'uid-a',
+    security: { sealed: true, locked: true },
+  };
+  const duringOutage = mergeRemoteNoteIdempotent([readableSealedV1], unavailableSealedV2);
+  assert.equal(duringOutage[0].content, 'Sealed v1 content');
+  assert.equal(duringOutage[0].syncVersion, 1);
+
+  const recoveredSealedV2: Note = {
+    ...base,
+    title: 'Sealed v2 title',
+    content: 'Sealed v2 content',
+    syncVersion: 2,
+    syncAccountUid: 'uid-a',
+    security: { sealed: true },
+  };
+  const afterRecovery = mergeRemoteNoteIdempotent(duringOutage, recoveredSealedV2);
+  assert.equal(afterRecovery[0].title, 'Sealed v2 title');
+  assert.equal(afterRecovery[0].content, 'Sealed v2 content');
+  assert.equal(afterRecovery[0].syncVersion, 2);
+
+  // Unsealed >16 KiB note with temporary R2 read failure (contentUnavailable: true):
+  // 1) Existing full local copy keeps its full body & v1 so v2 recovers once R2 is back
+  const fullPlainV1: Note = {
+    ...base,
+    title: 'Large doc',
+    content: 'Full local v1 body '.repeat(1200),
+    syncVersion: 1,
+    syncAccountUid: 'uid-a',
+    security: { sealed: false },
+  };
+  const truncatedPlainV2 = await parseCloudNote(
+    {
+      ...base,
+      title: 'Large doc',
+      content: 'Truncated 1200 char preview',
+      version: 2,
+      sealed: false,
+      contentUnavailable: true,
+    },
+    null,
+    'uid-a'
+  );
+  assert.equal(truncatedPlainV2.syncContentIncomplete, true);
+  const keptFullDuringOutage = mergeRemoteNoteIdempotent([fullPlainV1], truncatedPlainV2);
+  assert.equal(keptFullDuringOutage[0].content, fullPlainV1.content);
+  assert.equal(keptFullDuringOutage[0].syncVersion, 1);
+
+  // 2) Fresh device downloading the truncated preview recovers full body on equal-version retry
+  const freshWithTruncated = mergeRemoteNoteIdempotent([], truncatedPlainV2);
+  assert.equal(freshWithTruncated[0].syncContentIncomplete, true);
+  const fullPlainV2 = await parseCloudNote(
+    {
+      ...base,
+      title: 'Large doc',
+      content: 'Full recovered v2 body '.repeat(1200),
+      version: 2,
+      sealed: false,
+    },
+    null,
+    'uid-a'
+  );
+  const recoveredPlainV2 = mergeRemoteNoteIdempotent(freshWithTruncated, fullPlainV2);
+  assert.equal(recoveredPlainV2[0].content, fullPlainV2.content);
+  assert.equal(recoveredPlainV2[0].syncContentIncomplete, undefined);
+  assert.equal(recoveredPlainV2[0].syncVersion, 2);
+});
+
+test('buildConflictCopyNote caps title length, skips identical notes, and re-seals sealed notes without plaintext', async () => {
+  const { buildConflictCopyNote, serializeNoteForCloud } = await import('./noteSync');
+  const { MAX_NOTE_TITLE_CHARS } = await import('./noteLimits');
+  const base = createSeedNotes()[0];
+
+  // Identical content returns null (no spurious conflict copy)
+  assert.equal(buildConflictCopyNote(base, { ...base, syncVersion: 4 }, 1000, 'abc'), null);
+
+  // Locked local note returns null
+  assert.equal(
+    buildConflictCopyNote(
+      { ...base, security: { sealed: true, locked: true } },
+      { ...base, title: 'Different' },
+      1000,
+      'abc'
+    ),
+    null
+  );
+
+  // Oversized title is capped at MAX_NOTE_TITLE_CHARS including suffix and never double-suffixed
+  const longLocal: Note = {
+    ...base,
+    title: 'X'.repeat(MAX_NOTE_TITLE_CHARS + 30),
+    content: 'Local offline draft',
+    syncVersion: 1,
+  };
+  const serverVersion: Note = { ...base, content: 'Server version', syncVersion: 2 };
+  const copy = buildConflictCopyNote(longLocal, serverVersion, 12345, 'xyz');
+  assert.ok(copy);
+  assert.equal(copy.id, 'note-conflict-12345-xyz');
+  assert.ok(copy.title.endsWith(' (Conflict Copy)'));
+  assert.ok(copy.title.length <= MAX_NOTE_TITLE_CHARS);
+  assert.equal(copy.syncVersion, undefined);
+  assert.equal(copy.content, 'Local offline draft');
+
+  const secondCopy = buildConflictCopyNote(copy, serverVersion, 12346, 'uvw');
+  assert.ok(secondCopy);
+  assert.equal(secondCopy.title.endsWith(' (Conflict Copy) (Conflict Copy)'), false);
+
+  // Sealed note conflict copy strips stale PQ envelope metadata and seals cleanly without plaintext leakage
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const sealedLocal: Note = {
+    ...base,
+    title: 'Top Secret Local Draft',
+    content: 'Confidential local body marker',
+    summary: 'Confidential summary marker',
+    security: await sealNoteWithPqVault(base, keyPair),
+    syncVersion: 2,
+  };
+  const sealedCopy = buildConflictCopyNote(
+    sealedLocal,
+    { ...base, title: 'Locked note', content: '', security: { sealed: true, locked: true }, syncVersion: 3 },
+    99999,
+    'pq1'
+  );
+  assert.ok(sealedCopy);
+  assert.equal(sealedCopy.security.sealed, true);
+  assert.equal(sealedCopy.security.cipherPayload, undefined);
+  assert.equal(sealedCopy.security.contentDigest, undefined);
+
+  const wirePayload = await serializeNoteForCloud(sealedCopy, keyPair);
+  const wireJson = JSON.stringify(wirePayload);
+  assert.equal(wirePayload.title, '');
+  assert.equal(wirePayload.summary, '');
+  assert.equal(wirePayload.expectedVersion, undefined);
+  assert.ok(wirePayload.content.startsWith('lattis-pq-v1:'));
+  assert.equal(wireJson.includes('Top Secret Local Draft'), false);
+  assert.equal(wireJson.includes('Confidential local body marker'), false);
+  assert.equal(wireJson.includes('Confidential summary marker'), false);
+});
+
+test('removeTombstonedNotes removes locally cached notes regardless of client clock skew', async () => {
+  const { removeTombstonedNotes } = await import('./noteSync');
+  const [n1, n2] = createSeedNotes();
+  const skewedLocal = { ...n1, updatedAt: Date.now() + 86_400_000 };
+  const result = removeTombstonedNotes(
+    [skewedLocal, n2],
+    [{ id: n1.id, deletedAt: Date.now() - 10_000 }]
+  );
+  assert.deepEqual(result.map((n) => n.id), [n2.id]);
+});
+
 
