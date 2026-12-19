@@ -491,6 +491,30 @@ function LattisWorkspaceApp() {
       if (cancelled) return;
       workspaceStorage.queue.setKeyBackends(result.keyBackends);
 
+      if (!preHydrationDirtyKeysRef.current.has('proposals')) {
+        loadedSnapshotRef.current.proposals = result.snapshot.proposals;
+        proposalsRef.current = result.snapshot.proposals;
+        setProposals(result.snapshot.proposals);
+        setSelectedProposalId((currentId) => {
+          if (currentId && result.snapshot.proposals.some((p) => p.status === 'pending' && p.id === currentId)) {
+            return currentId;
+          }
+          return result.snapshot.proposals.find((p) => p.status === 'pending')?.id ?? null;
+        });
+      }
+
+      if (!preHydrationDirtyKeysRef.current.has('batches')) {
+        loadedSnapshotRef.current.batches = result.snapshot.batches;
+        batchesRef.current = result.snapshot.batches;
+        setBatches(result.snapshot.batches);
+      }
+
+      if (!preHydrationDirtyKeysRef.current.has('wallet')) {
+        loadedSnapshotRef.current.wallet = result.snapshot.wallet;
+        walletRef.current = result.snapshot.wallet;
+        setWallet(result.snapshot.wallet);
+      }
+
       // If IndexedDB exists in this browser but reading notes failed with no localStorage copy,
       // stop hydration with a recoverable error rather than treating an unread workspace as empty.
       if (result.notesReadError && typeof indexedDB !== 'undefined') {
@@ -517,30 +541,6 @@ function LattisWorkspaceApp() {
         if (currentId && mergedNotes.some((n) => !n.deletedAt && n.id === currentId)) return currentId;
         return mergedNotes.find((n) => !n.deletedAt)?.id ?? null;
       });
-
-      if (!preHydrationDirtyKeysRef.current.has('proposals')) {
-        loadedSnapshotRef.current.proposals = result.snapshot.proposals;
-        proposalsRef.current = result.snapshot.proposals;
-        setProposals(result.snapshot.proposals);
-        setSelectedProposalId((currentId) => {
-          if (currentId && result.snapshot.proposals.some((p) => p.status === 'pending' && p.id === currentId)) {
-            return currentId;
-          }
-          return result.snapshot.proposals.find((p) => p.status === 'pending')?.id ?? null;
-        });
-      }
-
-      if (!preHydrationDirtyKeysRef.current.has('batches')) {
-        loadedSnapshotRef.current.batches = result.snapshot.batches;
-        batchesRef.current = result.snapshot.batches;
-        setBatches(result.snapshot.batches);
-      }
-
-      if (!preHydrationDirtyKeysRef.current.has('wallet')) {
-        loadedSnapshotRef.current.wallet = result.snapshot.wallet;
-        walletRef.current = result.snapshot.wallet;
-        setWallet(result.snapshot.wallet);
-      }
 
       workspaceHydratedRef.current = true;
       setWorkspaceHydrated(true);
@@ -2360,6 +2360,7 @@ function LattisWorkspaceApp() {
               type="button"
               onClick={() => {
                 workspaceStorage.queue.setKeyBackends({ notes: 'localStorage' });
+                loadedSnapshotRef.current.notes = notesRef.current;
                 setStorageLoadError(false);
                 workspaceHydratedRef.current = true;
                 setWorkspaceHydrated(true);
