@@ -43,9 +43,23 @@ import {
   sealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
 } from './core/pqVault';
-import { createReconnectNoteDownload, mergeRemoteNoteIdempotent, parseCloudNote, removeExpiredCloudNotes } from './core/noteSync';
+import {
+  buildConflictCopyNote,
+  createReconnectNoteDownload,
+  mergeRemoteNoteIdempotent,
+  parseCloudNote,
+  removeExpiredCloudNotes,
+  removeTombstonedNotes,
+} from './core/noteSync';
 import { NoteSaveQueue } from './core/noteSaveQueue';
-import { flushSyncOutbox, RetryBackoff, SyncOutbox, SyncRejectedError } from './core/syncOutbox';
+import {
+  flushSyncOutbox,
+  RetryBackoff,
+  SyncConflictError,
+  SyncOutbox,
+  SyncRejectedError,
+  SyncTombstonedError,
+} from './core/syncOutbox';
 import { TRASH_RETENTION_MS } from './core/trashRetention';
 import {
   loadWorkspaceKeyPair,
@@ -288,12 +302,14 @@ function LattisWorkspaceApp() {
   // Every cloud download goes through this tracker so a note deleted while a download is in
   // flight is not re-added from that download's older snapshot.
   const [noteDownloads] = useState(() =>
-    createReconnectNoteDownload<Note, { id: string; updatedAt: number }>()
+    createReconnectNoteDownload<Note, { id: string; updatedAt: number }, { id: string; deletedAt: number }>()
   );
   const [outboxFlushRequest, setOutboxFlushRequest] = useState(0);
   const requestOutboxFlush = useCallback(() => setOutboxFlushRequest((n) => n + 1), []);
   const [outboxRetry] = useState(() => new RetryBackoff(() => setOutboxFlushRequest((n) => n + 1)));
   const notesRef = useRef(notes);
+  const confirmedVersionsRef = useRef<Map<string, number>>(new Map());
+  const scheduleCloudNoteSyncRef = useRef<((note: Note, syncKeyPair?: PqKeyPairMeta | null) => void) | null>(null);
   const flushingOutboxRef = useRef(false);
   const flushOutboxAgainRef = useRef(false);
   const storageWarningShownRef = useRef(false);
@@ -682,20 +698,59 @@ function LattisWorkspaceApp() {
   }, [section, sepoliaStatus, refreshSepoliaStatus]);
 
   const mergeCloudNote = useCallback(
-    (uid: string, localNotes: Note[], remoteNote: Note) => {
-      const merged = mergeRemoteNoteIdempotent(localNotes, remoteNote, pendingSealedUploads.get(`${uid}:${remoteNote.id}`));
-      if (merged === localNotes || !remoteNote.deletedAt || remoteNote.deletedAt > Date.now() - TRASH_RETENTION_MS) return merged;
+    (uid: string, localNotes: Note[], remoteNote: Note, nowMs: number) => {
+      const hasPendingLocalEdit = syncOutbox.hasPendingUpsert(uid, remoteNote.id);
+      const merged = mergeRemoteNoteIdempotent(
+        localNotes,
+        remoteNote,
+        pendingSealedUploads.get(`${uid}:${remoteNote.id}`),
+        { hasPendingLocalEdit }
+      );
+      if (!hasPendingLocalEdit && typeof remoteNote.syncVersion === 'number') {
+        const existingLocal = localNotes.find((n) => n.id === remoteNote.id);
+        if (merged !== localNotes || existingLocal?.syncVersion === remoteNote.syncVersion) {
+          const key = `${uid}:${remoteNote.id}`;
+          confirmedVersionsRef.current.set(
+            key,
+            Math.max(confirmedVersionsRef.current.get(key) ?? 0, remoteNote.syncVersion)
+          );
+        }
+      }
+      if (merged === localNotes || !remoteNote.deletedAt || remoteNote.deletedAt > nowMs - TRASH_RETENTION_MS) {
+        return merged;
+      }
+      confirmedVersionsRef.current.delete(`${uid}:${remoteNote.id}`);
       return merged.filter((note) => note.id !== remoteNote.id);
     },
-    [pendingSealedUploads]
+    [pendingSealedUploads, syncOutbox]
   );
 
   const mergeCloudSnapshot = useCallback(
-    (uid: string, { notes: cloudNotes, expiredTrash }: Awaited<ReturnType<typeof loadUserSyncedNotes>>) => {
+    (
+      uid: string,
+      {
+        notes: cloudNotes,
+        expiredTrash,
+        tombstones = [],
+      }: {
+        notes: Note[];
+        expiredTrash: { id: string; updatedAt: number }[];
+        tombstones?: { id: string; deletedAt: number }[];
+      }
+    ) => {
+      const now = Date.now();
+      const tombstoneIds = new Set(tombstones.map((entry) => entry.id));
+      for (const entry of tombstones) {
+        confirmedVersionsRef.current.delete(`${uid}:${entry.id}`);
+        syncOutbox.dropUpsert(uid, entry.id);
+        noteDownloads.recordDeletion(entry.id);
+      }
       // A note whose permanent delete has not reached the cloud yet must not come back.
       const pendingDeletes = new Set(syncOutbox.pendingDeletes(uid));
-      const remoteNotes = cloudNotes.filter((note) => !pendingDeletes.has(note.id));
-      if (remoteNotes.length || expiredTrash.length) {
+      const remoteNotes = cloudNotes.filter(
+        (note) => !pendingDeletes.has(note.id) && !tombstoneIds.has(note.id)
+      );
+      if (remoteNotes.length || expiredTrash.length || tombstones.length) {
         setNotes((localNotes) => {
           const isUntouchedWelcomeOnly =
             remoteNotes.length > 0 &&
@@ -703,14 +758,24 @@ function LattisWorkspaceApp() {
             localNotes[0].id === WELCOME_NOTE_ID &&
             localNotes[0].createdAt === localNotes[0].updatedAt;
           const baseLocal = isUntouchedWelcomeOnly ? [] : localNotes;
-          return removeExpiredCloudNotes(
-            remoteNotes.reduce((merged, remoteNote) => mergeCloudNote(uid, merged, remoteNote), baseLocal),
-            expiredTrash
+          const withRemote = remoteNotes.reduce(
+            (merged, remoteNote) => mergeCloudNote(uid, merged, remoteNote, now),
+            baseLocal
+          );
+          return removeTombstonedNotes(
+            removeExpiredCloudNotes(withRemote, expiredTrash),
+            tombstones
           );
         });
+        if (tombstoneIds.size > 0) {
+          setProposals((prev) => {
+            const next = prev.filter((p) => !tombstoneIds.has(p.noteId));
+            return next.length === prev.length ? prev : next;
+          });
+        }
       }
     },
-    [mergeCloudNote, syncOutbox]
+    [mergeCloudNote, noteDownloads, syncOutbox]
   );
 
   // Firebase Auth listener + PostgreSQL hydration + Real-Time WebSocket Sync
@@ -725,6 +790,7 @@ function LattisWorkspaceApp() {
       if (!user) {
         realtimeClientRef.current?.stop();
         realtimeClientRef.current = null;
+        confirmedVersionsRef.current.clear();
         setAccount(null);
         setActiveShares(loadLocalOtpShares());
         return;
@@ -738,7 +804,11 @@ function LattisWorkspaceApp() {
         emailVerified: Boolean(user.emailVerified),
         syncStatus: 'syncing',
       };
-      const applyCloudNotes = (snapshot: Awaited<ReturnType<typeof loadUserSyncedNotes>>) => {
+      const applyCloudNotes = (snapshot: {
+        notes: Note[];
+        expiredTrash: { id: string; updatedAt: number }[];
+        tombstones?: { id: string; deletedAt: number }[];
+      }) => {
         if (revision !== authRevision) return;
         mergeCloudSnapshot(user.uid, snapshot);
         requestOutboxFlush();
@@ -813,15 +883,18 @@ function LattisWorkspaceApp() {
         },
         onRemoteNoteUpserted: async (row) => {
           const remoteNote = await parseCloudNote(row, keyPair);
+          const now = Date.now();
           if (revision === authRevision && !syncOutbox.hasPendingDelete(user.uid, remoteNote.id)) {
-            setNotes((prev) => mergeCloudNote(user.uid, prev, remoteNote));
+            setNotes((prev) => mergeCloudNote(user.uid, prev, remoteNote, now));
           }
         },
         onRemoteNoteDeleted: (deletedId) => {
           if (revision !== authRevision) return;
+          confirmedVersionsRef.current.delete(`${user.uid}:${deletedId}`);
           noteDownloads.recordDeletion(deletedId);
           syncOutbox.dropUpsert(user.uid, deletedId);
           setNotes((prev) => prev.filter((n) => n.id !== deletedId));
+          setProposals((prev) => prev.filter((p) => p.noteId !== deletedId));
         },
         onReconnect: () => {
           void noteDownloads.load(() => loadUserSyncedNotes(user.uid, keyPair), applyCloudNotes)
@@ -915,6 +988,126 @@ function LattisWorkspaceApp() {
     workspaceStorage.queue.schedule('batches', batches);
   }, [batches, workspaceHydrated, workspaceStorage]);
 
+  const applySyncedNoteVersion = useCallback(
+    (uid: string, note: Note, result: { version?: number }) => {
+      if (typeof result.version !== 'number') return;
+      const key = `${uid}:${note.id}`;
+      const nextVersion = Math.max(confirmedVersionsRef.current.get(key) ?? 0, result.version);
+      confirmedVersionsRef.current.set(key, nextVersion);
+      setNotes((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (item.id !== note.id) return item;
+          if ((item.syncVersion ?? 0) >= nextVersion) return item;
+          changed = true;
+          return { ...item, syncVersion: nextVersion };
+        });
+        return changed ? next : prev;
+      });
+    },
+    []
+  );
+
+  const handleNoteTombstoned = useCallback(
+    (uid: string, note: Note) => {
+      confirmedVersionsRef.current.delete(`${uid}:${note.id}`);
+      noteDownloads.recordDeletion(note.id);
+      syncOutbox.dropUpsert(uid, note.id);
+      trackSealedUpload(uid, note, true);
+      setNotes((prev) => prev.filter((item) => item.id !== note.id));
+      setProposals((prev) => prev.filter((p) => p.noteId !== note.id));
+      showToast('A note was permanently deleted on another device and removed locally.', 'warning');
+    },
+    [noteDownloads, showToast, syncOutbox, trackSealedUpload]
+  );
+
+  const handleNoteVersionConflict = useCallback(
+    (uid: string, attemptedNote: Note, serverNote: Note, syncKeyPair: PqKeyPairMeta | null) => {
+      const now = Date.now();
+      const key = `${uid}:${attemptedNote.id}`;
+      const localCandidate = notesRef.current.find((item) => item.id === attemptedNote.id) ?? attemptedNote;
+      const conflictCopy = buildConflictCopyNote(localCandidate, serverNote, now);
+      const serverExpired = Boolean(serverNote.deletedAt && serverNote.deletedAt <= now - TRASH_RETENTION_MS);
+
+      if (!serverExpired && typeof serverNote.syncVersion === 'number') {
+        confirmedVersionsRef.current.set(key, serverNote.syncVersion);
+      } else {
+        confirmedVersionsRef.current.delete(key);
+      }
+      syncOutbox.dropUpsert(uid, attemptedNote.id);
+      trackSealedUpload(uid, localCandidate, true);
+
+      setNotes((prev) => {
+        let updated: Note[];
+        if (serverExpired) {
+          updated = prev.filter((item) => item.id !== serverNote.id);
+        } else {
+          const exists = prev.some((item) => item.id === serverNote.id);
+          updated = exists
+            ? prev.map((item) => (item.id === serverNote.id ? { ...item, ...serverNote } : item))
+            : [serverNote, ...prev];
+        }
+        if (!conflictCopy) return updated;
+        return updated.some((item) => item.id === conflictCopy.id)
+          ? updated
+          : [conflictCopy, ...updated];
+      });
+
+      if (conflictCopy) {
+        scheduleCloudNoteSyncRef.current?.(conflictCopy, syncKeyPair);
+        showToast(
+          `Sync conflict on "${serverNote.title || 'Untitled Note'}" — saved your edits as "${conflictCopy.title}".`,
+          'warning',
+          {
+            label: 'Open Copy',
+            onClick: () => {
+              setSection('notes');
+              setActiveFilter('all');
+              setActiveTag(null);
+              setSelectedNoteId(conflictCopy.id);
+              setMobileShowEditor(true);
+            },
+          }
+        );
+      }
+    },
+    [showToast, syncOutbox, trackSealedUpload]
+  );
+
+  const uploadNoteWithSyncV2 = useCallback(
+    async (
+      uid: string,
+      note: Note,
+      syncKeyPair: PqKeyPairMeta | null
+    ): Promise<'synced' | 'tombstoned' | 'conflict'> => {
+      const expectedVersion = confirmedVersionsRef.current.get(`${uid}:${note.id}`) ?? note.syncVersion;
+      try {
+        const result = await syncNoteToCloud(
+          uid,
+          note,
+          syncKeyPair,
+          deviceIdRef.current,
+          expectedVersion
+        );
+        applySyncedNoteVersion(uid, note, result);
+        trackSealedUpload(uid, note, true);
+        syncOutbox.clearUpsert(uid, note.id, note.updatedAt);
+        return 'synced';
+      } catch (error) {
+        if (error instanceof SyncTombstonedError) {
+          handleNoteTombstoned(uid, note);
+          return 'tombstoned';
+        }
+        if (error instanceof SyncConflictError) {
+          handleNoteVersionConflict(uid, note, error.serverNote, syncKeyPair);
+          return 'conflict';
+        }
+        throw error;
+      }
+    },
+    [applySyncedNoteVersion, handleNoteTombstoned, handleNoteVersionConflict, syncOutbox, trackSealedUpload]
+  );
+
   // Debounced cloud sync helper for signed-in Google users (>= 1.2s debounce)
   const scheduleCloudNoteSync = useCallback(
     (note: Note, syncKeyPair = keyPair) => {
@@ -926,9 +1119,7 @@ function LattisWorkspaceApp() {
       noteSaveQueue.schedule(`${uid}:${note.id}`, async () => {
         setAccount((prev) => prev?.uid === uid ? { ...prev, syncStatus: 'syncing' } : prev);
         try {
-          await syncNoteToCloud(uid, note, syncKeyPair, deviceIdRef.current);
-          trackSealedUpload(uid, note, true);
-          syncOutbox.clearUpsert(uid, note.id, note.updatedAt);
+          await uploadNoteWithSyncV2(uid, note, syncKeyPair);
           setAccount((prev) =>
             prev?.uid === uid ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : prev
           );
@@ -945,8 +1136,9 @@ function LattisWorkspaceApp() {
         }
       });
     },
-    [account, keyPair, noteSaveQueue, outboxRetry, showStaleWorkspaceKeyNotice, showToast, syncOutbox, trackSealedUpload]
+    [account, keyPair, noteSaveQueue, outboxRetry, showStaleWorkspaceKeyNotice, showToast, syncOutbox, trackSealedUpload, uploadNoteWithSyncV2]
   );
+  scheduleCloudNoteSyncRef.current = scheduleCloudNoteSync;
 
   // Send changes that never reached the cloud (offline edits, failed saves, bulk imports)
   useEffect(() => {
@@ -966,11 +1158,11 @@ function LattisWorkspaceApp() {
       getNote: (noteId) => notesRef.current.find((note) => note.id === noteId),
       canUpload: (note) => !note.security.locked,
       upload: (note) => noteSaveQueue.run(`${uid}:${note.id}`, async () => {
-        await syncNoteToCloud(uid, note, keyPair, deviceIdRef.current);
-        trackSealedUpload(uid, note, true);
+        await uploadNoteWithSyncV2(uid, note, keyPair);
       }),
       remove: (noteId) => noteSaveQueue.run(`${uid}:${noteId}`, async () => {
         await deleteNoteFromCloud(uid, noteId, deviceIdRef.current);
+        confirmedVersionsRef.current.delete(`${uid}:${noteId}`);
         noteDownloads.recordDeletion(noteId);
       }),
     }).then((result) => {
@@ -1008,27 +1200,46 @@ function LattisWorkspaceApp() {
       const isPending = (note: Note) => Number(pendingSealedUploads.get(`${uid}:${note.id}`) === note.updatedAt);
       for (const noteId of syncOutbox.pendingDeletes(uid)) {
         await noteSaveQueue.run(`${uid}:${noteId}`, () => deleteNoteFromCloud(uid, noteId, deviceIdRef.current));
+        confirmedVersionsRef.current.delete(`${uid}:${noteId}`);
         noteDownloads.recordDeletion(noteId);
         syncOutbox.clearDelete(uid, noteId);
       }
-      // Upload only what the cloud is missing or holds an older copy of, however many notes that is.
+      // Upload only what the cloud is missing, holds an older version of, or has a pending local edit for.
       const cloudUpdatedAt = new Map<string, number>();
+      const cloudVersions = new Map<string, number>();
+      const expiredTrashAt = new Map<string, number>();
+      const tombstonedIds = new Set<string>();
       await noteDownloads.load(() => loadUserSyncedNotes(uid, keyPair), (cloud) => {
-        cloud.notes.forEach((note) => cloudUpdatedAt.set(note.id, note.updatedAt));
+        cloud.notes.forEach((note) => {
+          cloudUpdatedAt.set(note.id, note.updatedAt);
+          if (typeof note.syncVersion === 'number') cloudVersions.set(note.id, note.syncVersion);
+        });
+        cloud.expiredTrash.forEach((entry) => expiredTrashAt.set(entry.id, entry.updatedAt));
+        cloud.tombstones?.forEach((entry) => tombstonedIds.add(entry.id));
         mergeCloudSnapshot(uid, cloud);
       });
       const syncableNotes = notesRef.current
-        .filter((note) => !note.security.locked &&
-          (isPending(note) === 1 || note.updatedAt > (cloudUpdatedAt.get(note.id) ?? -Infinity)))
+        .filter((note) => {
+          if (note.security.locked || tombstonedIds.has(note.id)) return false;
+          if (note.updatedAt <= (expiredTrashAt.get(note.id) ?? -Infinity)) return false;
+          if (isPending(note) === 1 || syncOutbox.hasPendingUpsert(uid, note.id)) return true;
+          const cloudVersion = cloudVersions.get(note.id);
+          if (cloudVersion !== undefined && typeof note.syncVersion === 'number') {
+            return note.syncVersion > cloudVersion;
+          }
+          return note.updatedAt > (cloudUpdatedAt.get(note.id) ?? -Infinity);
+        })
         .sort((a, b) => isPending(b) - isPending(a));
       let staleKeyError: WorkspaceKeyChangedError | undefined;
+      let syncedCount = 0;
+      let handledEvents = 0;
       await noteSaveQueue.runBatch(syncableNotes.map((note) => ({
         key: `${uid}:${note.id}`,
         save: async () => {
           try {
-            await syncNoteToCloud(uid, note, keyPair, deviceIdRef.current);
-            trackSealedUpload(uid, note, true);
-            syncOutbox.clearUpsert(uid, note.id, note.updatedAt);
+            const outcome = await uploadNoteWithSyncV2(uid, note, keyPair);
+            if (outcome === 'synced') syncedCount += 1;
+            else handledEvents += 1;
           } catch (error) {
             if (!(error instanceof WorkspaceKeyChangedError)) throw error;
             trackSealedUpload(uid, note, false);
@@ -1041,11 +1252,13 @@ function LattisWorkspaceApp() {
       setAccount((prev) =>
         prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null
       );
-      showToast(
-        syncableNotes.length > 0
-          ? `Synced ${syncableNotes.length} ${syncableNotes.length === 1 ? 'note' : 'notes'} to cloud workspace`
-          : 'Cloud workspace is already up to date'
-      );
+      if (handledEvents === 0) {
+        showToast(
+          syncedCount > 0
+            ? `Synced ${syncedCount} ${syncedCount === 1 ? 'note' : 'notes'} to cloud workspace`
+            : 'Cloud workspace is already up to date'
+        );
+      }
     } catch (error) {
       setAccount((prev) => (prev ? { ...prev, syncStatus: 'error' } : null));
       if (error instanceof SyncRejectedError) showToast(error.message, 'danger');
@@ -1564,6 +1777,7 @@ function LattisWorkspaceApp() {
     if (!account?.emailVerified) return;
     const { uid } = account;
     const key = `${uid}:${id}`;
+    confirmedVersionsRef.current.delete(key);
     // Kept until the cloud confirms, so a failed delete is retried and the note cannot come back.
     syncOutbox.markDelete(uid, id);
     void noteSaveQueue.run(key, () => deleteNoteFromCloud(uid, id, deviceIdRef.current)).then(

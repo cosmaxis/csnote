@@ -29,6 +29,8 @@ import {
   MAX_NOTE_CONTENT_CHARS,
   MAX_OTP_SHARE_PAYLOAD_CHARS,
   NoteLimitError,
+  NoteTombstonedError,
+  NoteVersionConflictError,
   OtpShareConflictError,
   OtpShareLimitError,
   type PersistedStarknetBatchInput,
@@ -829,6 +831,21 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
 
+      let expectedVersion: number | null | undefined = undefined;
+      if (body.expectedVersion !== undefined) {
+        if (
+          body.expectedVersion === null ||
+          (typeof body.expectedVersion === 'number' &&
+            Number.isInteger(body.expectedVersion) &&
+            body.expectedVersion >= 0)
+        ) {
+          expectedVersion = body.expectedVersion;
+        } else {
+          res.status(400).json({ error: 'expectedVersion must be a non-negative integer or null.' });
+          return;
+        }
+      }
+
       const saved = await upsertNoteForUid(uid, email, {
         id: noteId,
         title,
@@ -842,6 +859,7 @@ export function createApp(options: CreateAppOptions = {}) {
         sealed,
         contentDigest: !sealed && typeof body.contentDigest === 'string' ? body.contentDigest : null,
         deletedAt: body.deletedAt === null ? null : deletedAt,
+        expectedVersion,
       });
 
       const originDeviceId = String(req.header('x-lattis-device-id') || '').trim() || undefined;
@@ -856,6 +874,22 @@ export function createApp(options: CreateAppOptions = {}) {
     } catch (error: unknown) {
       if (error instanceof NoteLimitError) {
         res.status(413).json({ error: error.message });
+        return;
+      }
+      if (error instanceof NoteTombstonedError) {
+        res.status(410).json({
+          error: error.message,
+          code: 'NOTE_DELETED',
+          deletedAt: error.deletedAt.toISOString(),
+        });
+        return;
+      }
+      if (error instanceof NoteVersionConflictError) {
+        res.status(409).json({
+          error: error.message,
+          code: 'VERSION_CONFLICT',
+          note: error.currentNote,
+        });
         return;
       }
       const message = error instanceof Error ? error.message : 'Failed to save note.';

@@ -10,7 +10,12 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import { Note, OtpShareRecord, PqKeyPairMeta } from '../types';
 import { downloadAllNotePages, parseCloudNote, serializeNoteForCloud } from '../core/noteSync';
-import { fetchWithRateLimitRetry, SyncRejectedError } from '../core/syncOutbox';
+import {
+  fetchWithRateLimitRetry,
+  SyncConflictError,
+  SyncRejectedError,
+  SyncTombstonedError,
+} from '../core/syncOutbox';
 import { withCurrentWorkspaceKey } from './pqKeyStorage';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -74,8 +79,22 @@ function syncFetch(input: string, init: RequestInit, uid: string): Promise<Respo
   return fetchWithRateLimitRetry(() => authFetch(input, init, uid));
 }
 
+export interface CloudTombstone {
+  id: string;
+  deletedAt: number;
+}
+
+export interface SyncNoteResult {
+  version?: number;
+  updatedAt?: number;
+}
+
 export async function loadUserSyncedNotes(uid: string, keyPair: PqKeyPairMeta | null) {
-  const { notes: rows, expiredTrash: expiredRows } = await downloadAllNotePages(async (cursor) => {
+  const {
+    notes: rows,
+    expiredTrash: expiredRows,
+    tombstones: tombstoneRows = [],
+  } = await downloadAllNotePages(async (cursor) => {
     const query = `limit=${NOTES_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
     const res = await syncFetch(`/api/notes?${query}`, { method: 'GET' }, uid);
     if (!res.ok) {
@@ -88,6 +107,10 @@ export async function loadUserSyncedNotes(uid: string, keyPair: PqKeyPairMeta | 
         id?: unknown;
         updatedAt?: unknown;
       }[],
+      tombstones: (Array.isArray(payload.tombstones) ? payload.tombstones : []) as {
+        id?: unknown;
+        deletedAt?: unknown;
+      }[],
       nextCursor: typeof payload.nextCursor === 'string' && payload.nextCursor ? payload.nextCursor : null,
     };
   });
@@ -97,24 +120,57 @@ export async function loadUserSyncedNotes(uid: string, keyPair: PqKeyPairMeta | 
     const updatedAt = Date.parse(row.updatedAt);
     return Number.isFinite(updatedAt) ? [{ id: row.id, updatedAt }] : [];
   });
-  return { notes, expiredTrash };
+  const tombstones: CloudTombstone[] = tombstoneRows.flatMap((row) => {
+    if (typeof row?.id !== 'string' || typeof row.deletedAt !== 'string') return [];
+    const deletedAt = Date.parse(row.deletedAt);
+    return Number.isFinite(deletedAt) ? [{ id: row.id, deletedAt }] : [];
+  });
+  return { notes, expiredTrash, tombstones };
 }
 
 export async function syncNoteToCloud(
   uid: string,
   note: Note,
   keyPair: PqKeyPairMeta | null,
-  deviceId?: string
-): Promise<void> {
+  deviceId?: string,
+  expectedVersion?: number | null
+): Promise<SyncNoteResult> {
   const safeId = encodeURIComponent(note.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128));
   const headers: Record<string, string> = {};
   if (deviceId) headers['x-lattis-device-id'] = deviceId;
-  const upload = async () => {
+  const upload = async (): Promise<SyncNoteResult> => {
     const res = await syncFetch(`/api/notes/${safeId}`, {
       method: 'PUT',
       headers,
-      body: JSON.stringify(await serializeNoteForCloud(note, keyPair)),
+      body: JSON.stringify(await serializeNoteForCloud(note, keyPair, expectedVersion)),
     }, uid);
+    if (res.status === 410) {
+      const payload = await res.json().catch(() => ({}));
+      const deletedAt = typeof payload.deletedAt === 'string' ? Date.parse(payload.deletedAt) : undefined;
+      throw new SyncTombstonedError(
+        typeof payload.error === 'string'
+          ? payload.error
+          : 'This note was permanently deleted on another device.',
+        deletedAt !== undefined && Number.isFinite(deletedAt) ? deletedAt : undefined
+      );
+    }
+    if (res.status === 409) {
+      const payload = await res.json().catch(() => ({}));
+      if (payload.note && typeof payload.note === 'object') {
+        const serverNote = await parseCloudNote(payload.note as Record<string, unknown>, keyPair);
+        throw new SyncConflictError(
+          typeof payload.error === 'string'
+            ? payload.error
+            : 'This note was updated on another device.',
+          serverNote
+        );
+      }
+      throw new Error(
+        typeof payload.error === 'string'
+          ? payload.error
+          : 'A sync conflict occurred while saving this note.'
+      );
+    }
     if (res.status === 400 || res.status === 413) {
       const payload = await res.json().catch(() => ({}));
       throw new SyncRejectedError(
@@ -123,6 +179,19 @@ export async function syncNoteToCloud(
       );
     }
     if (!res.ok) throw new Error('Failed to sync note to PostgreSQL.');
+    const payload = (await res.json().catch(() => null)) as {
+      note?: { version?: unknown; updatedAt?: unknown };
+    } | null;
+    const version =
+      typeof payload?.note?.version === 'number' && Number.isInteger(payload.note.version)
+        ? payload.note.version
+        : undefined;
+    const updatedAt =
+      typeof payload?.note?.updatedAt === 'string' ? Date.parse(payload.note.updatedAt) : undefined;
+    return {
+      ...(version !== undefined ? { version } : {}),
+      ...(updatedAt !== undefined && Number.isFinite(updatedAt) ? { updatedAt } : {}),
+    };
   };
   if (!note.security.sealed) return upload();
   if (!keyPair) throw new Error('The workspace key is unavailable.');

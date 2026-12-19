@@ -1,3 +1,5 @@
+import type { Note } from '../types';
+
 export interface SyncOutboxStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -15,6 +17,26 @@ export class SyncRejectedError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
     this.name = 'SyncRejectedError';
+  }
+}
+
+/** The server permanently deleted this note (tombstoned); retrying cannot resurrect it. */
+export class SyncTombstonedError extends Error {
+  readonly status = 410;
+
+  constructor(message: string, readonly deletedAt?: number) {
+    super(message);
+    this.name = 'SyncTombstonedError';
+  }
+}
+
+/** The server rejected a write because another device saved a newer version of this note. */
+export class SyncConflictError extends Error {
+  readonly status = 409;
+
+  constructor(message: string, readonly serverNote: Note) {
+    super(message);
+    this.name = 'SyncConflictError';
   }
 }
 
@@ -112,6 +134,11 @@ export class SyncOutbox {
     return [...(this.read()[uid]?.deletes ?? [])];
   }
 
+  hasPendingUpsert(uid: string, noteId: string): boolean {
+    const upserts = this.read()[uid]?.upserts;
+    return upserts !== undefined && Object.prototype.hasOwnProperty.call(upserts, noteId);
+  }
+
   hasPendingDelete(uid: string, noteId: string): boolean {
     return this.read()[uid]?.deletes.includes(noteId) ?? false;
   }
@@ -172,6 +199,8 @@ export async function flushSyncOutbox<TNote extends { id: string; updatedAt: num
       if (error instanceof SyncRejectedError) {
         outbox.clearUpsert(uid, noteId, note.updatedAt);
         result.rejected.push({ noteId, message: error.message });
+      } else if (error instanceof SyncTombstonedError || error instanceof SyncConflictError) {
+        outbox.dropUpsert(uid, noteId);
       } else {
         result.failed += 1;
       }
