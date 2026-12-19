@@ -377,6 +377,7 @@ export function mergeRemoteNoteIdempotent(
       (local.security.cipherPayload === remoteNote.security.cipherPayload &&
         local.security.ivBase64 === remoteNote.security.ivBase64 &&
         local.security.kemCiphertext === remoteNote.security.kemCiphertext));
+  const remoteBodyUnavailable = keepLocalContent && !remoteNote.security.cipherPayload;
   const next = [...currentNotes];
   next[idx] = keepLocalContent ? {
     ...local,
@@ -387,6 +388,9 @@ export function mergeRemoteNoteIdempotent(
     category: local.category,
     tags: local.tags,
     security: local.security,
+    ...(remoteBodyUnavailable
+      ? { syncVersion: local.syncVersion, syncAccountUid: local.syncAccountUid }
+      : {}),
   } : { ...local, ...remoteNote };
   return next;
 }

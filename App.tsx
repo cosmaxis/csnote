@@ -730,8 +730,9 @@ function LattisWorkspaceApp() {
         { hasPendingLocalEdit }
       );
       if (!hasPendingLocalEdit && typeof remoteNote.syncVersion === 'number') {
-        const sameAccount = !existingLocal?.syncAccountUid || existingLocal.syncAccountUid === uid;
-        if (merged !== localNotes || (sameAccount && existingLocal?.syncVersion === remoteNote.syncVersion)) {
+        const mergedNote = merged.find((n) => n.id === remoteNote.id);
+        const sameAccount = !mergedNote?.syncAccountUid || mergedNote.syncAccountUid === uid;
+        if (sameAccount && mergedNote?.syncVersion === remoteNote.syncVersion) {
           const key = `${uid}:${remoteNote.id}`;
           confirmedVersionsRef.current.set(
             key,

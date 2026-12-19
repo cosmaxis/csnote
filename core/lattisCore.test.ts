@@ -949,6 +949,41 @@ test('mergeRemoteNoteIdempotent uses monotonic syncVersion under clock skew and 
   assert.equal(switchedAccount[0].title, 'Account B version 2');
   assert.equal(switchedAccount[0].syncVersion, 2);
   assert.equal(switchedAccount[0].syncAccountUid, 'uid-b');
+
+  // If a newer sealed version arrives without ciphertext (offloaded blob temporarily unavailable),
+  // keep local readable content AND keep local syncVersion so the real v2 recovers once available
+  const readableSealedV1: Note = {
+    ...base,
+    title: 'Sealed v1 title',
+    content: 'Sealed v1 content',
+    syncVersion: 1,
+    syncAccountUid: 'uid-a',
+    security: { sealed: true },
+  };
+  const unavailableSealedV2: Note = {
+    ...base,
+    title: 'Locked note',
+    content: '',
+    syncVersion: 2,
+    syncAccountUid: 'uid-a',
+    security: { sealed: true, locked: true },
+  };
+  const duringOutage = mergeRemoteNoteIdempotent([readableSealedV1], unavailableSealedV2);
+  assert.equal(duringOutage[0].content, 'Sealed v1 content');
+  assert.equal(duringOutage[0].syncVersion, 1);
+
+  const recoveredSealedV2: Note = {
+    ...base,
+    title: 'Sealed v2 title',
+    content: 'Sealed v2 content',
+    syncVersion: 2,
+    syncAccountUid: 'uid-a',
+    security: { sealed: true },
+  };
+  const afterRecovery = mergeRemoteNoteIdempotent(duringOutage, recoveredSealedV2);
+  assert.equal(afterRecovery[0].title, 'Sealed v2 title');
+  assert.equal(afterRecovery[0].content, 'Sealed v2 content');
+  assert.equal(afterRecovery[0].syncVersion, 2);
 });
 
 test('buildConflictCopyNote caps title length, skips identical notes, and re-seals sealed notes without plaintext', async () => {
