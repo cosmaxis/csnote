@@ -310,6 +310,7 @@ function LattisWorkspaceApp() {
   const notesRef = useRef(notes);
   const confirmedVersionsRef = useRef<Map<string, number>>(new Map());
   const conflictEpochRef = useRef<Map<string, number>>(new Map());
+  const tabEditedNotesRef = useRef<Map<string, number>>(new Map());
   const scheduleCloudNoteSyncRef = useRef<((note: Note, syncKeyPair?: PqKeyPairMeta | null) => void) | null>(null);
   const flushingOutboxRef = useRef(false);
   const flushOutboxAgainRef = useRef(false);
@@ -709,8 +710,19 @@ function LattisWorkspaceApp() {
 
   const mergeCloudNote = useCallback(
     (uid: string, localNotes: Note[], remoteNote: Note, nowMs: number) => {
-      const hasPendingLocalEdit =
-        syncOutbox.hasPendingUpsert(uid, remoteNote.id) || syncOutbox.hasLocalDirty(remoteNote.id);
+      const existingLocal = localNotes.find((n) => n.id === remoteNote.id);
+      const pendingUpsertAt = syncOutbox.pendingUpsertUpdatedAt(uid, remoteNote.id);
+      const localDirtyAt = syncOutbox.localDirtyUpdatedAt(remoteNote.id);
+      const tabEditedAt = tabEditedNotesRef.current.get(remoteNote.id);
+      // Only protect a draft actually held by this tab (not another tab's unpushed edit).
+      const hasPendingLocalEdit = Boolean(
+        existingLocal &&
+        (
+          (tabEditedAt !== undefined && existingLocal.updatedAt === tabEditedAt) ||
+          (pendingUpsertAt !== undefined && existingLocal.updatedAt === pendingUpsertAt) ||
+          (localDirtyAt !== undefined && existingLocal.updatedAt === localDirtyAt)
+        )
+      );
       const merged = mergeRemoteNoteIdempotent(
         localNotes,
         remoteNote,
@@ -718,8 +730,8 @@ function LattisWorkspaceApp() {
         { hasPendingLocalEdit }
       );
       if (!hasPendingLocalEdit && typeof remoteNote.syncVersion === 'number') {
-        const existingLocal = localNotes.find((n) => n.id === remoteNote.id);
-        if (merged !== localNotes || existingLocal?.syncVersion === remoteNote.syncVersion) {
+        const sameAccount = !existingLocal?.syncAccountUid || existingLocal.syncAccountUid === uid;
+        if (merged !== localNotes || (sameAccount && existingLocal?.syncVersion === remoteNote.syncVersion)) {
           const key = `${uid}:${remoteNote.id}`;
           confirmedVersionsRef.current.set(
             key,
@@ -753,6 +765,7 @@ function LattisWorkspaceApp() {
       const tombstoneIds = new Set(tombstones.map((entry) => entry.id));
       for (const entry of tombstones) {
         confirmedVersionsRef.current.delete(`${uid}:${entry.id}`);
+        tabEditedNotesRef.current.delete(entry.id);
         bumpNoteSyncEpoch(uid, entry.id);
         syncOutbox.dropUpsert(uid, entry.id);
         syncOutbox.dropLocalDirty(entry.id);
@@ -896,7 +909,7 @@ function LattisWorkspaceApp() {
           );
         },
         onRemoteNoteUpserted: async (row) => {
-          const remoteNote = await parseCloudNote(row, keyPair);
+          const remoteNote = await parseCloudNote(row, keyPair, user.uid);
           const now = Date.now();
           if (revision === authRevision && !syncOutbox.hasPendingDelete(user.uid, remoteNote.id)) {
             setNotes((prev) => mergeCloudNote(user.uid, prev, remoteNote, now));
@@ -905,6 +918,7 @@ function LattisWorkspaceApp() {
         onRemoteNoteDeleted: (deletedId) => {
           if (revision !== authRevision) return;
           confirmedVersionsRef.current.delete(`${user.uid}:${deletedId}`);
+          tabEditedNotesRef.current.delete(deletedId);
           bumpNoteSyncEpoch(user.uid, deletedId);
           noteDownloads.recordDeletion(deletedId);
           syncOutbox.dropUpsert(user.uid, deletedId);
@@ -1014,9 +1028,10 @@ function LattisWorkspaceApp() {
         let changed = false;
         const next = prev.map((item) => {
           if (item.id !== note.id) return item;
-          if ((item.syncVersion ?? 0) >= nextVersion) return item;
+          // Versions are independent per cloud account: reset when adopting a different account's lineage.
+          if (item.syncAccountUid === uid && (item.syncVersion ?? 0) >= nextVersion) return item;
           changed = true;
-          return { ...item, syncVersion: nextVersion };
+          return { ...item, syncVersion: nextVersion, syncAccountUid: uid };
         });
         return changed ? next : prev;
       });
@@ -1027,6 +1042,7 @@ function LattisWorkspaceApp() {
   const handleNoteTombstoned = useCallback(
     (uid: string, note: Note) => {
       confirmedVersionsRef.current.delete(`${uid}:${note.id}`);
+      tabEditedNotesRef.current.delete(note.id);
       bumpNoteSyncEpoch(uid, note.id);
       noteDownloads.recordDeletion(note.id);
       syncOutbox.dropUpsert(uid, note.id);
@@ -1051,6 +1067,7 @@ function LattisWorkspaceApp() {
       // Invalidate any queued pre-conflict drafts for this note ID so they cannot run against
       // the newly adopted server version and overwrite the other device's edits.
       bumpNoteSyncEpoch(uid, attemptedNote.id);
+      tabEditedNotesRef.current.delete(attemptedNote.id);
       if (!serverExpired && typeof serverNote.syncVersion === 'number') {
         confirmedVersionsRef.current.set(key, serverNote.syncVersion);
       } else {
@@ -1111,7 +1128,10 @@ function LattisWorkspaceApp() {
       ) {
         return 'skipped';
       }
-      const expectedVersion = confirmedVersionsRef.current.get(key) ?? note.syncVersion;
+      // Only send a persisted version if it came from this same cloud account.
+      const localVersionForAccount =
+        !note.syncAccountUid || note.syncAccountUid === uid ? note.syncVersion : undefined;
+      const expectedVersion = confirmedVersionsRef.current.get(key) ?? localVersionForAccount;
       return noteDownloads.track(async (wasDeleted) => {
         try {
           const result = await syncNoteToCloud(
@@ -1132,6 +1152,9 @@ function LattisWorkspaceApp() {
           trackSealedUpload(uid, note, true);
           syncOutbox.clearUpsert(uid, note.id, note.updatedAt);
           syncOutbox.clearLocalDirty(note.id, note.updatedAt);
+          if (tabEditedNotesRef.current.get(note.id) === note.updatedAt) {
+            tabEditedNotesRef.current.delete(note.id);
+          }
           return 'synced';
         } catch (error) {
           if (error instanceof SyncTombstonedError) {
@@ -1160,7 +1183,9 @@ function LattisWorkspaceApp() {
   const scheduleCloudNoteSync = useCallback(
     (note: Note, syncKeyPair = keyPair) => {
       if (note.security.locked) return;
-      // Record local edits independently of auth state so signed-out changes sync after sign-in.
+      // Record local edits independently of auth state so signed-out changes sync after sign-in,
+      // and track this tab's exact draft timestamp so sibling tabs do not discard broadcasts.
+      tabEditedNotesRef.current.set(note.id, note.updatedAt);
       syncOutbox.markLocalDirty(note.id, note.updatedAt);
       if (!account?.emailVerified) return;
       trackSealedUpload(account.uid, note, false);
@@ -1280,15 +1305,18 @@ function LattisWorkspaceApp() {
         .filter((note) => {
           if (note.security.locked || tombstonedIds.has(note.id)) return false;
           if (note.updatedAt <= (expiredTrashAt.get(note.id) ?? -Infinity)) return false;
-          if (
+          const pendingUpsertAt = syncOutbox.pendingUpsertUpdatedAt(uid, note.id);
+          const localDirtyAt = syncOutbox.localDirtyUpdatedAt(note.id);
+          const tabEditedAt = tabEditedNotesRef.current.get(note.id);
+          const holdsLocalEdit =
             isPending(note) === 1 ||
-            syncOutbox.hasPendingUpsert(uid, note.id) ||
-            syncOutbox.hasLocalDirty(note.id)
-          ) {
-            return true;
-          }
+            (tabEditedAt !== undefined && note.updatedAt === tabEditedAt) ||
+            (pendingUpsertAt !== undefined && note.updatedAt === pendingUpsertAt) ||
+            (localDirtyAt !== undefined && note.updatedAt === localDirtyAt);
+          if (holdsLocalEdit) return true;
           const cloudVersion = cloudVersions.get(note.id);
-          if (cloudVersion !== undefined && typeof note.syncVersion === 'number') {
+          const sameAccountLineage = !note.syncAccountUid || note.syncAccountUid === uid;
+          if (cloudVersion !== undefined && typeof note.syncVersion === 'number' && sameAccountLineage) {
             return note.syncVersion > cloudVersion;
           }
           return note.updatedAt > (cloudUpdatedAt.get(note.id) ?? -Infinity);
@@ -1842,6 +1870,7 @@ function LattisWorkspaceApp() {
   }, [trashedNotes, scheduleCloudNoteSync, showToast]);
 
   const deleteCloudNote = useCallback((id: string) => {
+    tabEditedNotesRef.current.delete(id);
     syncOutbox.dropLocalDirty(id);
     noteDownloads.recordDeletion(id);
     if (!account?.emailVerified) return;
@@ -1900,6 +1929,7 @@ function LattisWorkspaceApp() {
 
       setNotes((prev) => [...created, ...prev]);
       for (const item of created) {
+        tabEditedNotesRef.current.set(item.id, item.updatedAt);
         syncOutbox.markLocalDirty(item.id, item.updatedAt);
       }
       if (account?.emailVerified) {

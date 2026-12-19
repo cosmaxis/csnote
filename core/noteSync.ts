@@ -104,7 +104,9 @@ export async function serializeNoteForCloud(
 }
 
 export async function parseCloudNote(
-  data: Record<string, unknown>, keyPair: PqKeyPairMeta | null
+  data: Record<string, unknown>,
+  keyPair: PqKeyPairMeta | null,
+  accountUid?: string
 ): Promise<Note> {
   const now = Date.now();
   const sealed = Boolean(data.sealed);
@@ -133,7 +135,9 @@ export async function parseCloudNote(
     sortRank: typeof data.sortRank === 'number' ? data.sortRank : undefined,
     createdAt: data.createdAt ? new Date(String(data.createdAt)).getTime() : now,
     updatedAt: data.updatedAt ? new Date(String(data.updatedAt)).getTime() : now,
-    ...(syncVersion !== undefined ? { syncVersion } : {}),
+    ...(syncVersion !== undefined
+      ? { syncVersion, ...(accountUid ? { syncAccountUid: accountUid } : {}) }
+      : {}),
     ...(data.deletedAt !== undefined && {
       deletedAt: typeof deletedAt === 'number' && Number.isFinite(deletedAt) ? deletedAt : undefined,
     }),
@@ -316,13 +320,14 @@ export function buildConflictCopyNote(
     updatedAt: now,
     deletedAt: undefined,
     syncVersion: undefined,
+    syncAccountUid: undefined,
     security: localNote.security.sealed ? { sealed: true } : { sealed: false },
   };
 }
 
 export interface MergeRemoteNoteOptions {
   /**
-   * True when this device has an unpushed local edit queued in the sync outbox.
+   * True when this tab holds an unpushed local edit for this note.
    * Preserves the local draft so the queued PUT checks `expectedVersion` against the server
    * and forks a conflict copy on 409 instead of silently losing local edits.
    */
@@ -346,10 +351,18 @@ export function mergeRemoteNoteIdempotent(
     Number.isInteger(local.syncVersion) &&
     typeof remoteNote.syncVersion === 'number' &&
     Number.isInteger(remoteNote.syncVersion);
+  const sameAccountLineage =
+    !local.syncAccountUid ||
+    !remoteNote.syncAccountUid ||
+    local.syncAccountUid === remoteNote.syncAccountUid;
 
-  if (hasVersions) {
+  if (hasVersions && sameAccountLineage) {
     if (remoteNote.syncVersion! < local.syncVersion!) return currentNotes;
-    if (remoteNote.syncVersion! === local.syncVersion!) return currentNotes;
+    if (remoteNote.syncVersion! === local.syncVersion!) {
+      // Allow equal-version downloads to replace a locked local placeholder once readable content is available.
+      const recoversLockedContent = Boolean(local.security.locked && !remoteNote.security.locked);
+      if (!recoversLockedContent) return currentNotes;
+    }
     // remoteNote.syncVersion! > local.syncVersion!: server version wins regardless of clock skew.
   } else if (
     local.updatedAt > remoteNote.updatedAt ||

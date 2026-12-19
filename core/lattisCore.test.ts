@@ -903,9 +903,52 @@ test('mergeRemoteNoteIdempotent uses monotonic syncVersion under clock skew and 
   assert.equal(preservedPending[0].title, 'Old local title');
   assert.equal(preservedPending[0].syncVersion, 2);
 
-  // parseCloudNote extracts integer version from server payload
-  const parsed = await parseCloudNote({ ...base, version: 7 }, null);
+  // parseCloudNote extracts integer version and scopes it to the downloading account
+  const parsed = await parseCloudNote({ ...base, version: 7 }, null, 'uid-a');
   assert.equal(parsed.syncVersion, 7);
+  assert.equal(parsed.syncAccountUid, 'uid-a');
+
+  // Equal-version download recovers a previously locked local placeholder once readable content is available
+  const lockedLocal: Note = {
+    ...base,
+    title: 'Locked note',
+    content: '',
+    syncVersion: 4,
+    syncAccountUid: 'uid-a',
+    security: { sealed: true, locked: true },
+  };
+  const unlockedSameVersion: Note = {
+    ...base,
+    title: 'Decrypted title',
+    content: 'Recovered secret content',
+    syncVersion: 4,
+    syncAccountUid: 'uid-a',
+    security: { sealed: true },
+  };
+  const recovered = mergeRemoteNoteIdempotent([lockedLocal], unlockedSameVersion);
+  assert.equal(recovered[0].security.locked, undefined);
+  assert.equal(recovered[0].title, 'Decrypted title');
+  assert.equal(recovered[0].content, 'Recovered secret content');
+
+  // A note synced to version 5 in account A must not block account B's newer version 2 download
+  const accountALocal: Note = {
+    ...base,
+    title: 'Account A copy',
+    updatedAt: base.updatedAt,
+    syncVersion: 5,
+    syncAccountUid: 'uid-a',
+  };
+  const accountBRemote: Note = {
+    ...base,
+    title: 'Account B version 2',
+    updatedAt: base.updatedAt + 1000,
+    syncVersion: 2,
+    syncAccountUid: 'uid-b',
+  };
+  const switchedAccount = mergeRemoteNoteIdempotent([accountALocal], accountBRemote);
+  assert.equal(switchedAccount[0].title, 'Account B version 2');
+  assert.equal(switchedAccount[0].syncVersion, 2);
+  assert.equal(switchedAccount[0].syncAccountUid, 'uid-b');
 });
 
 test('buildConflictCopyNote caps title length, skips identical notes, and re-seals sealed notes without plaintext', async () => {

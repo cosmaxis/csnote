@@ -145,6 +145,11 @@ export class SyncOutbox {
     return Object.prototype.hasOwnProperty.call(dirty, noteId);
   }
 
+  localDirtyUpdatedAt(noteId: string): number | undefined {
+    const dirty = this.readLocalDirty();
+    return Object.prototype.hasOwnProperty.call(dirty, noteId) ? dirty[noteId] : undefined;
+  }
+
   markUpsert(uid: string, noteId: string, updatedAt: number): void {
     this.update(uid, (account) => {
       account.upserts[noteId] = Math.max(account.upserts[noteId] ?? -Infinity, updatedAt);
@@ -191,6 +196,13 @@ export class SyncOutbox {
   hasPendingUpsert(uid: string, noteId: string): boolean {
     const upserts = this.read()[uid]?.upserts;
     return upserts !== undefined && Object.prototype.hasOwnProperty.call(upserts, noteId);
+  }
+
+  pendingUpsertUpdatedAt(uid: string, noteId: string): number | undefined {
+    const upserts = this.read()[uid]?.upserts;
+    return upserts !== undefined && Object.prototype.hasOwnProperty.call(upserts, noteId)
+      ? upserts[noteId]
+      : undefined;
   }
 
   hasPendingDelete(uid: string, noteId: string): boolean {

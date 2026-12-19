@@ -114,7 +114,7 @@ export async function loadUserSyncedNotes(uid: string, keyPair: PqKeyPairMeta | 
       nextCursor: typeof payload.nextCursor === 'string' && payload.nextCursor ? payload.nextCursor : null,
     };
   });
-  const notes = await Promise.all<Note>(rows.map((data) => parseCloudNote(data, keyPair)));
+  const notes = await Promise.all<Note>(rows.map((data) => parseCloudNote(data, keyPair, uid)));
   const expiredTrash = expiredRows.flatMap((row) => {
     if (typeof row?.id !== 'string' || typeof row.updatedAt !== 'string') return [];
     const updatedAt = Date.parse(row.updatedAt);
@@ -157,7 +157,7 @@ export async function syncNoteToCloud(
     if (res.status === 409) {
       const payload = await res.json().catch(() => ({}));
       if (payload.note && typeof payload.note === 'object') {
-        const serverNote = await parseCloudNote(payload.note as Record<string, unknown>, keyPair);
+        const serverNote = await parseCloudNote(payload.note as Record<string, unknown>, keyPair, uid);
         throw new SyncConflictError(
           typeof payload.error === 'string'
             ? payload.error

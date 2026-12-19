@@ -45,6 +45,7 @@ export interface Note {
   deletedAt?: number;
   sortRank?: number;
   syncVersion?: number;
+  syncAccountUid?: string;
   aiStatus: AiNoteStatus;
   security: NoteSecurityMeta;
 }
