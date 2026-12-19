@@ -109,6 +109,7 @@ import {
   createIndexedDbWorkspaceBackend,
   loadAndMigrateWorkspace,
   mergePreHydrationNotes,
+  readLegacyWorkspaceValue,
   WorkspaceKey,
   WorkspacePersistenceQueue,
 } from './services/workspaceStorage';
@@ -190,18 +191,18 @@ class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundary
 
 function LattisWorkspaceApp() {
   const [notes, setNotes] = useState<Note[]>(() => {
-    const loaded = loadJson(STORAGE_KEYS.notes, createWelcomeNotes);
+    const loaded = readLegacyWorkspaceValue(getLocalStorage(), 'notes', createWelcomeNotes);
     const cutoff = Date.now() - TRASH_RETENTION_MS;
     return loaded.filter((n) => !n.deletedAt || n.deletedAt > cutoff);
   });
   const [proposals, setProposals] = useState<AiReviewProposal[]>(() =>
-    loadJson(STORAGE_KEYS.proposals, () => [])
+    readLegacyWorkspaceValue(getLocalStorage(), 'proposals', () => [])
   );
   const [wallet, setWallet] = useState<StrkWalletState>(() =>
-    loadJson(STORAGE_KEYS.wallet, createInitialStrkWallet)
+    readLegacyWorkspaceValue(getLocalStorage(), 'wallet', createInitialStrkWallet)
   );
   const [batches, setBatches] = useState<StarknetIntegrityBatch[]>(() =>
-    loadJson(STORAGE_KEYS.batches, () => [])
+    readLegacyWorkspaceValue(getLocalStorage(), 'batches', () => [])
   );
   const [keyPair, setKeyPair] = useState<PqKeyPairMeta | null>(null);
   const rotatingKeyRef = useRef(false);

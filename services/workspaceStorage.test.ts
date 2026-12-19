@@ -7,6 +7,7 @@ import {
   LegacyStorageLike,
   loadAndMigrateWorkspace,
   mergePreHydrationNotes,
+  readLegacyWorkspaceValue,
   WorkspaceKey,
   WorkspacePersistenceQueue,
 } from './workspaceStorage.ts';
@@ -329,6 +330,12 @@ test('edits written in localStorage recovery mode survive next launch when Index
   const recoveryNotes = [{ ...n2, title: 'Created during browser-storage recovery' }];
   queue.schedule('notes', recoveryNotes);
   await queue.flushAll();
+
+  // Synchronous startup initialization must unwrap the authoritative fallback envelope cleanly
+  const syncUnwrapped = readLegacyWorkspaceValue(legacy, 'notes', createWelcomeNotes);
+  assert.ok(Array.isArray(syncUnwrapped));
+  assert.equal(syncUnwrapped.length, 1);
+  assert.equal(syncUnwrapped[0].title, 'Created during browser-storage recovery');
 
   // Next launch: IndexedDB is readable again and still has the older snapshot [n1];
   // the newer recovery write must be reconciled into IndexedDB instead of discarded.

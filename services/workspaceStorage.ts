@@ -153,6 +153,21 @@ function readLegacyEntry<T>(
   }
 }
 
+export function readLegacyWorkspaceValue<T>(
+  storage: LegacyStorageLike | null,
+  key: WorkspaceKey,
+  fallback: () => T
+): T {
+  const entry = readLegacyEntry<T>(storage, key);
+  if (entry === undefined) return fallback();
+  const isArrayKey = key === 'notes' || key === 'proposals' || key === 'batches';
+  if (isArrayKey && !Array.isArray(entry.value)) return fallback();
+  if (!isArrayKey && (typeof entry.value !== 'object' || entry.value === null || Array.isArray(entry.value))) {
+    return fallback();
+  }
+  return entry.value;
+}
+
 export type KeyBackendMode = 'indexeddb' | 'localStorage';
 
 export interface LoadWorkspaceResult {
