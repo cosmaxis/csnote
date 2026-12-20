@@ -1,4 +1,11 @@
-import { bytesToBase64, base64ToBytes, isFips203KeyPair } from './pqVault';
+import {
+  bytesToBase64,
+  base64ToBytes,
+  computeCanonicalNoteDigest,
+  isFips203KeyPair,
+  unsealNoteWithPqVault,
+} from './pqVault';
+import { Note, NoteCategory } from '../types';
 import type { PqKeyPairMeta } from '../types';
 
 /**
@@ -310,4 +317,135 @@ export async function importPqKeyBackup(bundleJson: string, passphrase: string):
   } finally {
     plaintext.fill(0);
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Key import note migration helpers                                          */
+/*                                                                            */
+/* Importing a backup replaces the stored workspace key. Notes that are still */
+/* readable locally but sealed under the retiring key must be re-sealed with  */
+/* the imported key before it is discarded, or their cloud copies become      */
+/* unrecoverable. Locked notes are decrypted with the imported key instead.   */
+/* Because decryption and sealing are async, the live note can change while   */
+/* the work runs; the merge helpers below never roll back a newer snapshot.   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A readable sealed note must be re-sealed before the key it depends on is discarded.
+ * Notes already sealed with the imported key, unsealed notes, and locked notes are excluded.
+ */
+export function noteNeedsResealForKeyImport(note: Note, importedKeyId: string): boolean {
+  return Boolean(
+    note.security.sealed && !note.security.locked && note.security.kemKeyId !== importedKeyId
+  );
+}
+
+function sameNotePlaintext(a: Note, b: Note): boolean {
+  return (
+    a.title === b.title &&
+    a.content === b.content &&
+    a.summary === b.summary &&
+    a.category === b.category &&
+    a.tags.length === b.tags.length &&
+    a.tags.every((tag, i) => tag === b.tags[i])
+  );
+}
+
+function sameNoteEnvelope(a: Note, b: Note): boolean {
+  return (
+    a.security.cipherPayload === b.security.cipherPayload &&
+    a.security.ivBase64 === b.security.ivBase64 &&
+    a.security.kemCiphertext === b.security.kemCiphertext
+  );
+}
+
+/**
+ * Applies a re-sealed envelope onto the live note only when its plaintext and envelope
+ * still match the snapshot the re-seal was computed from. All other fields (syncVersion,
+ * deletedAt, pinned, …) come from the live note so a concurrent update is never rolled back.
+ */
+export function mergeResealedNoteForKeyImport(current: Note, snapshotNote: Note, resealed: Note): Note {
+  if (!sameNotePlaintext(current, snapshotNote) || !sameNoteEnvelope(current, snapshotNote)) {
+    return current;
+  }
+  return { ...current, security: resealed.security, updatedAt: resealed.updatedAt };
+}
+
+export interface RecoveredKeyImportNote {
+  cipherPayload: string;
+  ivBase64: string;
+  kemCiphertext: string;
+  title: string;
+  content: string;
+  summary: string;
+  category: NoteCategory;
+  tags: string[];
+  contentDigest: string;
+}
+
+/**
+ * Decrypts a locked note's envelope with the imported keypair and returns the recovered
+ * plaintext plus the exact envelope it came from. Returns null when the envelope was
+ * sealed under a different key, so the note stays locked.
+ */
+export async function recoverLockedNoteWithImportedKey(
+  note: Note,
+  keyPair: PqKeyPairMeta
+): Promise<RecoveredKeyImportNote | null> {
+  if (!note.security.cipherPayload || !note.security.ivBase64 || !note.security.kemCiphertext) {
+    return null;
+  }
+  try {
+    const clear = await unsealNoteWithPqVault(note.security, keyPair);
+    const category = Object.values(NoteCategory).includes(clear.category as NoteCategory)
+      ? (clear.category as NoteCategory)
+      : NoteCategory.UNCATEGORIZED;
+    const contentDigest = await computeCanonicalNoteDigest({
+      id: note.id,
+      title: clear.title,
+      content: clear.content,
+      summary: clear.summary,
+      category,
+      tags: clear.tags,
+    });
+    return {
+      cipherPayload: note.security.cipherPayload,
+      ivBase64: note.security.ivBase64,
+      kemCiphertext: note.security.kemCiphertext,
+      title: clear.title,
+      content: clear.content,
+      summary: clear.summary,
+      category,
+      tags: clear.tags,
+      contentDigest,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Applies recovered plaintext onto the live note only when it is still locked and still
+ * carries the exact envelope that was decrypted. The plaintext is a pure function of the
+ * envelope ciphertext, so applying it can never roll back content — while syncVersion,
+ * updatedAt, deletedAt, and every other field always come from the live note.
+ */
+export function mergeRecoveredNoteForKeyImport(current: Note, recovery: RecoveredKeyImportNote): Note {
+  if (!current.security.locked) return current;
+  if (
+    current.security.cipherPayload !== recovery.cipherPayload ||
+    current.security.ivBase64 !== recovery.ivBase64 ||
+    current.security.kemCiphertext !== recovery.kemCiphertext
+  ) {
+    return current;
+  }
+  return {
+    ...current,
+    title: recovery.title,
+    content: recovery.content,
+    summary: recovery.summary,
+    category: recovery.category,
+    tags: recovery.tags,
+    security: { ...current.security, locked: undefined, contentDigest: recovery.contentDigest },
+  };
 }

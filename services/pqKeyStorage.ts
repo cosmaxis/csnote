@@ -181,18 +181,12 @@ export function exportWorkspaceKeyBackup(keyPair: PqKeyPairMeta, passphrase: str
 }
 
 /**
- * Decrypts a passphrase-protected backup bundle and atomically installs the
- * recovered keypair into encrypted IndexedDB storage, replacing the keypair
- * identified by `previousKeyId`. The bundle is fully validated before any
- * storage write happens, so a bad passphrase or tampered file leaves the
- * existing workspace key untouched.
+ * Decrypts and validates a passphrase-protected backup bundle without touching
+ * storage. Callers re-seal notes that depend on the retiring key first, then install
+ * the recovered keypair atomically with rotateWorkspaceKeyPair — the same ordering
+ * as a key rotation — so a bad passphrase or tampered file leaves both the stored
+ * key and every sealed note untouched.
  */
-export async function installWorkspaceKeyBackup(
-  bundleJson: string,
-  passphrase: string,
-  previousKeyId: string
-): Promise<PqKeyPairMeta> {
-  const keyPair = await importPqKeyBackup(bundleJson, passphrase);
-  await rotateWorkspaceKeyPair(keyPair, previousKeyId);
-  return keyPair;
+export function decryptWorkspaceKeyBackup(bundleJson: string, passphrase: string): Promise<PqKeyPairMeta> {
+  return importPqKeyBackup(bundleJson, passphrase);
 }

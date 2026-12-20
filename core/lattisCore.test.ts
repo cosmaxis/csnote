@@ -19,9 +19,13 @@ import {
 import {
   exportPqKeyBackup,
   importPqKeyBackup,
+  mergeRecoveredNoteForKeyImport,
+  mergeResealedNoteForKeyImport,
+  noteNeedsResealForKeyImport,
   PQ_KEY_BACKUP_PBKDF2_ITERATIONS,
   PQ_KEY_BACKUP_VERSION,
   PqKeyBackupError,
+  recoverLockedNoteWithImportedKey,
   validateBackupPassphrase,
 } from './pqKeyBackup';
 import { computeWordDiff } from './diffUtils';
@@ -275,6 +279,168 @@ test('PQ key backup refuses weak passphrases and incomplete keypairs at export',
   const incomplete = await exportPqKeyBackup(legacyKeyPair, 'X9!correct-horse-battery-staple').catch((e) => e);
   assert.ok(incomplete instanceof PqKeyBackupError);
   assert.equal(incomplete.code, 'invalid-key');
+});
+
+test('key import re-seals readable notes sealed with the retiring key so cloud copies stay recoverable', async () => {
+  const { decodeSealedNote, parseCloudNote, serializeNoteForCloud } = await import('./noteSync');
+  const deviceKey = await generatePqWorkspaceKeyPair();
+  const backupKey = await generatePqWorkspaceKeyPair();
+  const base = createSeedNotes()[0];
+
+  // A note sealed with this device's own key must migrate before that key is discarded;
+  // notes already sealed with the imported key, unsealed notes, and locked notes must not.
+  const sealedWithDeviceKey = { ...base, security: await sealNoteWithPqVault(base, deviceKey) };
+  assert.equal(noteNeedsResealForKeyImport(sealedWithDeviceKey, backupKey.keyId), true);
+  assert.equal(noteNeedsResealForKeyImport(sealedWithDeviceKey, deviceKey.keyId), false);
+  const sealedWithBackupKey = { ...base, security: await sealNoteWithPqVault(base, backupKey) };
+  assert.equal(noteNeedsResealForKeyImport(sealedWithBackupKey, backupKey.keyId), false);
+  assert.equal(noteNeedsResealForKeyImport({ ...base, security: { sealed: false } }, backupKey.keyId), false);
+  assert.equal(
+    noteNeedsResealForKeyImport(
+      { ...sealedWithDeviceKey, security: { ...sealedWithDeviceKey.security, locked: true } },
+      backupKey.keyId
+    ),
+    false
+  );
+
+  // Without migration the cloud envelope depends on the destroyed device key: a fresh device
+  // importing only the backup key cannot recover the note.
+  const legacyRow = { ...await serializeNoteForCloud(sealedWithDeviceKey, deviceKey), id: base.id };
+  assert.equal(decodeSealedNote(legacyRow.content)?.kemKeyId, deviceKey.keyId);
+  assert.equal((await parseCloudNote(legacyRow, backupKey)).security.locked, true);
+
+  // The migration path: re-seal with the imported key before install, then upload.
+  const resealed = {
+    ...sealedWithDeviceKey,
+    security: await sealNoteWithPqVault(sealedWithDeviceKey, backupKey),
+    updatedAt: sealedWithDeviceKey.updatedAt + 1,
+  };
+  const payload = await serializeNoteForCloud(resealed, backupKey);
+  assert.equal(decodeSealedNote(payload.content)?.kemKeyId, backupKey.keyId);
+  const row = { ...payload, id: base.id };
+  const freshDeviceView = await parseCloudNote(row, backupKey);
+  assert.equal(freshDeviceView.security.locked, undefined);
+  assert.equal(freshDeviceView.content, base.content);
+  assert.equal(freshDeviceView.title, base.title);
+});
+
+test('recoverLockedNoteWithImportedKey decrypts only envelopes the imported key can open', async () => {
+  const backupKey = await generatePqWorkspaceKeyPair();
+  const otherKey = await generatePqWorkspaceKeyPair();
+  const base = createSeedNotes()[0];
+  const security = await sealNoteWithPqVault(base, backupKey);
+  const locked: Note = {
+    ...base,
+    title: 'Locked note',
+    content: '',
+    summary: '',
+    tags: [],
+    security: { ...security, locked: true },
+  };
+
+  const recovery = await recoverLockedNoteWithImportedKey(locked, backupKey);
+  assert.ok(recovery);
+  assert.equal(recovery.title, base.title);
+  assert.equal(recovery.content, base.content);
+  assert.equal(recovery.cipherPayload, security.cipherPayload);
+  assert.equal(recovery.ivBase64, security.ivBase64);
+  assert.equal(recovery.kemCiphertext, security.kemCiphertext);
+  assert.ok(recovery.contentDigest);
+
+  assert.equal(await recoverLockedNoteWithImportedKey(locked, otherKey), null);
+  assert.equal(await recoverLockedNoteWithImportedKey({ ...locked, security: { sealed: true, locked: true } }, backupKey), null);
+});
+
+test('mergeRecoveredNoteForKeyImport applies plaintext without rolling back a newer snapshot', async () => {
+  const backupKey = await generatePqWorkspaceKeyPair();
+  const base = createSeedNotes()[0];
+  const security = await sealNoteWithPqVault(base, backupKey);
+  const lockedSnapshot: Note = {
+    ...base,
+    title: 'Locked note',
+    content: '',
+    summary: '',
+    tags: [],
+    security: { ...security, locked: true },
+  };
+  const recovery = (await recoverLockedNoteWithImportedKey(lockedSnapshot, backupKey))!;
+
+  // Unchanged live note: plaintext is applied and the note unlocks.
+  const merged = mergeRecoveredNoteForKeyImport(lockedSnapshot, recovery);
+  assert.equal(merged.content, base.content);
+  assert.equal(merged.title, base.title);
+  assert.equal(merged.security.locked, undefined);
+  assert.equal(merged.security.contentDigest, recovery.contentDigest);
+
+  // A concurrent websocket update or trash move during async recovery must survive:
+  // the plaintext belongs to the unchanged envelope, so it is still applied, but every
+  // other field (syncVersion, deletedAt, pinned, updatedAt) comes from the live note.
+  const concurrent: Note = {
+    ...lockedSnapshot,
+    pinned: true,
+    deletedAt: 1_900_000_000_000,
+    updatedAt: lockedSnapshot.updatedAt + 5000,
+    syncVersion: 7,
+  };
+  const mergedLive = mergeRecoveredNoteForKeyImport(concurrent, recovery);
+  assert.equal(mergedLive.content, base.content);
+  assert.equal(mergedLive.pinned, true);
+  assert.equal(mergedLive.deletedAt, 1_900_000_000_000);
+  assert.equal(mergedLive.updatedAt, concurrent.updatedAt);
+  assert.equal(mergedLive.syncVersion, 7);
+
+  // A live note whose envelope changed (re-sealed or replaced by a newer websocket update)
+  // must be kept as-is: the recovered plaintext belongs to a different ciphertext.
+  const resealedLive: Note = {
+    ...lockedSnapshot,
+    security: {
+      ...await sealNoteWithPqVault(base, backupKey),
+      locked: true,
+    },
+  };
+  assert.equal(mergeRecoveredNoteForKeyImport(resealedLive, recovery), resealedLive);
+
+  // A live note that is no longer locked is never overwritten.
+  const unlockedLive: Note = { ...base, security: { ...security } };
+  assert.equal(mergeRecoveredNoteForKeyImport(unlockedLive, recovery), unlockedLive);
+});
+
+test('mergeResealedNoteForKeyImport never rolls back concurrent edits during key import', async () => {
+  const deviceKey = await generatePqWorkspaceKeyPair();
+  const backupKey = await generatePqWorkspaceKeyPair();
+  const base = createSeedNotes()[0];
+  const snapshotNote: Note = { ...base, security: await sealNoteWithPqVault(base, deviceKey) };
+  const resealed: Note = {
+    ...snapshotNote,
+    security: await sealNoteWithPqVault(snapshotNote, backupKey),
+    updatedAt: snapshotNote.updatedAt + 1,
+  };
+
+  // Unchanged live note: the new envelope is applied and metadata is preserved.
+  const merged = mergeResealedNoteForKeyImport(snapshotNote, snapshotNote, resealed);
+  assert.equal(merged.security.kemKeyId, backupKey.keyId);
+  assert.equal(merged.security.cipherPayload, resealed.security.cipherPayload);
+  assert.equal(merged.updatedAt, resealed.updatedAt);
+  assert.equal(merged.content, base.content);
+
+  // Metadata-only concurrent change (pin, sync version): envelope migrates, metadata survives.
+  const pinRaced: Note = { ...snapshotNote, pinned: !snapshotNote.pinned, syncVersion: 11 };
+  const mergedPin = mergeResealedNoteForKeyImport(pinRaced, snapshotNote, resealed);
+  assert.equal(mergedPin.security.kemKeyId, backupKey.keyId);
+  assert.equal(mergedPin.pinned, pinRaced.pinned);
+  assert.equal(mergedPin.syncVersion, 11);
+
+  // Concurrent content edit: the re-sealed ciphertext encrypts stale plaintext, so the live
+  // note wins unchanged; the edit's own sync re-seals it on upload.
+  const editRaced: Note = { ...snapshotNote, content: 'edited during import', updatedAt: snapshotNote.updatedAt + 2 };
+  assert.equal(mergeResealedNoteForKeyImport(editRaced, snapshotNote, resealed), editRaced);
+
+  // Concurrent re-seal or envelope replacement: the live note wins unchanged.
+  const envelopeRaced: Note = {
+    ...snapshotNote,
+    security: await sealNoteWithPqVault(snapshotNote, backupKey),
+  };
+  assert.equal(mergeResealedNoteForKeyImport(envelopeRaced, snapshotNote, resealed), envelopeRaced);
 });
 
 test('computeWordDiff accurately detects grammar edits', () => {

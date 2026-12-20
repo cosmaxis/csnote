@@ -39,12 +39,17 @@ import {
 import { LattisSearchEngine } from './core/lattisSearch';
 import {
   buildStarknetMerkleBatch,
-  computeCanonicalNoteDigest,
   generatePqWorkspaceKeyPair,
   sealNoteWithPqVault,
-  unsealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
 } from './core/pqVault';
+import {
+  mergeRecoveredNoteForKeyImport,
+  mergeResealedNoteForKeyImport,
+  noteNeedsResealForKeyImport,
+  recoverLockedNoteWithImportedKey,
+  RecoveredKeyImportNote,
+} from './core/pqKeyBackup';
 import {
   buildConflictCopyNote,
   createReconnectNoteDownload,
@@ -64,8 +69,8 @@ import {
 } from './core/syncOutbox';
 import { TRASH_RETENTION_MS } from './core/trashRetention';
 import {
+  decryptWorkspaceKeyBackup,
   exportWorkspaceKeyBackup,
-  installWorkspaceKeyBackup,
   loadWorkspaceKeyPair,
   rotateWorkspaceKeyPair,
   subscribeToWorkspaceKeyChanges,
@@ -2490,42 +2495,53 @@ function LattisWorkspaceApp() {
   const handleImportKeyBackup = useCallback(
     async (bundleJson: string, passphrase: string) => {
       if (!keyPair) throw new Error('The workspace key is unavailable.');
-      const imported = await installWorkspaceKeyBackup(bundleJson, passphrase, keyPair.keyId);
-      // The original key is present again: re-decrypt notes that arrived locked from other devices.
-      const lockedNotes = notesRef.current.filter(
-        (n) => n.security.locked && n.security.sealed && n.security.cipherPayload
-      );
-      const recovered = new Map<string, Note>();
-      for (const note of lockedNotes) {
-        try {
-          const clear = await unsealNoteWithPqVault(note.security, imported);
-          const decrypted: Note = {
+      const imported = await decryptWorkspaceKeyBackup(bundleJson, passphrase);
+
+      // Mirror the key-rotation model before the retiring key is discarded: every readable
+      // note still sealed under a different key is re-sealed with the imported key and
+      // re-uploaded, or its cloud copy becomes unrecoverable once the old key is gone.
+      const snapshot = notesRef.current;
+      const resealedAt = Date.now();
+      const rewrapped = new Map<string, { snapshotNote: Note; resealed: Note }>();
+      for (const note of snapshot) {
+        if (!noteNeedsResealForKeyImport(note, imported.keyId)) continue;
+        rewrapped.set(note.id, {
+          snapshotNote: note,
+          resealed: {
             ...note,
-            title: clear.title,
-            content: clear.content,
-            summary: clear.summary,
-            tags: clear.tags,
-            category: Object.values(NoteCategory).includes(clear.category as NoteCategory)
-              ? (clear.category as NoteCategory)
-              : NoteCategory.UNCATEGORIZED,
-            security: { ...note.security, locked: undefined },
-          };
-          decrypted.security = {
-            ...decrypted.security,
-            contentDigest: await computeCanonicalNoteDigest(decrypted),
-          };
-          recovered.set(note.id, decrypted);
-        } catch {
-          // Sealed under a different key than the imported backup; stays locked.
-        }
+            security: await sealNoteWithPqVault(note, imported),
+            updatedAt: resealedAt,
+          },
+        });
       }
-      if (recovered.size > 0) {
-        setNotes((prev) => prev.map((n) => recovered.get(n.id) ?? n));
+
+      // The original key is present again: re-decrypt notes that arrived locked from other devices.
+      const recovered = new Map<string, RecoveredKeyImportNote>();
+      for (const note of snapshot) {
+        if (!(note.security.locked && note.security.sealed && note.security.cipherPayload)) continue;
+        const recovery = await recoverLockedNoteWithImportedKey(note, imported);
+        if (recovery) recovered.set(note.id, recovery);
       }
+
+      await rotateWorkspaceKeyPair(imported, keyPair.keyId);
+
+      setNotes((prev) =>
+        prev.map((n) => {
+          const hit = recovered.get(n.id);
+          if (hit) {
+            const merged = mergeRecoveredNoteForKeyImport(n, hit);
+            if (merged !== n) return merged;
+          }
+          const rw = rewrapped.get(n.id);
+          if (rw) return mergeResealedNoteForKeyImport(n, rw.snapshotNote, rw.resealed);
+          return n;
+        })
+      );
       setKeyPair(imported);
+      rewrapped.forEach(({ resealed }) => scheduleCloudNoteSync(resealed, imported));
       return { keyId: imported.keyId, recoveredCount: recovered.size };
     },
-    [keyPair]
+    [keyPair, scheduleCloudNoteSync]
   );
 
   const handleConnectSepoliaWallet = async () => {
