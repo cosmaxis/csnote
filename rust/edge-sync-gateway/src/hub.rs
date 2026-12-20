@@ -178,6 +178,24 @@ pub struct Hub {
     inner: Arc<HubInner>,
 }
 
+/// Reservation for one pending (unauthenticated) connection slot, acquired BEFORE the
+/// transport upgrade is accepted so concurrent upgrades cannot race past the cap.
+/// Released on drop: at authentication success, at session end, or when a failed
+/// upgrade response is dropped without ever spawning a session.
+pub struct PendingPermit {
+    inner: Arc<HubInner>,
+}
+
+impl Drop for PendingPermit {
+    fn drop(&mut self) {
+        self.inner.pending.fetch_sub(1, Ordering::AcqRel);
+        self.inner
+            .metrics
+            .pending_connections
+            .set(self.inner.pending.load(Ordering::Acquire) as i64);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HubStats {
     pub active_rooms: usize,
@@ -223,6 +241,34 @@ impl Hub {
 
     pub fn pending_count(&self) -> usize {
         self.inner.pending.load(Ordering::Acquire)
+    }
+
+    /// Atomically reserve one pending-connection slot; `None` when the cap is reached.
+    /// Compare-and-swap because any number of upgrade handlers race here.
+    pub fn try_reserve_pending(&self) -> Option<PendingPermit> {
+        let mut current = self.inner.pending.load(Ordering::Acquire);
+        loop {
+            if current >= self.inner.config.max_pending_connections {
+                return None;
+            }
+            match self.inner.pending.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    self.inner
+                        .metrics
+                        .pending_connections
+                        .set((current + 1) as i64);
+                    return Some(PendingPermit {
+                        inner: self.inner.clone(),
+                    });
+                }
+                Err(actual) => current = actual,
+            }
+        }
     }
 
     pub fn bus_kind(&self) -> &'static str {
@@ -330,34 +376,51 @@ impl Hub {
 
     /// Receive loop for the cross-replica bus: everything published by other replicas is
     /// fanned out locally. A replica never re-delivers its own messages, so ingest events
-    /// cannot loop.
+    /// cannot loop. Subscribe failures and stream endings are retried with backoff: a
+    /// temporary bus outage must not permanently silence this replica.
     pub fn spawn_bus_relay(&self) -> Option<tokio::task::JoinHandle<()>> {
         let bus = self.inner.bus.clone()?;
         let hub = self.clone();
         Some(tokio::spawn(async move {
             use futures_util::StreamExt;
-            let mut stream = match bus.subscribe().await {
-                Ok(stream) => stream,
-                Err(err) => {
-                    tracing::error!(error = %err, "fan-out bus subscribe failed; cross-replica relay is down");
-                    return;
+            let mut backoff = Duration::from_secs(1);
+            loop {
+                let mut stream = match bus.subscribe().await {
+                    Ok(stream) => stream,
+                    Err(err) => {
+                        tracing::error!(
+                            error = %err,
+                            retry_in_secs = backoff.as_secs(),
+                            "fan-out bus subscribe failed; retrying"
+                        );
+                        tokio::time::sleep(backoff).await;
+                        backoff = (backoff * 2).min(Duration::from_secs(30));
+                        continue;
+                    }
+                };
+                backoff = Duration::from_secs(1);
+                while let Some(msg) = stream.next().await {
+                    if msg.instance_id == hub.inner.instance_id {
+                        continue;
+                    }
+                    hub.inner
+                        .metrics
+                        .bus_messages
+                        .with_label_values(&["received", bus.kind_label()])
+                        .inc();
+                    hub.inner
+                        .metrics
+                        .fanout_events
+                        .with_label_values(&[event_kind_label(msg.event.kind), "bus"])
+                        .inc();
+                    hub.fanout_local(&msg.uid, &msg.event, Instant::now());
                 }
-            };
-            while let Some(msg) = stream.next().await {
-                if msg.instance_id == hub.inner.instance_id {
-                    continue;
-                }
-                hub.inner
-                    .metrics
-                    .bus_messages
-                    .with_label_values(&["received", bus.kind_label()])
-                    .inc();
-                hub.inner
-                    .metrics
-                    .fanout_events
-                    .with_label_values(&[event_kind_label(msg.event.kind), "bus"])
-                    .inc();
-                hub.fanout_local(&msg.uid, &msg.event, Instant::now());
+                tracing::warn!(
+                    retry_in_secs = backoff.as_secs(),
+                    "fan-out bus subscription stream ended; resubscribing"
+                );
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(30));
             }
         }))
     }
@@ -393,16 +456,22 @@ struct Membership {
 /// - malformed JSON pre-auth closes 4003, post-auth it is ignored;
 /// - text frames beyond the size cap close 1009;
 /// - heartbeat sweeps terminate connections silent for a whole interval.
-pub async fn run_session<R: TransportReader, W: TransportWriter + 'static>(hub: Hub, mut reader: R, mut writer: W) {
+pub async fn run_session<R: TransportReader, W: TransportWriter + 'static>(
+    hub: Hub,
+    mut reader: R,
+    mut writer: W,
+    pending_permit: PendingPermit,
+) {
     let inner = &hub.inner;
     let metrics = &inner.metrics;
+
+    // The pending slot was reserved before the upgrade was accepted; it is released at
+    // authentication success or, for never-authenticated sockets, when this session ends.
+    let mut pending_permit = Some(pending_permit);
 
     let session_id = inner.next_session_id.fetch_add(1, Ordering::Relaxed);
     let control = Arc::new(ControlHandle::new());
     inner.sessions.lock().unwrap().insert(session_id, control.clone());
-    inner.pending.fetch_add(1, Ordering::AcqRel);
-    metrics.pending_connections.set(inner.pending.load(Ordering::Acquire) as i64);
-    let mut pending_counted = true;
 
     let (queue, mut out_rx) = OutboundQueue::new(inner.config.max_buffered_bytes);
 
@@ -607,9 +676,8 @@ pub async fn run_session<R: TransportReader, W: TransportWriter + 'static>(hub: 
                             close_with!(CLOSE_TOO_MANY_CONNECTIONS, REASON_TOO_MANY_CONNECTIONS);
                         };
 
-                        inner.pending.fetch_sub(1, Ordering::AcqRel);
-                        pending_counted = false;
-                        metrics.pending_connections.set(inner.pending.load(Ordering::Acquire) as i64);
+                        // Authenticated: no longer pending, release the slot.
+                        drop(pending_permit.take());
 
                         membership = Some(Membership {
                             uid: identity.uid.clone(),
@@ -680,10 +748,9 @@ pub async fn run_session<R: TransportReader, W: TransportWriter + 'static>(hub: 
     writer_task.abort();
 
     // ---- cleanup ----
-    if pending_counted {
-        inner.pending.fetch_sub(1, Ordering::AcqRel);
-        metrics.pending_connections.set(inner.pending.load(Ordering::Acquire) as i64);
-    }
+    // A socket that never authenticated still holds its pending permit; dropping it here
+    // releases the slot. (Authentication success already released it explicitly.)
+    drop(pending_permit);
     inner.sessions.lock().unwrap().remove(&session_id);
     if let Some(member) = membership {
         let remaining = {

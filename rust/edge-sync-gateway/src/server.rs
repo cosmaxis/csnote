@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::hub::{Hub, run_session};
-use crate::protocol::{WireEvent, now_ms};
+use crate::protocol::{MAX_CLIENT_MESSAGE_BYTES, WireEvent, now_ms};
 use crate::transport::split_websocket;
 
 #[derive(Clone)]
@@ -44,23 +44,33 @@ pub fn build_internal_router(state: AppState) -> Router {
 
 async fn ws_sync_handler(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
     // Unauthenticated sockets are bounded: beyond the pending cap the upgrade is refused,
-    // mirroring the 503 + Retry-After answer of the TypeScript hub.
-    if state.hub.pending_count() >= state.hub.config().max_pending_connections {
+    // mirroring the 503 + Retry-After answer of the TypeScript hub. The slot is reserved
+    // atomically BEFORE accepting — a bare count check would let concurrent upgrades all
+    // observe available capacity and overshoot the cap. If the upgrade never completes,
+    // the response (and the permit inside it) is dropped and the slot is released.
+    let Some(permit) = state.hub.try_reserve_pending() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::RETRY_AFTER, "5")],
             "too many unauthenticated connections",
         )
             .into_response();
-    }
-    ws.on_upgrade(move |socket| {
-        let hub = state.hub.clone();
-        async move {
-            let (reader, writer) = split_websocket(socket);
-            run_session(hub, reader, writer).await;
-        }
-    })
-    .into_response()
+    };
+    ws
+        // Transport-level input bounds, mirroring maxPayload in the TypeScript hub:
+        // oversized input is rejected before reassembly allocates for it, which covers
+        // binary messages too — the application-level check only sees complete text
+        // messages after allocation.
+        .max_message_size(MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| {
+            let hub = state.hub.clone();
+            async move {
+                let (reader, writer) = split_websocket(socket);
+                run_session(hub, reader, writer, permit).await;
+            }
+        })
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]

@@ -76,8 +76,9 @@ async fn stalled_consumer_is_terminated_once_over_budget() {
 
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let session_hub = hub.clone();
+    let session_permit = hub.try_reserve_pending().expect("pending slot");
     let session = tokio::spawn(async move {
-        run_session(session_hub, ChannelReader { rx }, StalledWriter).await;
+        run_session(session_hub, ChannelReader { rx }, StalledWriter, session_permit).await;
     });
 
     tx.send(InboundFrame::Text(
@@ -166,8 +167,9 @@ async fn draining_consumer_is_never_terminated() {
 
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let session_hub = hub.clone();
+    let session_permit = hub.try_reserve_pending().expect("pending slot");
     let session = tokio::spawn(async move {
-        run_session(session_hub, ChannelReader { rx }, DrainingWriter).await;
+        run_session(session_hub, ChannelReader { rx }, DrainingWriter, session_permit).await;
     });
 
     tx.send(InboundFrame::Text(

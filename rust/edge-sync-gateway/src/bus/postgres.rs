@@ -60,6 +60,7 @@ pub struct PgBus {
     pool: PgPool,
     instance_id: String,
     retention: Duration,
+    sweep_interval: Duration,
 }
 
 impl PgBus {
@@ -82,13 +83,34 @@ impl PgBus {
             pool,
             instance_id: instance_id.to_string(),
             retention,
+            sweep_interval: JANITOR_INTERVAL,
         };
         bus.ensure_schema().await?;
         Ok(bus)
     }
 
-    /// Idempotent schema setup; safe to run on every replica boot.
+    /// Override the janitor/catch-up sweep interval. Operators never need this; it exists
+    /// so integration tests can exercise the catch-up scan without waiting out the
+    /// production cadence.
+    pub fn with_sweep_interval(mut self, interval: Duration) -> Self {
+        self.sweep_interval = interval;
+        self
+    }
+
+    /// Idempotent schema setup; safe to run on every replica boot. Replicas booting
+    /// concurrently would otherwise race the `IF NOT EXISTS` DDL — PostgreSQL does not
+    /// make concurrent same-name creation atomic — so the whole setup is serialized
+    /// through a transaction-scoped advisory lock.
     pub async fn ensure_schema(&self) -> Result<(), BusError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| BusError::Unavailable(format!("schema transaction: {e}")))?;
+        sqlx::query("SELECT pg_advisory_xact_lock(862315777)")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| BusError::Unavailable(format!("schema advisory lock: {e}")))?;
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS lattis_sync_fanout_events (
                 id BIGSERIAL PRIMARY KEY,
@@ -98,15 +120,18 @@ impl PgBus {
                 created_at TIMESTAMP NOT NULL
             )",
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| BusError::Unavailable(format!("create outbox table: {e}")))?;
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS lattis_sync_fanout_events_created_at_idx ON lattis_sync_fanout_events (created_at)",
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| BusError::Unavailable(format!("create outbox index: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| BusError::Unavailable(format!("schema commit: {e}")))?;
         Ok(())
     }
 
@@ -128,37 +153,48 @@ impl PgBus {
         }
     }
 
-    /// Fetch un-consumed rows newer than the retention window with id above the high-water
-    /// mark. Guards against notifications lost during a reconnect gap.
-    async fn sweep(&self, tx: &mpsc::Sender<BusMessage>, high_water: &mut i64) {
+    /// Catch-up scan over rows newer than the retention window, paginating batches of
+    /// 500 until the backlog is drained. Only scan progress advances the watermark —
+    /// never live notification ids: a notification ahead of the scan position says
+    /// nothing about the rows in between, and letting it jump the watermark forward
+    /// would strand that backlog permanently.
+    async fn sweep(&self, tx: &mpsc::Sender<BusMessage>, state: &mut DeliveryState) {
         let cutoff = sqlx::types::chrono::Utc::now().naive_utc() - self.retention;
-        let rows = match sqlx::query(
-            "SELECT id, instance_id, uid, event FROM lattis_sync_fanout_events WHERE created_at >= $1 AND id > $2 ORDER BY id ASC LIMIT 500",
-        )
-        .bind(cutoff)
-        .bind(*high_water)
-        .fetch_all(&self.pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(err) => {
-                tracing::warn!(error = %err, "fan-out catch-up sweep failed");
-                return;
-            }
-        };
-        for row in rows {
-            let id: i64 = row.get("id");
-            *high_water = (*high_water).max(id);
-            let instance_id: String = row.get("instance_id");
-            if instance_id == self.instance_id {
-                continue;
-            }
-            if let Some(msg) = row_to_message(&row) {
-                if tx.send(msg).await.is_err() {
-                    return; // gateway is shutting down
+        loop {
+            let rows = match sqlx::query(
+                "SELECT id, instance_id, uid, event FROM lattis_sync_fanout_events WHERE created_at >= $1 AND id > $2 ORDER BY id ASC LIMIT 500",
+            )
+            .bind(cutoff)
+            .bind(state.scan_watermark)
+            .fetch_all(&self.pool)
+            .await
+            {
+                Ok(rows) => rows,
+                Err(err) => {
+                    tracing::warn!(error = %err, "fan-out catch-up sweep failed");
+                    return;
+                }
+            };
+            let batch_len = rows.len();
+            for row in rows {
+                let id: i64 = row.get("id");
+                state.scan_watermark = state.scan_watermark.max(id);
+                let instance_id: String = row.get("instance_id");
+                if instance_id == self.instance_id || state.delivered.contains(&id) {
+                    continue;
+                }
+                if let Some(msg) = row_to_message(&row) {
+                    if tx.send(msg).await.is_err() {
+                        return; // gateway is shutting down
+                    }
+                    state.mark_delivered(id);
                 }
             }
+            if batch_len < 500 {
+                break; // caught up: the tail batch is never full
+            }
         }
+        state.prune();
     }
 
     async fn fetch_event(&self, id: i64) -> Option<BusMessage> {
@@ -181,7 +217,7 @@ impl PgBus {
     /// sweeps after every reconnect so notifications lost in the gap are still delivered.
     async fn pump(self, tx: mpsc::Sender<BusMessage>) {
         let mut backoff = Duration::from_secs(1);
-        let mut high_water: i64 = 0;
+        let mut state = DeliveryState::default();
         loop {
             let mut listener = match PgListener::connect_with(&self.pool).await {
                 Ok(listener) => listener,
@@ -199,10 +235,10 @@ impl PgBus {
                 continue;
             }
             backoff = Duration::from_secs(1);
-            self.sweep(&tx, &mut high_water).await;
+            self.sweep(&tx, &mut state).await;
             self.janitor_sweep().await;
 
-            let mut janitor = tokio::time::interval(JANITOR_INTERVAL);
+            let mut janitor = tokio::time::interval(self.sweep_interval);
             janitor.tick().await; // first tick fires immediately; skip it
             loop {
                 tokio::select! {
@@ -220,11 +256,16 @@ impl PgBus {
                                 if reference.instance_id == self.instance_id {
                                     continue; // never re-deliver our own events
                                 }
-                                high_water = high_water.max(reference.event_id);
+                                if state.delivered.contains(&reference.event_id) {
+                                    continue; // already delivered by a catch-up scan
+                                }
                                 if let Some(msg) = self.fetch_event(reference.event_id).await {
                                     if tx.send(msg).await.is_err() {
                                         return; // gateway is shutting down
                                     }
+                                    // Marked only after delivery: a failed fetch leaves the
+                                    // row eligible for the next catch-up scan.
+                                    state.mark_delivered(reference.event_id);
                                 }
                             }
                             Ok(None) => {
@@ -241,13 +282,40 @@ impl PgBus {
                     }
                     _ = janitor.tick() => {
                         self.janitor_sweep().await;
-                        self.sweep(&tx, &mut high_water).await;
+                        self.sweep(&tx, &mut state).await;
                     }
                 }
             }
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(Duration::from_secs(30));
         }
+    }
+}
+
+/// Pump-side delivery state. The scan watermark and live-notification bookkeeping are
+/// deliberately separate: scans advance `scan_watermark`, and `delivered` dedupes rows
+/// across the live path and the catch-up scan either direction (a row inside the scan
+/// window can legitimately surface on both).
+#[derive(Default)]
+struct DeliveryState {
+    scan_watermark: i64,
+    delivered: std::collections::BTreeSet<i64>,
+}
+
+impl DeliveryState {
+    fn mark_delivered(&mut self, id: i64) {
+        self.delivered.insert(id);
+        // Bounded memory: an unpruned flood worst-cases into rare duplicates (tolerable),
+        // never into lost events.
+        while self.delivered.len() > 16_384 {
+            self.delivered.pop_first();
+        }
+    }
+
+    /// Ids at or below the scan watermark can never be scanned again; forget them.
+    fn prune(&mut self) {
+        let watermark = self.scan_watermark;
+        self.delivered.retain(|id| *id > watermark);
     }
 }
 

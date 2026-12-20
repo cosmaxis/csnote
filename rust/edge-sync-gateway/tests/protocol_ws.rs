@@ -209,25 +209,201 @@ async fn pending_cap_refuses_upgrade_with_503() {
     drop(pending_sockets);
 }
 
+/// Deterministic regression test for the atomic reservation primitive: hundreds of
+/// racing reservations on a cap-8 hub must yield exactly 8 permits — never more — and
+/// dropping them must release the slots. Unlike the loopback burst test below, this one
+/// does not depend on network scheduling luck.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pending_reservation_is_atomic_under_contention() {
+    use lattis_sync_gateway::hub::Hub;
+    use lattis_sync_gateway::metrics::Metrics;
+    let mut config = HubConfig::default();
+    config.max_pending_connections = 8;
+    let hub = Hub::new(config, std::sync::Arc::new(FakeVerifier::default()), None, Metrics::new(), "test".to_string());
+
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(200));
+    let mut tasks = Vec::new();
+    for _ in 0..200 {
+        let hub = hub.clone();
+        let barrier = barrier.clone();
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            hub.try_reserve_pending()
+        }));
+    }
+    let mut permits = Vec::new();
+    for task in tasks {
+        if let Some(permit) = task.await.unwrap() {
+            permits.push(permit);
+        }
+    }
+    assert_eq!(permits.len(), 8, "exactly the cap's worth of permits may be granted, got {}", permits.len());
+    assert_eq!(hub.pending_count(), 8);
+    drop(permits);
+    assert_eq!(hub.pending_count(), 0, "dropped permits must release their slots");
+}
+
+/// Regression test for the non-atomic pending-cap check: a burst of concurrent upgrades
+/// must never exceed `max_pending_connections`, no matter how the races interleave. The
+/// clients never authenticate, so no slot is released mid-burst and the outcome is
+/// deterministic: at most `cap` upgrades succeed, the rest are refused with HTTP 503.
+/// Multi-threaded so the upgrade handlers really do race instead of interleaving
+/// cooperatively on one worker.
+///
+/// Note: the original race window (upgrade accepted, slot claimed only when the session
+/// task first polls) is microseconds wide and does not reproduce reliably over loopback;
+/// this test guards the end-to-end contract, while `pending_reservation_is_atomic_under_contention`
+/// covers the primitive deterministically.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_upgrade_burst_never_exceeds_pending_cap() {
+    const CAP: usize = 8;
+    const BURST: usize = 40;
+    let verifier = std::sync::Arc::new(FakeVerifier::default());
+    let server = TestServer::spawn(
+        config_with(|c| {
+            c.max_pending_connections = CAP;
+            c.auth_timeout = Duration::from_secs(30); // nobody authenticates; slots stay held
+        }),
+        verifier,
+        None,
+        None,
+        "test-instance",
+    )
+    .await;
+
+    // Sample the pending count for the whole duration of the burst: it must never
+    // exceed the cap at any instant.
+    let hub = server.hub.clone();
+    let sampler = tokio::spawn(async move {
+        let mut violations = 0usize;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if hub.pending_count() > CAP {
+                violations += 1;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        violations
+    });
+
+    // A barrier lines up the whole burst so the upgrade handlers collide as tightly
+    // as possible.
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(BURST));
+    let mut tasks = Vec::new();
+    for _ in 0..BURST {
+        let url = server.ws_url.clone();
+        let barrier = barrier.clone();
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            tokio_tungstenite::connect_async(&url).await
+        }));
+    }
+    let mut upgraded = Vec::new();
+    let mut refused = 0usize;
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok((ws, _response)) => upgraded.push(ws),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status().as_u16(), 503, "refusals must be 503");
+                refused += 1;
+            }
+            Err(other) => panic!("unexpected upgrade failure: {other}"),
+        }
+    }
+
+    assert!(
+        upgraded.len() <= CAP,
+        "{} upgrades succeeded with a pending cap of {CAP}: the reservation is not atomic",
+        upgraded.len()
+    );
+    assert!(
+        upgraded.len() + refused == BURST,
+        "every burst connection either upgrades or is refused"
+    );
+    assert!(
+        refused >= BURST - CAP,
+        "with slots never released, at least {} connections must be refused (got {refused})",
+        BURST - CAP
+    );
+    let violations = sampler.await.unwrap();
+    assert_eq!(violations, 0, "pending count exceeded the cap during the burst");
+    drop(upgraded);
+}
+
+// Oversized input is rejected at the transport layer before the message is ever
+// assembled, mirroring the TypeScript hub (`maxPayload` + `ws.terminate()`): no close
+// frame, the connection simply dies. This is what bounds memory usage — a post-assembly
+// size check would already have allocated the hostile payload.
 #[tokio::test]
-async fn oversized_frame_closes_1009() {
+async fn oversized_frame_terminates_the_connection() {
     let (server, _verifier) = TestServer::spawn_default(None).await;
     let (mut ws, _ready) = connect_authed(&server, "alice", Some("dev-a")).await;
     let oversized = "x".repeat(20 * 1024); // the cap is 16 KiB
     send_text(&mut ws, &oversized).await;
-    let (code, reason) = expect_close(&mut ws, Duration::from_secs(2)).await;
-    assert_eq!(code, 1009);
-    assert_eq!(reason, "Message too large");
+    let (code, _reason) = expect_close(&mut ws, Duration::from_secs(2)).await;
+    assert_eq!(code, 1006, "oversized input must end the connection without a close frame");
+
+    // The gateway itself is unaffected: the next client connects and authenticates fine.
+    let (mut ws2, _r) = connect_authed(&server, "alice", Some("dev-b")).await;
+    send_json(&mut ws2, json!({ "type": "ping" })).await;
+    let pong = recv_json(&mut ws2, Duration::from_secs(2)).await.expect("pong after oversize kill");
+    assert_eq!(pong["type"], "pong");
 }
 
 #[tokio::test]
-async fn oversized_frame_preauth_closes_1009() {
+async fn oversized_frame_preauth_terminates_the_connection() {
     let (server, _verifier) = TestServer::spawn_default(None).await;
     let mut ws = ws_connect(&server.ws_url).await;
     let oversized = format!("{{\"type\":\"ping\",\"pad\":\"{}\"}}", "x".repeat(20 * 1024));
     send_text(&mut ws, &oversized).await;
     let (code, _reason) = expect_close(&mut ws, Duration::from_secs(2)).await;
-    assert_eq!(code, 1009);
+    assert_eq!(code, 1006, "oversized input must end the connection without a close frame");
+}
+
+/// Binary frames bypass the protocol-level JSON handling entirely, so only the transport
+/// cap can stop an oversized binary payload. This is the regression test for the review
+/// finding that binary messages could allocate unboundedly.
+#[tokio::test]
+async fn oversized_binary_frame_terminates_the_connection() {
+    let (server, _verifier) = TestServer::spawn_default(None).await;
+    let (mut ws, _ready) = connect_authed(&server, "alice", Some("dev-a")).await;
+    ws.send(tokio_tungstenite::tungstenite::Message::Binary(vec![0u8; 20 * 1024].into()))
+        .await
+        .expect("send oversized binary frame");
+    let (code, _reason) = expect_close(&mut ws, Duration::from_secs(2)).await;
+    assert_eq!(code, 1006, "oversized binary input must end the connection");
+
+    // A small binary frame, by contrast, is simply ignored (protocol behavior) and the
+    // connection survives.
+    let (mut ws2, _r) = connect_authed(&server, "alice", Some("dev-b")).await;
+    ws2.send(tokio_tungstenite::tungstenite::Message::Binary(vec![1u8; 128].into()))
+        .await
+        .expect("send small binary frame");
+    send_json(&mut ws2, json!({ "type": "ping" })).await;
+    let pong = recv_json(&mut ws2, Duration::from_secs(2)).await.expect("pong after small binary");
+    assert_eq!(pong["type"], "pong");
+}
+
+/// A message exactly at the 16 KiB cap must pass: the limit is exclusive, so legitimate
+/// maximum-size traffic is never killed.
+#[tokio::test]
+async fn message_at_exact_size_cap_is_accepted() {
+    let (server, _verifier) = TestServer::spawn_default(None).await;
+    let (mut ws, _ready) = connect_authed(&server, "alice", Some("dev-a")).await;
+    let prefix = "{\"type\":\"ping\",\"pad\":\"";
+    let suffix = "\"}";
+    let padding = 16 * 1024 - prefix.len() - suffix.len();
+    let exact = format!("{prefix}{}{suffix}", "x".repeat(padding));
+    assert_eq!(exact.len(), 16 * 1024);
+    send_text(&mut ws, &exact).await;
+    let pong = recv_json(&mut ws, Duration::from_secs(2)).await.expect("pong for cap-sized ping");
+    assert_eq!(pong["type"], "pong");
+
+    // One byte beyond the cap dies.
+    let oversized = format!("{prefix}{}{suffix}", "x".repeat(padding + 1));
+    send_text(&mut ws, &oversized).await;
+    let (code, _reason) = expect_close(&mut ws, Duration::from_secs(2)).await;
+    assert_eq!(code, 1006);
 }
 
 #[tokio::test]

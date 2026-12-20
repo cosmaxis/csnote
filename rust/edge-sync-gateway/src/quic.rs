@@ -104,10 +104,17 @@ pub async fn run_quic_endpoint(
                     Ok((send, recv)) => {
                         let hub = hub.clone();
                         tokio::spawn(async move {
+                            // Unauthenticated streams are bounded like the HTTP upgrade path:
+                            // refuse when the pending cap is reached (there is no 503 to send,
+                            // so the stream is simply dropped).
+                            let Some(permit) = hub.try_reserve_pending() else {
+                                return;
+                            };
                             run_session(
                                 hub,
-                                QuicReader { inner: recv },
+                                QuicReader::new(recv),
                                 QuicWriter { inner: send },
+                                permit,
                             )
                             .await;
                         });
@@ -120,27 +127,70 @@ pub async fn run_quic_endpoint(
     Ok(())
 }
 
+/// Frame-parsing state that survives cancelled reads. `next_inbound` is polled inside
+/// `tokio::select!`, where losing branches are dropped mid-poll: with a naive read_exact
+/// chain, bytes already consumed from the stream would be lost and framing corrupted
+/// permanently. All progress therefore lives in the reader itself, so a cancelled poll
+/// simply resumes where it stopped.
+enum FrameParse {
+    Length { buf: [u8; 4], filled: usize },
+    Payload { buf: Vec<u8>, filled: usize },
+}
+
 pub struct QuicReader {
     inner: RecvStream,
+    parse: Option<FrameParse>,
+}
+
+impl QuicReader {
+    pub fn new(inner: RecvStream) -> Self {
+        Self { inner, parse: None }
+    }
 }
 
 impl TransportReader for QuicReader {
-    async fn next_inbound(&mut self) -> Option<InboundFrame> {
-        let mut len_buf = [0u8; 4];
-        if self.inner.read_exact(&mut len_buf).await.is_err() {
-            return None;
-        }
-        let len = u32::from_be_bytes(len_buf) as usize;
-        if len > MAX_QUIC_FRAME_BYTES {
-            return None;
-        }
-        let mut buf = vec![0u8; len];
-        if self.inner.read_exact(&mut buf).await.is_err() {
-            return None;
-        }
-        match String::from_utf8(buf) {
-            Ok(text) => Some(InboundFrame::Text(text)),
-            Err(_) => Some(InboundFrame::Binary),
+    fn next_inbound(&mut self) -> impl std::future::Future<Output = Option<InboundFrame>> + Send {
+        async move {
+            loop {
+                let parse = self.parse.get_or_insert(FrameParse::Length {
+                    buf: [0u8; 4],
+                    filled: 0,
+                });
+                match parse {
+                    FrameParse::Length { buf, filled } => {
+                        while *filled < 4 {
+                            match self.inner.read(&mut buf[*filled..]).await {
+                                Ok(Some(0)) | Ok(None) => return None, // peer finished the stream
+                                Ok(Some(n)) => *filled += n,
+                                Err(_) => return None,
+                            }
+                        }
+                        let len = u32::from_be_bytes(*buf) as usize;
+                        if len > MAX_QUIC_FRAME_BYTES {
+                            return None; // hostile or corrupt framing; the session ends here
+                        }
+                        self.parse = Some(FrameParse::Payload {
+                            buf: vec![0u8; len],
+                            filled: 0,
+                        });
+                    }
+                    FrameParse::Payload { buf, filled } => {
+                        while *filled < buf.len() {
+                            match self.inner.read(&mut buf[*filled..]).await {
+                                Ok(Some(0)) | Ok(None) => return None,
+                                Ok(Some(n)) => *filled += n,
+                                Err(_) => return None,
+                            }
+                        }
+                        let owned = std::mem::take(buf);
+                        self.parse = None;
+                        return match String::from_utf8(owned) {
+                            Ok(text) => Some(InboundFrame::Text(text)),
+                            Err(_) => Some(InboundFrame::Binary),
+                        };
+                    }
+                }
+            }
         }
     }
 }

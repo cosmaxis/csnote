@@ -368,6 +368,99 @@ async fn multi_replica_fanout_over_shared_bus() {
     assert_eq!(received_b, 0, "an instance must never re-deliver its own bus messages");
 }
 
+/// Regression test for the review finding that a single subscribe failure permanently
+/// killed the bus relay while `/healthz` kept reporting ok. Scripted behavior: the first
+/// two subscribe attempts fail, the third succeeds, and the stream then ends — the relay
+/// must survive all of it and keep delivering.
+struct FlakyBus {
+    subscribe_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    fail_first: usize,
+    senders: std::sync::Arc<std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<lattis_sync_gateway::bus::BusMessage>>>>,
+}
+
+#[async_trait::async_trait]
+impl lattis_sync_gateway::bus::SyncBus for FlakyBus {
+    async fn publish(&self, _msg: &lattis_sync_gateway::bus::BusMessage) -> Result<(), lattis_sync_gateway::bus::BusError> {
+        Ok(())
+    }
+
+    async fn subscribe(&self) -> Result<lattis_sync_gateway::bus::BusSubscription, lattis_sync_gateway::bus::BusError> {
+        use std::sync::atomic::Ordering;
+        let call = self.subscribe_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if call <= self.fail_first {
+            return Err(lattis_sync_gateway::bus::BusError::Unavailable(
+                "scripted subscribe failure".to_string(),
+            ));
+        }
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        self.senders.lock().unwrap().push(tx);
+        Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
+    }
+
+    fn kind_label(&self) -> &'static str {
+        "flaky"
+    }
+}
+
+fn bus_event(uid: &str, payload_id: &str) -> lattis_sync_gateway::bus::BusMessage {
+    lattis_sync_gateway::bus::BusMessage {
+        instance_id: "other-instance".to_string(),
+        uid: uid.to_string(),
+        event: serde_json::from_value(upsert_event(&format!(r#"{{"id":"{payload_id}"}}"#), None)).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn bus_relay_recovers_from_subscribe_failures_and_stream_endings() {
+    use std::sync::atomic::Ordering;
+    let subscribe_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let senders: std::sync::Arc<std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<lattis_sync_gateway::bus::BusMessage>>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let bus = std::sync::Arc::new(FlakyBus {
+        subscribe_calls: subscribe_calls.clone(),
+        fail_first: 2,
+        senders: senders.clone(),
+    });
+    let server = TestServer::spawn(
+        HubConfig::default(),
+        Arc::new(FakeVerifier::default()),
+        Some(bus),
+        None,
+        "instance-a",
+    )
+    .await;
+    let (mut ws, _ready) = connect_authed(&server, "alice", Some("laptop")).await;
+
+    // Two scripted failures (1s + 2s backoff) precede the first successful subscription.
+    let calls = subscribe_calls.clone();
+    assert!(
+        eventually(move || calls.load(Ordering::SeqCst) >= 3, Duration::from_secs(8)).await,
+        "relay must retry failed subscribes instead of dying"
+    );
+
+    // Delivery works once subscribed.
+    let first_sender = senders.lock().unwrap().first().cloned().expect("first subscription sender");
+    first_sender.send(bus_event("alice", "after-retry")).await.unwrap();
+    let event = recv_json(&mut ws, Duration::from_secs(2)).await.expect("delivery after retries");
+    assert_eq!(event["payload"]["id"], "after-retry");
+
+    // Ending the stream must trigger a resubscribe, not silence. Every copy of the first
+    // sender must go: the test's clone and the one the bus stashed in the vec.
+    drop(first_sender);
+    senders.lock().unwrap().remove(0);
+    assert!(
+        eventually(move || subscribe_calls.load(Ordering::SeqCst) >= 4, Duration::from_secs(5)).await,
+        "relay must resubscribe when the stream ends"
+    );
+    let second_sender = {
+        let guard = senders.lock().unwrap();
+        guard.last().cloned().expect("second subscription sender")
+    };
+    second_sender.send(bus_event("alice", "after-resubscribe")).await.unwrap();
+    let event = recv_json(&mut ws, Duration::from_secs(2)).await.expect("delivery after resubscribe");
+    assert_eq!(event["payload"]["id"], "after-resubscribe");
+}
+
 /// End-to-end fan-out over real PostgreSQL LISTEN/NOTIFY. Skipped unless
 /// `LATTIS_SYNC_TEST_DATABASE_URL` points at a disposable database, mirroring how the
 /// Node test suite treats PostgreSQL-dependent tests.
@@ -429,6 +522,129 @@ async fn multi_replica_fanout_over_postgres_bus() {
         .await
         .expect("cross-replica delivery over pg LISTEN/NOTIFY");
     assert_eq!(event["payload"]["id"], "pg-n1");
+}
+
+/// Insert `count` silent outbox rows (no NOTIFY) attributed to a foreign instance in a
+/// single round-trip, and return nothing. Used to build catch-up backlogs deterministically.
+async fn insert_silent_rows(pool: &sqlx::PgPool, uid: &str, count: i64) {
+    let created_at = sqlx::types::chrono::Utc::now().naive_utc();
+    sqlx::query(
+        "INSERT INTO lattis_sync_fanout_events (instance_id, uid, event, created_at)
+         SELECT 'catchup-foreign', $1,
+                ('{\"type\":\"note:upserted\",\"payload\":{\"id\":\"' || $1 || '-r' || g || '\"},\"serverTime\":1}')::text,
+                $2
+         FROM generate_series(1, $3::int) AS g",
+    )
+    .bind(uid)
+    .bind(created_at)
+    .bind(count)
+    .execute(pool)
+    .await
+    .expect("insert silent outbox rows");
+}
+
+/// Collect bus messages for one uid until `expected` arrive or the deadline passes.
+/// Messages for other uids (parallel tests share the database) are consumed and ignored.
+async fn collect_bus_messages(
+    stream: &mut lattis_sync_gateway::bus::BusSubscription,
+    uid: &str,
+    expected: usize,
+    timeout: Duration,
+) -> usize {
+    use futures_util::StreamExt;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut matched = 0usize;
+    while matched < expected {
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            break;
+        };
+        match tokio::time::timeout(remaining, stream.next()).await {
+            Ok(Some(msg)) if msg.uid == uid => matched += 1,
+            Ok(Some(_)) => continue,
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    matched
+}
+
+/// Regression test for the catch-up scan reading only the first 500 rows of a backlog:
+/// the scan must paginate until the backlog is drained, within the initial sweep —
+/// not one batch per 30-second janitor tick.
+#[tokio::test]
+async fn catchup_sweep_paginates_large_backlog() {
+    let Ok(database_url) = std::env::var("LATTIS_SYNC_TEST_DATABASE_URL") else {
+        eprintln!("skipping postgres bus test: LATTIS_SYNC_TEST_DATABASE_URL is not set");
+        return;
+    };
+    use lattis_sync_gateway::bus::SyncBus;
+    use lattis_sync_gateway::bus::postgres::PgBus;
+    let retention = Duration::from_secs(120);
+    let bus = PgBus::connect(&database_url, "catchup-scan-instance", retention)
+        .await
+        .expect("pg bus connects");
+
+    // 600 rows (one batch beyond the 500-row page) already sitting in the outbox before
+    // this replica subscribes — the reconnect-gap backlog scenario.
+    let uid = format!("pg-catchup-{}", now_ms());
+    let pool = sqlx::PgPool::connect(&database_url).await.expect("direct pool");
+    insert_silent_rows(&pool, &uid, 600).await;
+
+    let mut stream = bus.subscribe().await.expect("subscribe");
+    let matched = collect_bus_messages(&mut stream, &uid, 600, Duration::from_secs(8)).await;
+    assert_eq!(
+        matched, 600,
+        "the catch-up scan must paginate until the backlog is drained, not stop after one 500-row page"
+    );
+}
+
+/// Regression test for the watermark leapfrog: a live notification arriving while a
+/// backlog is still unscanned must not advance the scan watermark past the backlog.
+/// 599 rows sit silent; a notification for a newer row arrives first (delivering it
+/// through the live path); the silent rows must still arrive through the catch-up scan.
+#[tokio::test]
+async fn catchup_watermark_survives_live_notification_leapfrog() {
+    let Ok(database_url) = std::env::var("LATTIS_SYNC_TEST_DATABASE_URL") else {
+        eprintln!("skipping postgres bus test: LATTIS_SYNC_TEST_DATABASE_URL is not set");
+        return;
+    };
+    use lattis_sync_gateway::bus::{BusMessage, SyncBus};
+    use lattis_sync_gateway::bus::postgres::PgBus;
+    let retention = Duration::from_secs(120);
+    // Fast sweep cadence so the scan rerun fits the test budget.
+    let bus = PgBus::connect(&database_url, "leapfrog-main", retention)
+        .await
+        .expect("pg bus connects")
+        .with_sweep_interval(Duration::from_millis(300));
+    let foreign = PgBus::connect(&database_url, "leapfrog-foreign", retention)
+        .await
+        .expect("foreign pg bus connects");
+
+    // Subscribe first and let the initial (empty) sweep complete, so the silent rows
+    // below are NOT caught by it in either the broken or the fixed implementation.
+    let mut stream = bus.subscribe().await.expect("subscribe");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let uid = format!("pg-leapfrog-{}", now_ms());
+    let pool = sqlx::PgPool::connect(&database_url).await.expect("direct pool");
+    insert_silent_rows(&pool, &uid, 599).await;
+
+    // The leapfrog: a live notification for a row newer than the whole silent backlog.
+    foreign
+        .publish(&BusMessage {
+            instance_id: "leapfrog-foreign".to_string(),
+            uid: uid.clone(),
+            event: serde_json::from_value(upsert_event(&format!(r#"{{"id":"{uid}-live"}}"#), None)).unwrap(),
+        })
+        .await
+        .expect("publish live row");
+
+    let matched = collect_bus_messages(&mut stream, &uid, 600, Duration::from_secs(10)).await;
+    assert_eq!(
+        matched, 600,
+        "silent backlog rows must survive a live notification overtaking them: \
+         599 scanned + 1 live = 600, got {matched}"
+    );
 }
 
 #[tokio::test]
