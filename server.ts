@@ -22,7 +22,9 @@ import {
   decodeNoteCursor,
   deleteNoteForUid,
   deleteOtpSharePg,
+  getNoteForUid,
   getOtpSharePg,
+  getStarknetBatchPg,
   listNotesForUid,
   listOtpSharesForUid,
   listStarknetBatchesForUid,
@@ -46,7 +48,6 @@ import {
   createSecurityHeadersMiddleware,
   resolveFrameAncestors,
   resolveTrustProxy,
-  SlidingWindowRateLimiter,
 } from './src/middleware/security.ts';
 import { postJsonPinnedHttps, validateCustomByopEndpoint } from './src/lib/ssrf.ts';
 import {
@@ -57,6 +58,15 @@ import {
 } from './src/lib/starknetRpc.ts';
 import { isManagedAiAdmin, isManagedAiProvider } from './src/lib/aiAccess.ts';
 import { RealtimeSyncHub, type RealtimeSyncHubOptions } from './src/lib/realtimeHub.ts';
+import {
+  FallbackRateLimiter,
+  InMemoryAttemptTracker,
+  InMemoryRateLimiterAdapter,
+  PgAttemptTracker,
+  PgFixedWindowRateLimiter,
+  PgSyncBus,
+  type AttemptTracker,
+} from './src/lib/sharedState.ts';
 import { registerProductionSite } from './src/lib/staticSite.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -590,6 +600,14 @@ export interface CreateAppOptions {
   shareLookupMaxRequests?: number;
   shareUnlockMaxRequests?: number;
   shareFailedAttemptLimit?: number;
+  /**
+   * Horizontal scaling: 'postgres' backs rate limits, OTP lockouts, and realtime fan-out with
+   * the shared database every replica already uses. Defaults to SHARED_STATE_STORE env or
+   * 'memory' (single-instance in-memory behavior).
+   */
+  sharedStateStore?: 'memory' | 'postgres';
+  /** Test seam for the OTP unlock lockout; defaults follow sharedStateStore. */
+  attemptTracker?: AttemptTracker;
   otpShareDeps?: {
     saveOtpShare?: typeof saveOtpSharePg;
     getOtpShare?: typeof getOtpSharePg;
@@ -620,16 +638,44 @@ export function createApp(options: CreateAppOptions = {}) {
   const listOtpShares = options.otpShareDeps?.listOtpShares ?? listOtpSharesForUid;
   const deleteOtpShare = options.otpShareDeps?.deleteOtpShare ?? deleteOtpSharePg;
 
+  const sharedStateStore =
+    options.sharedStateStore ??
+    (process.env.SHARED_STATE_STORE?.trim().toLowerCase() === 'postgres' ? 'postgres' : 'memory');
+  const useSharedState = sharedStateStore === 'postgres' && isDatabaseConfigured();
+  if (sharedStateStore === 'postgres' && !isDatabaseConfigured()) {
+    console.warn(
+      'SHARED_STATE_STORE=postgres requested but no database is configured; falling back to in-memory single-instance state.'
+    );
+  }
+  const sharedLimiter = (windowMs: number, maxRequests: number) =>
+    useSharedState
+      ? new FallbackRateLimiter(
+          new PgFixedWindowRateLimiter({ windowMs, maxRequests }),
+          new InMemoryRateLimiterAdapter({ windowMs, maxRequests })
+        )
+      : undefined;
+
   const syncHub = new RealtimeSyncHub(options.syncHub);
+  if (useSharedState) {
+    const fanoutBus = new PgSyncBus();
+    syncHub.attachFanoutBus(fanoutBus, {
+      resolveNote: (uid, noteId) => getNoteForUid(uid, noteId),
+      resolveBatch: (uid, batchId) => getStarknetBatchPg(uid, batchId),
+    });
+    // The listener connects in the background; publishes go through the pool immediately.
+    void fanoutBus.connect().catch((err) => console.error('Sync fan-out listener failed to connect:', err));
+  }
   const generalApiLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
     maxRequests: options.generalApiMaxRequests ?? 240,
     scope: 'api',
+    limiter: sharedLimiter(60_000, options.generalApiMaxRequests ?? 240),
   });
   const aiApiLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
     maxRequests: options.aiApiMaxRequests ?? 40,
     scope: 'ai',
+    limiter: sharedLimiter(60_000, options.aiApiMaxRequests ?? 40),
   });
   // Server-side AI keys are shared by every account, so one account must not be able to spend
   // them from many addresses at once.
@@ -638,26 +684,37 @@ export function createApp(options: CreateAppOptions = {}) {
     maxRequests: options.aiUserMaxRequests ?? 30,
     scope: 'ai-user',
     keyFn: (req) => (req as AuthRequest).user?.uid,
+    limiter: sharedLimiter(60_000, options.aiUserMaxRequests ?? 30),
   });
   const starknetLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
     maxRequests: options.starknetMaxRequests ?? 60,
     scope: 'starknet',
+    limiter: sharedLimiter(60_000, options.starknetMaxRequests ?? 60),
   });
   const shareLookupLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
     maxRequests: options.shareLookupMaxRequests ?? 40,
     scope: 'otp-share',
+    limiter: sharedLimiter(60_000, options.shareLookupMaxRequests ?? 40),
   });
   const shareUnlockLimiter = createRateLimitMiddleware({
     windowMs: 15 * 60_000,
     maxRequests: options.shareUnlockMaxRequests ?? 15,
     scope: 'otp-share-unlock',
+    limiter: sharedLimiter(15 * 60_000, options.shareUnlockMaxRequests ?? 15),
   });
-  const shareFailedAttempts = new SlidingWindowRateLimiter({
-    windowMs: 15 * 60_000,
-    maxRequests: options.shareFailedAttemptLimit ?? 5,
-  });
+  const shareFailedAttempts: AttemptTracker =
+    options.attemptTracker ??
+    (useSharedState
+      ? new PgAttemptTracker({
+          windowMs: 15 * 60_000,
+          maxAttempts: options.shareFailedAttemptLimit ?? 5,
+        })
+      : new InMemoryAttemptTracker({
+          windowMs: 15 * 60_000,
+          maxAttempts: options.shareFailedAttemptLimit ?? 5,
+        }));
 
   // Liveness: answers without touching dependencies or rate limits, so neither a database
   // outage nor a traffic spike makes an orchestrator restart a working process.
@@ -1092,7 +1149,7 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
 
-      const attemptBudget = shareFailedAttempts.peek(row.shareId);
+      const attemptBudget = await shareFailedAttempts.peek(row.shareId);
       if (!attemptBudget.allowed) {
         res.setHeader('Retry-After', String(attemptBudget.retryAfterSec));
         res.status(429).json({
@@ -1102,12 +1159,12 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       if (!timingSafeHexEqual(candidateHash, row.otpHash)) {
-        shareFailedAttempts.check(row.shareId);
+        await shareFailedAttempts.record(row.shareId);
         res.status(401).json({ error: 'Invalid 6-digit OTP code. Please verify with the sender.' });
         return;
       }
 
-      shareFailedAttempts.reset(row.shareId);
+      await shareFailedAttempts.reset(row.shareId);
       res.json({ share: stripOtpHash(row) });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Failed to unlock encrypted share.';

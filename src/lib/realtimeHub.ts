@@ -16,6 +16,67 @@ export interface VerifiedSyncIdentity {
   exp?: number;
 }
 
+/**
+ * Slim cross-replica sync event for the shared fan-out bus (PostgreSQL NOTIFY payloads are
+ * capped near 8 kB, so full note bodies never ride the bus). Receiving replicas rehydrate the
+ * referenced row from the shared database before broadcasting to their local sockets.
+ * Presence events stay replica-local: a correct multi-replica device count needs a shared
+ * registry, which this intentionally does not attempt.
+ */
+export interface SyncFanoutMessage {
+  v: 1;
+  instanceId: string;
+  uid: string;
+  type: SyncBroadcastEvent['type'];
+  originDeviceId?: string;
+  serverTime: number;
+  noteId?: string;
+  batchId?: string;
+}
+
+export interface SyncFanoutBus {
+  readonly instanceId: string;
+  publish(message: SyncFanoutMessage): Promise<unknown>;
+  subscribe(handler: (message: SyncFanoutMessage) => void | Promise<void>): void;
+  /** Release the listener connection; called by closeAll so shutdown does not hang. */
+  close?: () => Promise<unknown>;
+}
+
+export interface SyncFanoutResolvers {
+  resolveNote?: (uid: string, noteId: string) => Promise<unknown | null>;
+  resolveBatch?: (uid: string, batchId: string) => Promise<unknown | null>;
+}
+
+/** Maps a broadcast event to its slim fan-out form, or null when the event must not fan out. */
+export function toFanoutMessage(
+  instanceId: string,
+  uid: string,
+  event: SyncBroadcastEvent
+): SyncFanoutMessage | null {
+  const base = {
+    v: 1 as const,
+    instanceId,
+    uid,
+    type: event.type,
+    originDeviceId: event.originDeviceId,
+    serverTime: event.serverTime,
+  };
+  const payload = event.payload as Record<string, unknown> | null;
+  switch (event.type) {
+    case 'note:upserted':
+    case 'note:deleted': {
+      const noteId = typeof payload?.id === 'string' ? payload.id : '';
+      return noteId ? { ...base, noteId } : null;
+    }
+    case 'batch:anchored': {
+      const batchId = typeof payload?.batchId === 'string' ? payload.batchId : '';
+      return batchId ? { ...base, batchId } : null;
+    }
+    default:
+      return null;
+  }
+}
+
 export interface RealtimeSyncHubOptions {
   verifyIdToken?: (token: string) => Promise<VerifiedSyncIdentity>;
   authTimeoutMs?: number;
@@ -57,6 +118,8 @@ export class RealtimeSyncHub {
   private readonly maxConnectionsPerUser: number;
   private readonly maxPendingConnections: number;
   private readonly maxBufferedBytes: number;
+  private fanoutBus?: SyncFanoutBus;
+  private fanoutResolvers: SyncFanoutResolvers = {};
 
   constructor(options: RealtimeSyncHubOptions = {}) {
     this.verifyIdToken = options.verifyIdToken ?? ((token) => adminAuth.verifyIdToken(token));
@@ -246,7 +309,65 @@ export class RealtimeSyncHub {
     }
   }
 
+  /**
+   * Attaches the shared fan-out bus so devices connected to other replicas receive each
+   * other's note and batch events. Publish failures are logged and swallowed: local delivery
+   * already happened, and the affected devices resync on their next pull.
+   */
+  public attachFanoutBus(bus: SyncFanoutBus, resolvers: SyncFanoutResolvers = {}): void {
+    this.fanoutBus = bus;
+    this.fanoutResolvers = resolvers;
+    bus.subscribe((message) => void this.handleFanoutMessage(message));
+  }
+
+  private async handleFanoutMessage(message: SyncFanoutMessage): Promise<void> {
+    try {
+      if (!this.fanoutBus || message.instanceId === this.fanoutBus.instanceId) return;
+      if (message.v !== 1 || typeof message.uid !== 'string' || !message.uid) return;
+
+      let payload: unknown;
+      if (message.type === 'note:upserted') {
+        if (!message.noteId || !this.fanoutResolvers.resolveNote) return;
+        payload = await this.fanoutResolvers.resolveNote(message.uid, message.noteId);
+        if (payload === null || payload === undefined) return;
+      } else if (message.type === 'note:deleted') {
+        if (!message.noteId) return;
+        payload = { id: message.noteId };
+      } else if (message.type === 'batch:anchored') {
+        if (!message.batchId || !this.fanoutResolvers.resolveBatch) return;
+        payload = await this.fanoutResolvers.resolveBatch(message.uid, message.batchId);
+        if (payload === null || payload === undefined) return;
+      } else {
+        return;
+      }
+
+      this.broadcastToUserInternal(message.uid, {
+        type: message.type,
+        originDeviceId: message.originDeviceId,
+        payload,
+        serverTime: message.serverTime,
+      }, false);
+    } catch (err) {
+      console.error('Realtime fan-out handling failed:', err);
+    }
+  }
+
   public broadcastToUser(uid: string, event: SyncBroadcastEvent): void {
+    this.broadcastToUserInternal(uid, event, true);
+  }
+
+  private broadcastToUserInternal(uid: string, event: SyncBroadcastEvent, publish: boolean): void {
+    // Publish regardless of local room occupancy: other replicas may hold this user's sockets
+    // even when none are attached here.
+    if (publish && this.fanoutBus) {
+      const message = toFanoutMessage(this.fanoutBus.instanceId, uid, event);
+      if (message) {
+        void this.fanoutBus
+          .publish(message)
+          .catch((err) => console.error('Realtime fan-out publish failed:', err));
+      }
+    }
+
     const room = this.rooms.get(uid);
     if (!room || room.size === 0) return;
 
@@ -281,6 +402,9 @@ export class RealtimeSyncHub {
 
   public closeAll(): void {
     clearInterval(this.heartbeat);
+    if (this.fanoutBus?.close) {
+      void this.fanoutBus.close().catch((err) => console.error('Sync fan-out bus close failed:', err));
+    }
     for (const ws of this.wss.clients) {
       ws.close(1001, 'Server shutting down');
     }

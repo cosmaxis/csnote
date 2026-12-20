@@ -104,21 +104,37 @@ export function getClientIp(req: Request): string {
   return (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
 }
 
+export interface RateLimitCheckResult {
+  allowed: boolean;
+  remaining: number;
+  retryAfterSec: number;
+  limit: number;
+}
+
+/** Anything with the sliding-window check contract, sync or shared/async (PostgreSQL-backed). */
+export interface RateLimiterLike {
+  check(key: string, now?: number): RateLimitCheckResult | Promise<RateLimitCheckResult>;
+}
+
 export function createRateLimitMiddleware(options: {
   windowMs: number;
   maxRequests: number;
   scope: string;
   /** Identity to limit instead of the client IP; requests without one fall back to the IP. */
   keyFn?: (req: Request) => string | undefined;
+  /** Shared backend override; defaults to the single-instance in-memory sliding window. */
+  limiter?: RateLimiterLike;
 }) {
-  const limiter = new SlidingWindowRateLimiter({
-    windowMs: options.windowMs,
-    maxRequests: options.maxRequests,
-  });
+  const limiter =
+    options.limiter ??
+    new SlidingWindowRateLimiter({
+      windowMs: options.windowMs,
+      maxRequests: options.maxRequests,
+    });
 
-  return (req: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     const key = `${options.scope}:${options.keyFn?.(req) ?? getClientIp(req)}`;
-    const result = limiter.check(key);
+    const result = await limiter.check(key);
 
     res.setHeader('X-RateLimit-Limit', String(result.limit));
     res.setHeader('X-RateLimit-Remaining', String(result.remaining));
