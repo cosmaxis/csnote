@@ -190,6 +190,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
       ...config,
       provider,
       model: meta.defaultModel,
+      ...(provider !== config.provider ? { byokKey: undefined } : {}),
     });
   };
 

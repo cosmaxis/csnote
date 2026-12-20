@@ -79,9 +79,13 @@ import {
   AiCapabilities,
   AiSetupReason,
   DEFAULT_AI_CAPABILITIES,
+  PendingAiAction,
+  dispatchPendingAiAction,
   getAiReadiness,
   isManagedProviderId,
   mapAiErrorCodeToSetupReason,
+  reconcileAiConfigForCapabilities,
+  sanitizeAiConfig,
 } from './core/aiReadiness';
 import {
   AiApiError,
@@ -253,28 +257,29 @@ function LattisWorkspaceApp() {
     } catch {
       // ignore restricted sessionStorage
     }
-    return {
+    const provider =
+      saved.provider === 'cosmaxis_omniroute' ||
+      saved.provider === 'openai' ||
+      saved.provider === 'anthropic' ||
+      saved.provider === 'openrouter' ||
+      saved.provider === 'custom_byop' ||
+      saved.provider === 'cosmaxis_gemini'
+        ? saved.provider
+        : DEFAULT_AI_CONFIG.provider;
+    return sanitizeAiConfig({
       enabled: typeof saved.enabled === 'boolean' ? saved.enabled : DEFAULT_AI_CONFIG.enabled,
-      provider:
-        saved.provider === 'cosmaxis_omniroute' ||
-        saved.provider === 'openai' ||
-        saved.provider === 'anthropic' ||
-        saved.provider === 'openrouter' ||
-        saved.provider === 'custom_byop' ||
-        saved.provider === 'cosmaxis_gemini'
-          ? saved.provider
-          : DEFAULT_AI_CONFIG.provider,
+      provider,
       model: typeof saved.model === 'string' && saved.model ? saved.model : DEFAULT_AI_CONFIG.model,
       customBaseUrl: typeof saved.customBaseUrl === 'string' ? saved.customBaseUrl : undefined,
       byokKey: sessionKey,
-    };
+    });
   });
   const [aiCapabilities, setAiCapabilities] = useState<AiCapabilities>(DEFAULT_AI_CAPABILITIES);
   const [aiSetupPrompt, setAiSetupPrompt] = useState<{
     reason: AiSetupReason;
     actionLabel?: string;
   } | null>(null);
-  const pendingAiActionRef = useRef<((nextConfig: AiEngineConfig) => void) | null>(null);
+  const pendingAiActionRef = useRef<PendingAiAction | null>(null);
 
   // Navigation & workspace state (Default to flagship Dashboard!)
   const [section, setSection] = useState<WorkspaceSection>('dashboard');
@@ -619,30 +624,9 @@ function LattisWorkspaceApp() {
       .then((caps) => {
         if (cancelled) return;
         setAiCapabilities(caps);
+        setAiConfig((prev) => reconcileAiConfigForCapabilities(prev, caps));
         if (caps.managedAccess && caps.managedReady) {
-          setAiConfig((prev) => {
-            if (prev.byokKey?.trim()) return prev;
-            if (caps.managedOmnirouteReady) {
-              if (
-                prev.provider === 'cosmaxis_gemini' ||
-                (prev.provider === 'custom_byop' && !prev.customBaseUrl?.trim()) ||
-                prev.provider === 'openai'
-              ) {
-                return { ...prev, provider: 'cosmaxis_omniroute', model: 'pro' };
-              }
-            } else if (caps.managedGeminiReady && prev.provider === 'cosmaxis_omniroute') {
-              return { ...prev, provider: 'cosmaxis_gemini', model: 'gemini-4-hydrogen' };
-            }
-            return prev;
-          });
           setScanError(null);
-        } else if (!caps.managedAccess) {
-          setAiConfig((prev) => {
-            if (isManagedProviderId(prev.provider)) {
-              return { ...prev, provider: 'openai', model: 'gpt-4o-mini' };
-            }
-            return prev;
-          });
         }
       })
       .catch(() => {
@@ -677,7 +661,7 @@ function LattisWorkspaceApp() {
           customBaseUrl: aiConfig.customBaseUrl,
         })
       );
-      if (aiConfig.byokKey?.trim()) {
+      if (!isManagedProviderId(aiConfig.provider) && aiConfig.byokKey?.trim()) {
         window.sessionStorage.setItem('cosmaxis-lattis-session-byok-v1', aiConfig.byokKey.trim());
       } else {
         window.sessionStorage.removeItem('cosmaxis-lattis-session-byok-v1');
@@ -1607,9 +1591,9 @@ function LattisWorkspaceApp() {
     (
       reason: AiSetupReason,
       actionLabel?: string,
-      resumeAction?: (nextConfig: AiEngineConfig) => void
+      pendingAction?: PendingAiAction
     ) => {
-      pendingAiActionRef.current = resumeAction ?? null;
+      pendingAiActionRef.current = pendingAction ?? null;
       setCommandOpen(false);
       setAiSetupPrompt({ reason, actionLabel });
     },
@@ -1635,7 +1619,7 @@ function LattisWorkspaceApp() {
           openAiSetup(
             readiness.reason!,
             instruction ? 'refine this proposal' : 'analyze this note',
-            (nextConfig) => void handleAnalyzeSingleNote(note, quiet, instruction, nextConfig)
+            { type: 'analyze_note', note, quiet, instruction }
           );
         }
         return false;
@@ -1704,8 +1688,14 @@ function LattisWorkspaceApp() {
           if (setupReason) {
             openAiSetup(
               setupReason,
-              instruction ? 'refine this proposal' : 'analyze this note',
-              (nextConfig) => void handleAnalyzeSingleNote(note, quiet, instruction, nextConfig)
+              quiet
+                ? 'scan raw notes'
+                : instruction
+                  ? 'refine this proposal'
+                  : 'analyze this note',
+              quiet
+                ? { type: 'scan_raw' }
+                : { type: 'analyze_note', note, quiet, instruction }
             );
             return false;
           }
@@ -1737,8 +1727,10 @@ function LattisWorkspaceApp() {
       capabilities: aiCapabilities,
     });
     if (!readiness.ready) {
-      openAiSetup(readiness.reason!, 'refine this proposal', (nextConfig) => {
-        void handleRefineProposal(proposal, instruction, nextConfig);
+      openAiSetup(readiness.reason!, 'refine this proposal', {
+        type: 'refine_proposal',
+        proposal,
+        instruction,
       });
       return;
     }
@@ -1782,8 +1774,10 @@ function LattisWorkspaceApp() {
       if (err instanceof AiApiError) {
         const setupReason = mapAiErrorCodeToSetupReason(err.code);
         if (setupReason) {
-          openAiSetup(setupReason, 'refine this proposal', (nextConfig) => {
-            void handleRefineProposal(proposal, instruction, nextConfig);
+          openAiSetup(setupReason, 'refine this proposal', {
+            type: 'refine_proposal',
+            proposal,
+            instruction,
           });
           return;
         }
@@ -1809,9 +1803,7 @@ function LattisWorkspaceApp() {
       capabilities: aiCapabilities,
     });
     if (!readiness.ready) {
-      openAiSetup(readiness.reason!, 'scan raw notes', (nextConfig) => {
-        void handleScanRawNotes(nextConfig);
-      });
+      openAiSetup(readiness.reason!, 'scan raw notes', { type: 'scan_raw' });
       return;
     }
 
@@ -2213,8 +2205,10 @@ function LattisWorkspaceApp() {
         capabilities: aiCapabilities,
       });
       if (!readiness.ready) {
-        openAiSetup(readiness.reason!, 'analyze this note', (nextConfig) => {
-          void handleAnalyzeSingleNote(target, false, undefined, nextConfig);
+        openAiSetup(readiness.reason!, 'analyze this note', {
+          type: 'analyze_note',
+          note: target,
+          quiet: false,
         });
         return;
       }
@@ -2739,9 +2733,7 @@ function LattisWorkspaceApp() {
       capabilities: aiCapabilities,
     });
     if (!readiness.ready) {
-      openAiSetup(readiness.reason!, 'ask Workspace AI', () => {
-        setCommandOpen(true);
-      });
+      openAiSetup(readiness.reason!, 'ask Workspace AI', { type: 'open_command_palette' });
       return null;
     }
     try {
@@ -2756,9 +2748,7 @@ function LattisWorkspaceApp() {
       if (err instanceof AiApiError) {
         const setupReason = mapAiErrorCodeToSetupReason(err.code);
         if (setupReason) {
-          openAiSetup(setupReason, 'ask Workspace AI', () => {
-            setCommandOpen(true);
-          });
+          openAiSetup(setupReason, 'ask Workspace AI', { type: 'open_command_palette' });
           return null;
         }
       }
@@ -3263,8 +3253,8 @@ function LattisWorkspaceApp() {
             signedIn: Boolean(account),
             capabilities: aiCapabilities,
           });
-          openAiSetup(readiness.reason ?? 'byok_key_missing', 'ask Workspace AI', () => {
-            setCommandOpen(true);
+          openAiSetup(readiness.reason ?? 'byok_key_missing', 'ask Workspace AI', {
+            type: 'open_command_palette',
           });
         }}
       />
@@ -3289,18 +3279,36 @@ function LattisWorkspaceApp() {
         capabilities={aiCapabilities}
         onSignIn={handleGoogleSignIn}
         onSaveAndContinue={(nextConfig) => {
-          setAiConfig(nextConfig);
+          const sanitizedConfig = sanitizeAiConfig(nextConfig);
+          setAiConfig(sanitizedConfig);
           setScanError(null);
           setAiSetupPrompt(null);
-          const resume = pendingAiActionRef.current;
+          const pending = pendingAiActionRef.current;
           pendingAiActionRef.current = null;
           showToast(
-            isManagedProviderId(nextConfig.provider)
+            isManagedProviderId(sanitizedConfig.provider)
               ? 'Connected to Cosmaxis Managed AI'
               : 'AI provider saved for this session',
             'ai'
           );
-          resume?.(nextConfig);
+          if (pending) {
+            dispatchPendingAiAction(pending, sanitizedConfig, {
+              analyzeNote: (note, quiet, instruction, configOverride) => {
+                const latestNote = notesRef.current.find((n) => n.id === note.id) ?? note;
+                void handleAnalyzeSingleNote(latestNote, quiet, instruction, configOverride);
+              },
+              refineProposal: (proposal, instruction, configOverride) => {
+                const latestProposal = proposals.find((p) => p.id === proposal.id) ?? proposal;
+                void handleRefineProposal(latestProposal, instruction, configOverride);
+              },
+              scanRaw: (configOverride) => {
+                void handleScanRawNotes(configOverride);
+              },
+              openCommandPalette: () => {
+                setCommandOpen(true);
+              },
+            });
+          }
         }}
         onDisableAi={() => {
           pendingAiActionRef.current = null;
@@ -3329,10 +3337,11 @@ function LattisWorkspaceApp() {
         capabilities={aiCapabilities}
         onSignIn={() => void handleGoogleSignIn()}
         onChangeConfig={(next) => {
-          setAiConfig(next);
-          if (!next.enabled && aiConfig.enabled) {
+          const sanitized = sanitizeAiConfig(next);
+          setAiConfig(sanitized);
+          if (!sanitized.enabled && aiConfig.enabled) {
             showToast('AI completely disabled — running in 100% local offline mode');
-          } else if (next.enabled && !aiConfig.enabled) {
+          } else if (sanitized.enabled && !aiConfig.enabled) {
             showToast('AI intelligence re-enabled');
           }
         }}

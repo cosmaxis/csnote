@@ -155,7 +155,9 @@ export const AiSetupDialog: React.FC<AiSetupDialogProps> = ({
       : BYOK_OPTIONS.find((p) => p.id === initialByok)!.defaultModel
   );
   const [customBaseUrl, setCustomBaseUrl] = useState<string>(config.customBaseUrl || '');
-  const [apiKey, setApiKey] = useState<string>(config.byokKey || '');
+  const [apiKey, setApiKey] = useState<string>(
+    isByokProvider(config.provider) ? config.byokKey || '' : ''
+  );
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AiConnectionTestResult | null>(null);
@@ -168,10 +170,12 @@ export const AiSetupDialog: React.FC<AiSetupDialogProps> = ({
     setProvider(nextProvider);
     setModel(isByokProvider(config.provider) && config.model ? config.model : meta.defaultModel);
     setCustomBaseUrl(config.customBaseUrl || '');
-    setApiKey(config.byokKey || '');
+    setApiKey(isByokProvider(config.provider) ? config.byokKey || '' : '');
     setTestResult(null);
     setTestError(null);
-  }, [isOpen, config.provider, config.model, config.customBaseUrl, config.byokKey]);
+    // Re-initialize draft fields only when the dialog opens so signing in while open does not wipe typed keys.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -216,6 +220,9 @@ export const AiSetupDialog: React.FC<AiSetupDialogProps> = ({
 
   const handleSelectByok = (next: ByokProviderId) => {
     const meta = BYOK_OPTIONS.find((p) => p.id === next)!;
+    if (next !== provider) {
+      setApiKey('');
+    }
     setProvider(next);
     setModel(meta.defaultModel);
     setTestResult(null);

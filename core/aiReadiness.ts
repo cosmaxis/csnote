@@ -1,4 +1,4 @@
-import type { AiEngineConfig, AiProviderId } from '../types';
+import type { AiEngineConfig, AiProviderId, AiReviewProposal, Note } from '../types';
 
 export interface AiCapabilities {
   loaded: boolean;
@@ -29,8 +29,112 @@ export interface AiReadinessResult {
   reason?: AiSetupReason;
 }
 
+export type PendingAiAction =
+  | {
+      type: 'analyze_note';
+      note: Note;
+      quiet: boolean;
+      instruction?: string;
+    }
+  | {
+      type: 'refine_proposal';
+      proposal: AiReviewProposal;
+      instruction: string;
+    }
+  | {
+      type: 'scan_raw';
+    }
+  | {
+      type: 'open_command_palette';
+    };
+
+export interface PendingAiActionHandlers {
+  analyzeNote: (
+    note: Note,
+    quiet: boolean,
+    instruction: string | undefined,
+    configOverride: AiEngineConfig
+  ) => void;
+  refineProposal: (
+    proposal: AiReviewProposal,
+    instruction: string,
+    configOverride: AiEngineConfig
+  ) => void;
+  scanRaw: (configOverride: AiEngineConfig) => void;
+  openCommandPalette: () => void;
+}
+
 export function isManagedProviderId(provider: AiProviderId): boolean {
   return provider === 'cosmaxis_omniroute' || provider === 'cosmaxis_gemini';
+}
+
+export function sanitizeAiConfig(config: AiEngineConfig): AiEngineConfig {
+  if (isManagedProviderId(config.provider) && config.byokKey !== undefined) {
+    return { ...config, byokKey: undefined };
+  }
+  return config;
+}
+
+export function reconcileAiConfigForCapabilities(
+  prev: AiEngineConfig,
+  caps: AiCapabilities
+): AiEngineConfig {
+  if (!caps.loaded) {
+    return sanitizeAiConfig(prev);
+  }
+
+  if (caps.managedAccess && caps.managedReady) {
+    if (!isManagedProviderId(prev.provider) && prev.byokKey?.trim()) {
+      return prev;
+    }
+    if (caps.managedOmnirouteReady) {
+      if (
+        prev.provider === 'cosmaxis_gemini' ||
+        (prev.provider === 'custom_byop' && !prev.customBaseUrl?.trim()) ||
+        prev.provider === 'openai'
+      ) {
+        return { ...prev, provider: 'cosmaxis_omniroute', model: 'pro', byokKey: undefined };
+      }
+    } else if (caps.managedGeminiReady && prev.provider === 'cosmaxis_omniroute') {
+      return {
+        ...prev,
+        provider: 'cosmaxis_gemini',
+        model: 'gemini-4-hydrogen',
+        byokKey: undefined,
+      };
+    }
+    return sanitizeAiConfig(prev);
+  }
+
+  if (!caps.managedAccess) {
+    if (isManagedProviderId(prev.provider)) {
+      return { ...prev, provider: 'openai', model: 'gpt-4o-mini', byokKey: undefined };
+    }
+    return prev;
+  }
+
+  return sanitizeAiConfig(prev);
+}
+
+export function dispatchPendingAiAction(
+  action: PendingAiAction,
+  nextConfig: AiEngineConfig,
+  handlers: PendingAiActionHandlers
+): void {
+  switch (action.type) {
+    case 'analyze_note':
+      handlers.analyzeNote(action.note, action.quiet, action.instruction, nextConfig);
+      return;
+    case 'refine_proposal':
+      handlers.refineProposal(action.proposal, action.instruction, nextConfig);
+      return;
+    case 'scan_raw':
+      handlers.scanRaw(nextConfig);
+      return;
+    case 'open_command_palette':
+      handlers.openCommandPalette();
+      return;
+  }
 }
 
 export function getAiReadiness(params: {

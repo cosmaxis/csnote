@@ -1261,5 +1261,174 @@ test('getAiReadiness guides unconfigured/non-admin users cleanly and AiSetupDial
   assert.match(adminMarkup, /thinhngo\.tony@gmail\.com/);
 });
 
+test('reconcileAiConfigForCapabilities clears legacy OmniRoute session key when switching non-admin to OpenAI', async () => {
+  const {
+    getAiReadiness,
+    reconcileAiConfigForCapabilities,
+    sanitizeAiConfig,
+  } = await import('./aiReadiness');
+
+  const userCaps = {
+    loaded: true,
+    managedAccess: false,
+    managedOmnirouteReady: false,
+    managedGeminiReady: false,
+    managedReady: false,
+  };
+  const adminReadyCaps = {
+    loaded: true,
+    managedAccess: true,
+    managedOmnirouteReady: true,
+    managedGeminiReady: false,
+    managedReady: true,
+  };
+
+  // Legacy session key stored against cosmaxis_omniroute is stripped on load
+  const sanitized = sanitizeAiConfig({
+    enabled: true,
+    provider: 'cosmaxis_omniroute',
+    model: 'pro',
+    byokKey: 'legacy-omni-secret',
+  });
+  assert.equal(sanitized.byokKey, undefined);
+
+  // Even if a managed config still carries a byokKey, converting a non-admin to OpenAI clears it
+  const migrated = reconcileAiConfigForCapabilities(
+    {
+      enabled: true,
+      provider: 'cosmaxis_omniroute',
+      model: 'pro',
+      byokKey: 'legacy-omni-secret',
+    },
+    userCaps
+  );
+  assert.equal(migrated.provider, 'openai');
+  assert.equal(migrated.model, 'gpt-4o-mini');
+  assert.equal(migrated.byokKey, undefined);
+  assert.deepEqual(
+    getAiReadiness({ config: migrated, signedIn: true, capabilities: userCaps }),
+    { ready: false, reason: 'byok_key_missing' }
+  );
+
+  // Regular user's explicit OpenAI BYOK key is preserved
+  const existingByok = reconcileAiConfigForCapabilities(
+    {
+      enabled: true,
+      provider: 'openai',
+      model: 'gpt-4o',
+      byokKey: 'sk-user-openai',
+    },
+    userCaps
+  );
+  assert.equal(existingByok.provider, 'openai');
+  assert.equal(existingByok.byokKey, 'sk-user-openai');
+
+  // Verified admin with default openai and no key upgrades to cosmaxis_omniroute with no client key
+  const adminDefault = reconcileAiConfigForCapabilities(
+    {
+      enabled: true,
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+    },
+    adminReadyCaps
+  );
+  assert.equal(adminDefault.provider, 'cosmaxis_omniroute');
+  assert.equal(adminDefault.model, 'pro');
+  assert.equal(adminDefault.byokKey, undefined);
+});
+
+test('dispatchPendingAiAction resumes queued AI work against the latest auth and capability handlers', async () => {
+  const { dispatchPendingAiAction, getAiReadiness } = await import('./aiReadiness');
+  const { createSeedProposals } = await import('./seedWorkspace');
+  const seedNotes = createSeedNotes();
+  const seedNote = seedNotes[0];
+  const sampleProposal = createSeedProposals(seedNotes)[0];
+  const adminReadyCaps = {
+    loaded: true,
+    managedAccess: true,
+    managedOmnirouteReady: true,
+    managedGeminiReady: false,
+    managedReady: true,
+  };
+
+  // Simulate action queued while signed out, then resumed after sign-in with updated handlers
+  let signedIn = false;
+  const executed: string[] = [];
+
+  const pendingAnalyze = {
+    type: 'analyze_note' as const,
+    note: seedNote,
+    quiet: false,
+    instruction: 'Summarize cleanly',
+  };
+
+  // User signs in inside AiSetupDialog before clicking Save & Continue
+  signedIn = true;
+  const savedConfig = {
+    enabled: true,
+    provider: 'cosmaxis_omniroute' as const,
+    model: 'pro',
+  };
+
+  dispatchPendingAiAction(pendingAnalyze, savedConfig, {
+    analyzeNote: (note, quiet, instruction, configOverride) => {
+      const readiness = getAiReadiness({
+        config: configOverride,
+        signedIn,
+        capabilities: adminReadyCaps,
+      });
+      assert.equal(readiness.ready, true);
+      executed.push(`analyze:${note.id}:${quiet}:${instruction}:${configOverride.provider}`);
+    },
+    refineProposal: () => {
+      executed.push('refine');
+    },
+    scanRaw: () => {
+      executed.push('scan');
+    },
+    openCommandPalette: () => {
+      executed.push('palette');
+    },
+  });
+
+  dispatchPendingAiAction(
+    { type: 'refine_proposal', proposal: sampleProposal, instruction: 'Shorten' },
+    savedConfig,
+    {
+      analyzeNote: () => {},
+      refineProposal: (proposal, instruction, configOverride) => {
+        executed.push(`refine:${proposal.id}:${instruction}:${configOverride.provider}`);
+      },
+      scanRaw: () => {},
+      openCommandPalette: () => {},
+    }
+  );
+
+  dispatchPendingAiAction({ type: 'scan_raw' }, savedConfig, {
+    analyzeNote: () => {},
+    refineProposal: () => {},
+    scanRaw: (configOverride) => {
+      executed.push(`scan:${configOverride.provider}`);
+    },
+    openCommandPalette: () => {},
+  });
+
+  dispatchPendingAiAction({ type: 'open_command_palette' }, savedConfig, {
+    analyzeNote: () => {},
+    refineProposal: () => {},
+    scanRaw: () => {},
+    openCommandPalette: () => {
+      executed.push('palette');
+    },
+  });
+
+  assert.deepEqual(executed, [
+    `analyze:${seedNote.id}:false:Summarize cleanly:cosmaxis_omniroute`,
+    `refine:${sampleProposal.id}:Shorten:cosmaxis_omniroute`,
+    'scan:cosmaxis_omniroute',
+    'palette',
+  ]);
+});
+
 
 
