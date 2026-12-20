@@ -33,6 +33,10 @@ playwright-report
 *.sln
 *.sw?
 
+# Starknet/Scarb build artifacts
+contracts/target/
+contracts/.snfoundry_cache/
+
 # Rust build output
 rust/target
 rust/pkg
