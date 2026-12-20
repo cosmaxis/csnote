@@ -177,6 +177,74 @@
       "title": "Pinned sealed archive",
       "content": "old sealed content about nothing in particular yet still sealed",
       "category": "Tasks"
+    },
+    {
+      "summary": "",
+      "tags": [
+        "unicode"
+      ],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700001100000,
+      "aiStatus": "raw",
+      "security": {
+        "sealed": false
+      },
+      "id": "kilo11",
+      "title": "Dotted capital I expansion trap",
+      "content": "İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ target",
+      "category": "Reference"
+    },
+    {
+      "summary": "",
+      "tags": [
+        "astral"
+      ],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700001200000,
+      "aiStatus": "raw",
+      "security": {
+        "sealed": false
+      },
+      "id": "lima12",
+      "title": "Astral plane filler",
+      "content": "😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. terminal targetword deep inside the astral region",
+      "category": "Reference"
+    },
+    {
+      "summary": "",
+      "tags": [
+        "astral"
+      ],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700001400000,
+      "aiStatus": "raw",
+      "security": {
+        "sealed": false
+      },
+      "id": "nina14",
+      "title": "Surrogate splitting window edge",
+      "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 targetword filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding",
+      "category": "Reference"
+    },
+    {
+      "summary": "",
+      "tags": [
+        "whitespace"
+      ],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700001300000,
+      "aiStatus": "raw",
+      "security": {
+        "sealed": false
+      },
+      "id": "mike13",
+      "title": "Whitespace semantics edge cases",
+      "content": "﻿﻿leadstrip targetword midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words",
+      "category": "Reference"
     }
   ],
   "tokenizeCases": [
@@ -284,6 +352,32 @@
         "plus",
         "equals"
       ]
+    },
+    {
+      "input": "İİ dotted capital expansion",
+      "output": [
+        "i̇i̇",
+        "dotted",
+        "capital",
+        "expansion"
+      ]
+    },
+    {
+      "input": "😀🎉 astral cluster",
+      "output": [
+        "😀🎉",
+        "astral",
+        "cluster"
+      ]
+    },
+    {
+      "input": "midembedded nel﻿and zwnbsp﻿",
+      "output": [
+        "midembedded",
+        "nel",
+        "and",
+        "zwnbsp"
+      ]
     }
   ],
   "damerauCases": [
@@ -375,6 +469,36 @@
       "a": "xyz",
       "b": "xyzwq",
       "maxDist": 1,
+      "output": 2
+    },
+    {
+      "a": "😀",
+      "b": "😀",
+      "maxDist": 2,
+      "output": 0
+    },
+    {
+      "a": "😀",
+      "b": "😁",
+      "maxDist": 2,
+      "output": 1
+    },
+    {
+      "a": "a😀b",
+      "b": "a😀b",
+      "maxDist": 2,
+      "output": 0
+    },
+    {
+      "a": "😀x",
+      "b": "x😀",
+      "maxDist": 2,
+      "output": 2
+    },
+    {
+      "a": "İ",
+      "b": "i̇",
+      "maxDist": 2,
       "output": 2
     }
   ],
@@ -602,6 +726,43 @@
       }
     },
     {
+      "input": "﻿cat:architecture﻿",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "category": "architecture"
+        },
+        "operatorLabels": [
+          "cat:architecture"
+        ]
+      }
+    },
+    {
+      "input": "starknet﻿loro",
+      "output": {
+        "terms": [
+          "starknet",
+          "loro"
+        ],
+        "phrases": [],
+        "operators": {},
+        "operatorLabels": []
+      }
+    },
+    {
+      "input": "midjoined starknet",
+      "output": {
+        "terms": [
+          "midjoined",
+          "starknet"
+        ],
+        "phrases": [],
+        "operators": {},
+        "operatorLabels": []
+      }
+    },
+    {
       "input": "starknet STARKNET Starknet",
       "output": {
         "terms": [
@@ -731,6 +892,142 @@
             "note": {
               "summary": "",
               "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001400000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "nina14",
+              "title": "Surrogate splitting window edge",
+              "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 targetword filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding",
+              "category": "Reference"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Surrogate splitting window edge",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 targetword filler padding filler padding filler padding filler padding filler padding filler paddin…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "whitespace"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001300000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "mike13",
+              "title": "Whitespace semantics edge cases",
+              "content": "﻿﻿leadstrip targetword midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words",
+              "category": "Reference"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Whitespace semantics edge cases",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "leadstrip targetword midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "lima12",
+              "title": "Astral plane filler",
+              "content": "😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. terminal targetword deep inside the astral region",
+              "category": "Reference"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Astral plane filler",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interlea…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "unicode"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001100000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "kilo11",
+              "title": "Dotted capital I expansion trap",
+              "content": "İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ target",
+              "category": "Reference"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Dotted capital I expansion trap",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
                 "research"
               ],
               "pinned": false,
@@ -968,7 +1265,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": []
       }
@@ -1093,7 +1390,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "is:pinned"
         ],
@@ -1220,7 +1517,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "pq:sealed"
         ],
@@ -1232,7 +1529,7 @@
       "limit": 50,
       "result": {
         "hits": [],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "pq:unsealed",
           "is:pinned"
@@ -1321,7 +1618,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "cat:architecture"
         ],
@@ -1409,7 +1706,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "cat:architecture"
         ],
@@ -1460,7 +1757,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "tag:starknet"
         ],
@@ -1511,7 +1808,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "tag:starknet"
         ],
@@ -1523,6 +1820,150 @@
       "limit": 50,
       "result": {
         "hits": [
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001400000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "nina14",
+              "title": "Surrogate splitting window edge",
+              "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 targetword filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding",
+              "category": "Reference"
+            },
+            "score": 10,
+            "matchedFields": [
+              "status:raw"
+            ],
+            "titleSegments": [
+              {
+                "text": "Surrogate splitting window edge",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 targetword filler padding filler padding filler padding filler padding filler padding filler paddin…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "whitespace"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001300000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "mike13",
+              "title": "Whitespace semantics edge cases",
+              "content": "﻿﻿leadstrip targetword midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words",
+              "category": "Reference"
+            },
+            "score": 10,
+            "matchedFields": [
+              "status:raw"
+            ],
+            "titleSegments": [
+              {
+                "text": "Whitespace semantics edge cases",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "leadstrip targetword midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "lima12",
+              "title": "Astral plane filler",
+              "content": "😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. terminal targetword deep inside the astral region",
+              "category": "Reference"
+            },
+            "score": 10,
+            "matchedFields": [
+              "status:raw"
+            ],
+            "titleSegments": [
+              {
+                "text": "Astral plane filler",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interlea…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "unicode"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001100000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "kilo11",
+              "title": "Dotted capital I expansion trap",
+              "content": "İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ target",
+              "category": "Reference"
+            },
+            "score": 10,
+            "matchedFields": [
+              "status:raw"
+            ],
+            "titleSegments": [
+              {
+                "text": "Dotted capital I expansion trap",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
           {
             "note": {
               "summary": "",
@@ -1704,7 +2145,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "status:raw"
         ],
@@ -1754,7 +2195,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "status:pending"
         ],
@@ -1786,7 +2227,7 @@
               "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
               "category": "Architecture"
             },
-            "score": 11.142,
+            "score": 13.247,
             "matchedFields": [
               "title",
               "tags",
@@ -1843,7 +2284,7 @@
               "content": "untitled quick brain dump with a stray starknet mention inside",
               "category": "Uncategorized"
             },
-            "score": 1.84,
+            "score": 2.42,
             "matchedFields": [
               "content"
             ],
@@ -1870,7 +2311,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "starknet"
@@ -1902,7 +2343,7 @@
               "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
               "category": "Architecture"
             },
-            "score": 22.358,
+            "score": 27.094,
             "matchedFields": [
               "title",
               "tags",
@@ -1979,7 +2420,7 @@
               "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
               "category": "Architecture"
             },
-            "score": 7.287,
+            "score": 8.82,
             "matchedFields": [
               "title",
               "tags",
@@ -2019,7 +2460,7 @@
               "content": "untitled quick brain dump with a stray starknet mention inside",
               "category": "Uncategorized"
             },
-            "score": 1.288,
+            "score": 1.694,
             "matchedFields": [
               "content"
             ],
@@ -2046,7 +2487,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "starknet",
@@ -2078,7 +2519,7 @@
               "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
               "category": "Reference"
             },
-            "score": 1.997,
+            "score": 2.631,
             "matchedFields": [
               "content"
             ],
@@ -2122,7 +2563,7 @@
               "content": "todo: port bm25f search to rust, wire loro crdt merge, test pq crypto envelopes",
               "category": "Tasks"
             },
-            "score": 1.968,
+            "score": 2.532,
             "matchedFields": [
               "content"
             ],
@@ -2149,7 +2590,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "bm25"
@@ -2181,7 +2622,7 @@
               "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
               "category": "Architecture"
             },
-            "score": 9.523,
+            "score": 11.312,
             "matchedFields": [
               "title",
               "tags",
@@ -2246,7 +2687,7 @@
               "content": "untitled quick brain dump with a stray starknet mention inside",
               "category": "Uncategorized"
             },
-            "score": 3.668,
+            "score": 4.7,
             "matchedFields": [
               "content"
             ],
@@ -2299,7 +2740,7 @@
               "content": "old sealed content about nothing in particular yet still sealed",
               "category": "Tasks"
             },
-            "score": 2.454,
+            "score": 2.993,
             "matchedFields": [
               "content"
             ],
@@ -2344,7 +2785,7 @@
               "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
               "category": "Reference"
             },
-            "score": 1.697,
+            "score": 2.237,
             "matchedFields": [
               "content"
             ],
@@ -2375,7 +2816,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "st"
@@ -2408,7 +2849,7 @@
               "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
               "category": "Ideas"
             },
-            "score": 4.181,
+            "score": 4.966,
             "matchedFields": [
               "title"
             ],
@@ -2431,7 +2872,7 @@
             "fuzzyMatched": true
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "encrytpion"
@@ -2462,7 +2903,7 @@
               "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
               "category": "Architecture"
             },
-            "score": 8.908,
+            "score": 10.181,
             "matchedFields": [
               "summary",
               "content"
@@ -2523,7 +2964,7 @@
               "content": "todo: port bm25f search to rust, wire loro crdt merge, test pq crypto envelopes",
               "category": "Tasks"
             },
-            "score": 3.327,
+            "score": 4.478,
             "matchedFields": [
               "content"
             ],
@@ -2558,7 +2999,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "loro",
@@ -2614,7 +3055,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "zero knowledge"
@@ -2646,7 +3087,7 @@
               "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
               "category": "Architecture"
             },
-            "score": 23.142,
+            "score": 25.247,
             "matchedFields": [
               "title",
               "tags",
@@ -2692,7 +3133,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "starknet",
@@ -2723,7 +3164,7 @@
               "content": "prelude text that goes on for a while about nothing in particular. more filler words extend the body so the snippet window has something to crop around the interesting bit which is a rare zyzzyva hiding deep inside the note body far beyond the snippet cutoff point of one hundred fifty five characters so the ellipsis logic must engage here",
               "category": "Reference"
             },
-            "score": 1.062,
+            "score": 1.547,
             "matchedFields": [
               "content"
             ],
@@ -2750,7 +3191,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "zyzzyva"
@@ -2781,7 +3222,7 @@
               "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
               "category": "Reference"
             },
-            "score": 3.134,
+            "score": 3.872,
             "matchedFields": [
               "content"
             ],
@@ -2820,7 +3261,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "fips"
@@ -2850,7 +3291,7 @@
               "content": "todo: port bm25f search to rust, wire loro crdt merge, test pq crypto envelopes",
               "category": "Tasks"
             },
-            "score": 5.252,
+            "score": 5.731,
             "matchedFields": [
               "summary",
               "content"
@@ -2895,7 +3336,7 @@
               "content": "prelude text that goes on for a while about nothing in particular. more filler words extend the body so the snippet window has something to crop around the interesting bit which is a rare zyzzyva hiding deep inside the note body far beyond the snippet cutoff point of one hundred fifty five characters so the ellipsis logic must engage here",
               "category": "Reference"
             },
-            "score": 0.69,
+            "score": 1.006,
             "matchedFields": [
               "content"
             ],
@@ -2922,7 +3363,7 @@
             "fuzzyMatched": true
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "rust"
@@ -2955,7 +3396,7 @@
               "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
               "category": "Ideas"
             },
-            "score": 2.132,
+            "score": 2.589,
             "matchedFields": [
               "content"
             ],
@@ -2996,7 +3437,7 @@
               "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
               "category": "Reference"
             },
-            "score": 1.438,
+            "score": 1.895,
             "matchedFields": [
               "content"
             ],
@@ -3023,7 +3464,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "kem"
@@ -3035,7 +3476,7 @@
       "limit": 50,
       "result": {
         "hits": [],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "zzq"
@@ -3047,58 +3488,6 @@
       "limit": 2,
       "result": {
         "hits": [
-          {
-            "note": {
-              "summary": "archive",
-              "tags": [
-                "archive"
-              ],
-              "pinned": true,
-              "createdAt": 1700000000000,
-              "updatedAt": 1700001000000,
-              "aiStatus": "organized",
-              "security": {
-                "sealed": true,
-                "contentDigest": "d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3"
-              },
-              "id": "juliet10",
-              "title": "Pinned sealed archive",
-              "content": "old sealed content about nothing in particular yet still sealed",
-              "category": "Tasks"
-            },
-            "score": 16.166,
-            "matchedFields": [
-              "content",
-              "title",
-              "tags",
-              "summary"
-            ],
-            "titleSegments": [
-              {
-                "text": "Pinned sealed ",
-                "matched": false
-              },
-              {
-                "text": "archive",
-                "matched": true
-              }
-            ],
-            "snippetSegments": [
-              {
-                "text": "old sealed content ",
-                "matched": false
-              },
-              {
-                "text": "about",
-                "matched": true
-              },
-              {
-                "text": " nothing in particular yet still sealed",
-                "matched": false
-              }
-            ],
-            "fuzzyMatched": false
-          },
           {
             "note": {
               "summary": "choose loro for crdt",
@@ -3118,7 +3507,7 @@
               "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
               "category": "Architecture"
             },
-            "score": 16.038,
+            "score": 19.333,
             "matchedFields": [
               "title",
               "tags",
@@ -3166,9 +3555,61 @@
               }
             ],
             "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "archive",
+              "tags": [
+                "archive"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001000000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3"
+              },
+              "id": "juliet10",
+              "title": "Pinned sealed archive",
+              "content": "old sealed content about nothing in particular yet still sealed",
+              "category": "Tasks"
+            },
+            "score": 18.555,
+            "matchedFields": [
+              "content",
+              "title",
+              "tags",
+              "summary"
+            ],
+            "titleSegments": [
+              {
+                "text": "Pinned sealed ",
+                "matched": false
+              },
+              {
+                "text": "archive",
+                "matched": true
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "old sealed content ",
+                "matched": false
+              },
+              {
+                "text": "about",
+                "matched": true
+              },
+              {
+                "text": " nothing in particular yet still sealed",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "a"
@@ -3199,7 +3640,7 @@
               "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
               "category": "Architecture"
             },
-            "score": 4.724,
+            "score": 5.399,
             "matchedFields": [
               "summary",
               "content"
@@ -3235,7 +3676,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "cat:architecture"
         ],
@@ -3367,7 +3808,7 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [
           "is:pinned",
           "pq:sealed"
@@ -3399,7 +3840,7 @@
               "content": "old sealed content about nothing in particular yet still sealed",
               "category": "Tasks"
             },
-            "score": 9.408,
+            "score": 11.305,
             "matchedFields": [
               "title",
               "content"
@@ -3458,7 +3899,7 @@
               "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
               "category": "Architecture"
             },
-            "score": 1.161,
+            "score": 1.441,
             "matchedFields": [
               "content"
             ],
@@ -3485,7 +3926,7 @@
             "fuzzyMatched": true
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "sealed"
@@ -3518,7 +3959,7 @@
               "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
               "category": "Ideas"
             },
-            "score": 2.825,
+            "score": 3.46,
             "matchedFields": [
               "content"
             ],
@@ -3541,10 +3982,595 @@
             "fuzzyMatched": false
           }
         ],
-        "totalIndexed": 10,
+        "totalIndexed": 14,
         "parsedOperators": [],
         "queryTerms": [
           "ml-kem-768"
+        ]
+      }
+    },
+    {
+      "query": "target",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "unicode"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001100000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "kilo11",
+              "title": "Dotted capital I expansion trap",
+              "content": "İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ target",
+              "category": "Reference"
+            },
+            "score": 3.709,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Dotted capital I expansion trap",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001400000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "nina14",
+              "title": "Surrogate splitting window edge",
+              "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 targetword filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding",
+              "category": "Reference"
+            },
+            "score": 1.051,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Surrogate splitting window edge",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "…�😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 ",
+                "matched": false
+              },
+              {
+                "text": "targetword",
+                "matched": true
+              },
+              {
+                "text": " filler padding filler padding filler padding filler padding filler padding filler padding filler…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "lima12",
+              "title": "Astral plane filler",
+              "content": "😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. terminal targetword deep inside the astral region",
+              "category": "Reference"
+            },
+            "score": 0.906,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Astral plane filler",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "…interleaved astral filler words here. terminal ",
+                "matched": false
+              },
+              {
+                "text": "targetword",
+                "matched": true
+              },
+              {
+                "text": " deep inside the astral region",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "whitespace"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001300000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "mike13",
+              "title": "Whitespace semantics edge cases",
+              "content": "﻿﻿leadstrip targetword midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words",
+              "category": "Reference"
+            },
+            "score": 0.646,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Whitespace semantics edge cases",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "leadstrip ",
+                "matched": false
+              },
+              {
+                "text": "targetword",
+                "matched": true
+              },
+              {
+                "text": " midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 14,
+        "parsedOperators": [],
+        "queryTerms": [
+          "target"
+        ]
+      }
+    },
+    {
+      "query": "targetword",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001400000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "nina14",
+              "title": "Surrogate splitting window edge",
+              "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 targetword filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding",
+              "category": "Reference"
+            },
+            "score": 1.194,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Surrogate splitting window edge",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "…�😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 ",
+                "matched": false
+              },
+              {
+                "text": "targetword",
+                "matched": true
+              },
+              {
+                "text": " filler padding filler padding filler padding filler padding filler padding filler padding filler…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "lima12",
+              "title": "Astral plane filler",
+              "content": "😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. terminal targetword deep inside the astral region",
+              "category": "Reference"
+            },
+            "score": 1.03,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Astral plane filler",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "…interleaved astral filler words here. terminal ",
+                "matched": false
+              },
+              {
+                "text": "targetword",
+                "matched": true
+              },
+              {
+                "text": " deep inside the astral region",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "whitespace"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001300000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "mike13",
+              "title": "Whitespace semantics edge cases",
+              "content": "﻿﻿leadstrip targetword midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words",
+              "category": "Reference"
+            },
+            "score": 0.734,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Whitespace semantics edge cases",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "leadstrip ",
+                "matched": false
+              },
+              {
+                "text": "targetword",
+                "matched": true
+              },
+              {
+                "text": " midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 14,
+        "parsedOperators": [],
+        "queryTerms": [
+          "targetword"
+        ]
+      }
+    },
+    {
+      "query": "😀🎉🚀",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "lima12",
+              "title": "Astral plane filler",
+              "content": "😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. terminal targetword deep inside the astral region",
+              "category": "Reference"
+            },
+            "score": 4.009,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Astral plane filler",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "😀🎉🚀",
+                "matched": true
+              },
+              {
+                "text": " interleaved astral filler words here. ",
+                "matched": false
+              },
+              {
+                "text": "😀🎉🚀",
+                "matched": true
+              },
+              {
+                "text": " interleaved astral filler words here. ",
+                "matched": false
+              },
+              {
+                "text": "😀🎉🚀",
+                "matched": true
+              },
+              {
+                "text": " interleaved astral filler words here. ",
+                "matched": false
+              },
+              {
+                "text": "😀🎉🚀",
+                "matched": true
+              },
+              {
+                "text": " interleaved a…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 14,
+        "parsedOperators": [],
+        "queryTerms": [
+          "😀🎉🚀"
+        ]
+      }
+    },
+    {
+      "query": "İİ target",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "unicode"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001100000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "kilo11",
+              "title": "Dotted capital I expansion trap",
+              "content": "İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ target",
+              "category": "Reference"
+            },
+            "score": 6.973,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Dotted capital I expansion trap",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001400000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "nina14",
+              "title": "Surrogate splitting window edge",
+              "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 targetword filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding filler padding",
+              "category": "Reference"
+            },
+            "score": 0.735,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Surrogate splitting window edge",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "…�😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 ",
+                "matched": false
+              },
+              {
+                "text": "targetword",
+                "matched": true
+              },
+              {
+                "text": " filler padding filler padding filler padding filler padding filler padding filler padding filler…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "astral"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "lima12",
+              "title": "Astral plane filler",
+              "content": "😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. 😀🎉🚀 interleaved astral filler words here. terminal targetword deep inside the astral region",
+              "category": "Reference"
+            },
+            "score": 0.634,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Astral plane filler",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "…interleaved astral filler words here. terminal ",
+                "matched": false
+              },
+              {
+                "text": "targetword",
+                "matched": true
+              },
+              {
+                "text": " deep inside the astral region",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "whitespace"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001300000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "mike13",
+              "title": "Whitespace semantics edge cases",
+              "content": "﻿﻿leadstrip targetword midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words",
+              "category": "Reference"
+            },
+            "score": 0.452,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Whitespace semantics edge cases",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "leadstrip ",
+                "matched": false
+              },
+              {
+                "text": "targetword",
+                "matched": true
+              },
+              {
+                "text": " midtail filler padding words filler padding words filler padding words filler padding words filler padding words filler padding words…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 14,
+        "parsedOperators": [],
+        "queryTerms": [
+          "i̇i̇",
+          "target"
         ]
       }
     }

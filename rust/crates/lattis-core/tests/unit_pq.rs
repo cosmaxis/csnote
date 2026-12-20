@@ -200,3 +200,41 @@ fn locked_note_reports_unavailable() {
     assert_eq!(result.unavailable, Some(true));
     assert_eq!(result.computed_root, "0x0");
 }
+
+#[test]
+fn canonical_digest_sorts_tags_in_utf16_order() {
+    // JavaScript `[...tags].sort()` orders by UTF-16 code unit: an astral
+    // lead surrogate (D800..DBFF) sorts BELOW high-BMP characters (FFxx),
+    // while Unicode scalar byte order would place them above. The digest
+    // must follow the JavaScript ordering or cross-implementation batch
+    // verification fails.
+    let mut note = sample_note();
+    note.id = "digest4".to_string();
+    note.title = "astral tag ordering".to_string();
+    note.content = "tag sort must follow UTF-16 code unit order, not scalar order".to_string();
+    note.summary = String::new();
+    note.category = NoteCategory::Reference;
+    note.tags = vec![
+        "\u{1F600}".to_string(),
+        "\u{FF21}".to_string(),
+        "zebra".to_string(),
+        "\u{1F389}".to_string(),
+        "\u{FF3A}".to_string(),
+    ];
+    // Golden value produced by the real TypeScript computeCanonicalNoteDigest
+    // (fixture digest4 in tests/fixtures/pq_vectors.json).
+    assert_eq!(
+        pq::compute_canonical_note_digest(&note),
+        "d960984a26f767dc676a6382bf9a3df5aabd778d1f6e6f8865fb5e8d50b4105d",
+    );
+
+    // Sanity check on the ordering itself: scalar order would be
+    // zebra < \u{FF21} < \u{FF3A} < astral; UTF-16 order interleaves the
+    // astral characters ahead of the high-BMP ones.
+    let mut tags: Vec<String> = note.tags.clone();
+    tags.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    assert_eq!(
+        tags,
+        vec!["zebra", "\u{1F389}", "\u{1F600}", "\u{FF21}", "\u{FF3A}"]
+    );
+}
