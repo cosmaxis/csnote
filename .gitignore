@@ -13,6 +13,10 @@ dist-ssr
 dev-dist
 *.local
 
+# Playwright end-to-end test artifacts
+test-results
+playwright-report
+
 # Environment variables
 .env
 .env.*
