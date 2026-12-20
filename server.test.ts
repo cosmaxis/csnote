@@ -607,6 +607,9 @@ test('realtime sync survives oversized and malformed frames from unauthenticated
 
   const live = await fetch(`${srv.baseUrl}/api/health/live`);
   assert.equal(live.status, 200);
+  // The terminated sockets' server-side close events settle asynchronously after the
+  // client-visible close; the invariant is that pending drains, not the exact settling order.
+  await waitFor(() => syncHub.getStats().pendingConnections === 0);
   assert.deepEqual(syncHub.getStats(), { activeRooms: 1, totalConnections: 1, pendingConnections: 0 });
 });
 
