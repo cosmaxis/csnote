@@ -1,0 +1,3552 @@
+{
+  "corpus": [
+    {
+      "summary": "How the Starknet merkle batch anchors note digests",
+      "tags": [
+        "starknet",
+        "architecture"
+      ],
+      "pinned": true,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000100000,
+      "aiStatus": "organized",
+      "security": {
+        "sealed": true,
+        "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+      },
+      "id": "alpha1",
+      "title": "Starknet architecture deep dive",
+      "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+      "category": "Architecture"
+    },
+    {
+      "summary": "Ship the rust core port",
+      "tags": [
+        "tasks"
+      ],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000200000,
+      "aiStatus": "raw",
+      "security": {
+        "sealed": false
+      },
+      "id": "bravo2",
+      "title": "Weekly tasks checklist",
+      "content": "todo: port bm25f search to rust, wire loro crdt merge, test pq crypto envelopes",
+      "category": "Tasks"
+    },
+    {
+      "summary": "",
+      "tags": [
+        "meetings",
+        "product"
+      ],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000300000,
+      "aiStatus": "pending_review",
+      "security": {
+        "sealed": false
+      },
+      "id": "charlie3",
+      "title": "Meeting notes product sync",
+      "content": "discussion about roadmap and ideas for the mobile app with the design team",
+      "category": "Meetings"
+    },
+    {
+      "summary": "useful postgres queries",
+      "tags": [
+        "code",
+        "sql"
+      ],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000400000,
+      "aiStatus": "raw",
+      "security": {
+        "sealed": false
+      },
+      "id": "delta4",
+      "title": "SQL snippet collection",
+      "content": "select * from notes where embedding is not null; create index trigram_idx on notes using gin (content gin_trgm_ops);",
+      "category": "Code"
+    },
+    {
+      "summary": "",
+      "tags": [],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000500000,
+      "aiStatus": "raw",
+      "security": {
+        "sealed": false
+      },
+      "id": "echo5",
+      "title": "",
+      "content": "untitled quick brain dump with a stray starknet mention inside",
+      "category": "Uncategorized"
+    },
+    {
+      "summary": "post quantum vault design",
+      "tags": [
+        "ideas",
+        "pq",
+        "crypto"
+      ],
+      "pinned": true,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000600000,
+      "aiStatus": "organized",
+      "security": {
+        "sealed": true,
+        "contentDigest": "d222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb2"
+      },
+      "id": "foxtrot6",
+      "title": "Ideas for encryption",
+      "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+      "category": "Ideas"
+    },
+    {
+      "summary": "papers to read",
+      "tags": [
+        "reference",
+        "reading"
+      ],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000700000,
+      "aiStatus": "raw",
+      "security": {
+        "sealed": false
+      },
+      "id": "golf7",
+      "title": "Reference reading list",
+      "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
+      "category": "Reference"
+    },
+    {
+      "summary": "choose loro for crdt",
+      "tags": [
+        "architecture",
+        "adr"
+      ],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000800000,
+      "aiStatus": "organized",
+      "security": {
+        "sealed": false
+      },
+      "id": "hotel8",
+      "title": "Architecture decision record",
+      "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
+      "category": "Architecture"
+    },
+    {
+      "summary": "",
+      "tags": [
+        "research"
+      ],
+      "pinned": false,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000900000,
+      "aiStatus": "raw",
+      "security": {
+        "sealed": false
+      },
+      "id": "india9",
+      "title": "Long research notes",
+      "content": "prelude text that goes on for a while about nothing in particular. more filler words extend the body so the snippet window has something to crop around the interesting bit which is a rare zyzzyva hiding deep inside the note body far beyond the snippet cutoff point of one hundred fifty five characters so the ellipsis logic must engage here",
+      "category": "Reference"
+    },
+    {
+      "summary": "archive",
+      "tags": [
+        "archive"
+      ],
+      "pinned": true,
+      "createdAt": 1700000000000,
+      "updatedAt": 1700001000000,
+      "aiStatus": "organized",
+      "security": {
+        "sealed": true,
+        "contentDigest": "d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3"
+      },
+      "id": "juliet10",
+      "title": "Pinned sealed archive",
+      "content": "old sealed content about nothing in particular yet still sealed",
+      "category": "Tasks"
+    }
+  ],
+  "tokenizeCases": [
+    {
+      "input": "Hello, World!",
+      "output": [
+        "hello",
+        "world"
+      ]
+    },
+    {
+      "input": "ml-kem-768 aes-256-gcm",
+      "output": [
+        "ml-kem-768",
+        "aes-256-gcm"
+      ]
+    },
+    {
+      "input": "don't stop believin'",
+      "output": [
+        "don",
+        "t",
+        "stop",
+        "believin"
+      ]
+    },
+    {
+      "input": "  spaces   everywhere  ",
+      "output": [
+        "spaces",
+        "everywhere"
+      ]
+    },
+    {
+      "input": "cat:architecture tag:x",
+      "output": [
+        "cat",
+        "architecture",
+        "tag",
+        "x"
+      ]
+    },
+    {
+      "input": "#hashtag -leading_underscore_",
+      "output": [
+        "hashtag",
+        "leading_underscore"
+      ]
+    },
+    {
+      "input": "under_score_kept dash-kept",
+      "output": [
+        "under_score_kept",
+        "dash-kept"
+      ]
+    },
+    {
+      "input": "CamelCase MixedCase",
+      "output": [
+        "camelcase",
+        "mixedcase"
+      ]
+    },
+    {
+      "input": "trailing- -leading both-sides-",
+      "output": [
+        "trailing",
+        "leading",
+        "both-sides"
+      ]
+    },
+    {
+      "input": "\"quoted\" [bracketed] {braced} <angled>",
+      "output": [
+        "quoted",
+        "bracketed",
+        "braced",
+        "angled"
+      ]
+    },
+    {
+      "input": "tabs\tand\nnewlines",
+      "output": [
+        "tabs",
+        "and",
+        "newlines"
+      ]
+    },
+    {
+      "input": "café naïve résumé",
+      "output": [
+        "café",
+        "naïve",
+        "résumé"
+      ]
+    },
+    {
+      "input": "token*with*stars ~tilde |pipe +plus =equals",
+      "output": [
+        "token",
+        "with",
+        "stars",
+        "tilde",
+        "pipe",
+        "plus",
+        "equals"
+      ]
+    }
+  ],
+  "damerauCases": [
+    {
+      "a": "abc",
+      "b": "abc",
+      "maxDist": 2,
+      "output": 0
+    },
+    {
+      "a": "abc",
+      "b": "abd",
+      "maxDist": 2,
+      "output": 1
+    },
+    {
+      "a": "abc",
+      "b": "acb",
+      "maxDist": 2,
+      "output": 1
+    },
+    {
+      "a": "kitten",
+      "b": "sitting",
+      "maxDist": 3,
+      "output": 3
+    },
+    {
+      "a": "encryption",
+      "b": "encrytpion",
+      "maxDist": 2,
+      "output": 1
+    },
+    {
+      "a": "encryption",
+      "b": "encryption",
+      "maxDist": 2,
+      "output": 0
+    },
+    {
+      "a": "starknet",
+      "b": "starkent",
+      "maxDist": 2,
+      "output": 1
+    },
+    {
+      "a": "starknet",
+      "b": "starknett",
+      "maxDist": 2,
+      "output": 1
+    },
+    {
+      "a": "a",
+      "b": "abcdef",
+      "maxDist": 2,
+      "output": 3
+    },
+    {
+      "a": "",
+      "b": "",
+      "maxDist": 2,
+      "output": 0
+    },
+    {
+      "a": "",
+      "b": "ab",
+      "maxDist": 2,
+      "output": 2
+    },
+    {
+      "a": "ab",
+      "b": "",
+      "maxDist": 2,
+      "output": 2
+    },
+    {
+      "a": "flaw",
+      "b": "lawn",
+      "maxDist": 2,
+      "output": 2
+    },
+    {
+      "a": "xyz",
+      "b": "xyzw",
+      "maxDist": 1,
+      "output": 1
+    },
+    {
+      "a": "xyz",
+      "b": "xyzwq",
+      "maxDist": 1,
+      "output": 2
+    }
+  ],
+  "parseCases": [
+    {
+      "input": "starknet",
+      "output": {
+        "terms": [
+          "starknet"
+        ],
+        "phrases": [],
+        "operators": {},
+        "operatorLabels": []
+      }
+    },
+    {
+      "input": "cat:architecture starknet",
+      "output": {
+        "terms": [
+          "starknet"
+        ],
+        "phrases": [],
+        "operators": {
+          "category": "architecture"
+        },
+        "operatorLabels": [
+          "cat:architecture"
+        ]
+      }
+    },
+    {
+      "input": "category:architecture",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "category": "architecture"
+        },
+        "operatorLabels": [
+          "cat:architecture"
+        ]
+      }
+    },
+    {
+      "input": "tag:starknet #crypto",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "tag": "crypto"
+        },
+        "operatorLabels": [
+          "tag:starknet",
+          "tag:crypto"
+        ]
+      }
+    },
+    {
+      "input": "is:pinned pq:sealed status:raw",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "pinned": true,
+          "sealed": true,
+          "aiStatus": "raw"
+        },
+        "operatorLabels": [
+          "is:pinned",
+          "pq:sealed",
+          "status:raw"
+        ]
+      }
+    },
+    {
+      "input": "pq:unsealed is:unsealed pinned:true",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "sealed": false,
+          "pinned": true
+        },
+        "operatorLabels": [
+          "pq:unsealed",
+          "pq:unsealed",
+          "is:pinned"
+        ]
+      }
+    },
+    {
+      "input": "pq:verified is:sealed",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "sealed": true
+        },
+        "operatorLabels": [
+          "pq:sealed",
+          "pq:sealed"
+        ]
+      }
+    },
+    {
+      "input": "\"exact phrase\" cat:architecture term1 term2 term1",
+      "output": {
+        "terms": [
+          "term1",
+          "term2"
+        ],
+        "phrases": [
+          "exact phrase"
+        ],
+        "operators": {
+          "category": "architecture"
+        },
+        "operatorLabels": [
+          "cat:architecture"
+        ]
+      }
+    },
+    {
+      "input": "status:pending",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "aiStatus": "pending"
+        },
+        "operatorLabels": [
+          "status:pending"
+        ]
+      }
+    },
+    {
+      "input": "status:pending_review",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "aiStatus": "pending_review"
+        },
+        "operatorLabels": [
+          "status:pending_review"
+        ]
+      }
+    },
+    {
+      "input": "cat: tag: status:",
+      "output": {
+        "terms": [
+          "cat",
+          "tag",
+          "status"
+        ],
+        "phrases": [],
+        "operators": {},
+        "operatorLabels": []
+      }
+    },
+    {
+      "input": "#tagonly",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "tag": "tagonly"
+        },
+        "operatorLabels": [
+          "tag:tagonly"
+        ]
+      }
+    },
+    {
+      "input": "\"unclosed quote",
+      "output": {
+        "terms": [
+          "unclosed",
+          "quote"
+        ],
+        "phrases": [],
+        "operators": {},
+        "operatorLabels": []
+      }
+    },
+    {
+      "input": "\"\" empty quotes \"real one\"",
+      "output": {
+        "terms": [
+          "real",
+          "one"
+        ],
+        "phrases": [
+          "empty quotes"
+        ],
+        "operators": {},
+        "operatorLabels": []
+      }
+    },
+    {
+      "input": "cat:a:b:colons",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "category": "a:b:colons"
+        },
+        "operatorLabels": [
+          "cat:a:b:colons"
+        ]
+      }
+    },
+    {
+      "input": "status:raw:extra",
+      "output": {
+        "terms": [],
+        "phrases": [],
+        "operators": {
+          "aiStatus": "raw"
+        },
+        "operatorLabels": [
+          "status:raw"
+        ]
+      }
+    },
+    {
+      "input": "starknet STARKNET Starknet",
+      "output": {
+        "terms": [
+          "starknet"
+        ],
+        "phrases": [],
+        "operators": {},
+        "operatorLabels": []
+      }
+    }
+  ],
+  "queries": [
+    {
+      "query": "",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "archive",
+              "tags": [
+                "archive"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001000000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3"
+              },
+              "id": "juliet10",
+              "title": "Pinned sealed archive",
+              "content": "old sealed content about nothing in particular yet still sealed",
+              "category": "Tasks"
+            },
+            "score": 2,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Pinned sealed archive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "archive",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "post quantum vault design",
+              "tags": [
+                "ideas",
+                "pq",
+                "crypto"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000600000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb2"
+              },
+              "id": "foxtrot6",
+              "title": "Ideas for encryption",
+              "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+              "category": "Ideas"
+            },
+            "score": 2,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Ideas for encryption",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "post quantum vault design",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 2,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Starknet architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "How the Starknet merkle batch anchors note digests",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "research"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000900000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "india9",
+              "title": "Long research notes",
+              "content": "prelude text that goes on for a while about nothing in particular. more filler words extend the body so the snippet window has something to crop around the interesting bit which is a rare zyzzyva hiding deep inside the note body far beyond the snippet cutoff point of one hundred fifty five characters so the ellipsis logic must engage here",
+              "category": "Reference"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Long research notes",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "prelude text that goes on for a while about nothing in particular. more filler words extend the body so the snippet window has something to crop aroun…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "choose loro for crdt",
+              "tags": [
+                "architecture",
+                "adr"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000800000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": false
+              },
+              "id": "hotel8",
+              "title": "Architecture decision record",
+              "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
+              "category": "Architecture"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Architecture decision record",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "choose loro for crdt",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "papers to read",
+              "tags": [
+                "reference",
+                "reading"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000700000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "golf7",
+              "title": "Reference reading list",
+              "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
+              "category": "Reference"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Reference reading list",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "papers to read",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000500000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "echo5",
+              "title": "",
+              "content": "untitled quick brain dump with a stray starknet mention inside",
+              "category": "Uncategorized"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Untitled thought",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "untitled quick brain dump with a stray starknet mention inside",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "useful postgres queries",
+              "tags": [
+                "code",
+                "sql"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000400000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "delta4",
+              "title": "SQL snippet collection",
+              "content": "select * from notes where embedding is not null; create index trigram_idx on notes using gin (content gin_trgm_ops);",
+              "category": "Code"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "SQL snippet collection",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "useful postgres queries",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "meetings",
+                "product"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000300000,
+              "aiStatus": "pending_review",
+              "security": {
+                "sealed": false
+              },
+              "id": "charlie3",
+              "title": "Meeting notes product sync",
+              "content": "discussion about roadmap and ideas for the mobile app with the design team",
+              "category": "Meetings"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Meeting notes product sync",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "discussion about roadmap and ideas for the mobile app with the design team",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "Ship the rust core port",
+              "tags": [
+                "tasks"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "bravo2",
+              "title": "Weekly tasks checklist",
+              "content": "todo: port bm25f search to rust, wire loro crdt merge, test pq crypto envelopes",
+              "category": "Tasks"
+            },
+            "score": 1,
+            "matchedFields": [],
+            "titleSegments": [
+              {
+                "text": "Weekly tasks checklist",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "Ship the rust core port",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "is:pinned",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "archive",
+              "tags": [
+                "archive"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001000000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3"
+              },
+              "id": "juliet10",
+              "title": "Pinned sealed archive",
+              "content": "old sealed content about nothing in particular yet still sealed",
+              "category": "Tasks"
+            },
+            "score": 12,
+            "matchedFields": [
+              "is:pinned"
+            ],
+            "titleSegments": [
+              {
+                "text": "Pinned sealed archive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "archive",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "post quantum vault design",
+              "tags": [
+                "ideas",
+                "pq",
+                "crypto"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000600000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb2"
+              },
+              "id": "foxtrot6",
+              "title": "Ideas for encryption",
+              "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+              "category": "Ideas"
+            },
+            "score": 12,
+            "matchedFields": [
+              "is:pinned"
+            ],
+            "titleSegments": [
+              {
+                "text": "Ideas for encryption",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "post quantum vault design",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 12,
+            "matchedFields": [
+              "is:pinned"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "How the Starknet merkle batch anchors note digests",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "is:pinned"
+        ],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "pq:sealed",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "archive",
+              "tags": [
+                "archive"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001000000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3"
+              },
+              "id": "juliet10",
+              "title": "Pinned sealed archive",
+              "content": "old sealed content about nothing in particular yet still sealed",
+              "category": "Tasks"
+            },
+            "score": 12,
+            "matchedFields": [
+              "pq:sealed"
+            ],
+            "titleSegments": [
+              {
+                "text": "Pinned sealed archive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "archive",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "post quantum vault design",
+              "tags": [
+                "ideas",
+                "pq",
+                "crypto"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000600000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb2"
+              },
+              "id": "foxtrot6",
+              "title": "Ideas for encryption",
+              "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+              "category": "Ideas"
+            },
+            "score": 12,
+            "matchedFields": [
+              "pq:sealed"
+            ],
+            "titleSegments": [
+              {
+                "text": "Ideas for encryption",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "post quantum vault design",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 12,
+            "matchedFields": [
+              "pq:sealed"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "How the Starknet merkle batch anchors note digests",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "pq:sealed"
+        ],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "pq:unsealed is:pinned",
+      "limit": 50,
+      "result": {
+        "hits": [],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "pq:unsealed",
+          "is:pinned"
+        ],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "cat:architecture",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "choose loro for crdt",
+              "tags": [
+                "architecture",
+                "adr"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000800000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": false
+              },
+              "id": "hotel8",
+              "title": "Architecture decision record",
+              "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
+              "category": "Architecture"
+            },
+            "score": 10,
+            "matchedFields": [
+              "cat:architecture"
+            ],
+            "titleSegments": [
+              {
+                "text": "Architecture decision record",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "choose loro for crdt",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 12,
+            "matchedFields": [
+              "cat:architecture"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "How the Starknet merkle batch anchors note digests",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "cat:architecture"
+        ],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "category:architecture",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "choose loro for crdt",
+              "tags": [
+                "architecture",
+                "adr"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000800000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": false
+              },
+              "id": "hotel8",
+              "title": "Architecture decision record",
+              "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
+              "category": "Architecture"
+            },
+            "score": 10,
+            "matchedFields": [
+              "cat:architecture"
+            ],
+            "titleSegments": [
+              {
+                "text": "Architecture decision record",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "choose loro for crdt",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 12,
+            "matchedFields": [
+              "cat:architecture"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "How the Starknet merkle batch anchors note digests",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "cat:architecture"
+        ],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "tag:starknet",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 12,
+            "matchedFields": [
+              "tag:starknet"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "How the Starknet merkle batch anchors note digests",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "tag:starknet"
+        ],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "#starknet",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 12,
+            "matchedFields": [
+              "tag:starknet"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "How the Starknet merkle batch anchors note digests",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "tag:starknet"
+        ],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "status:raw",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "research"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000900000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "india9",
+              "title": "Long research notes",
+              "content": "prelude text that goes on for a while about nothing in particular. more filler words extend the body so the snippet window has something to crop around the interesting bit which is a rare zyzzyva hiding deep inside the note body far beyond the snippet cutoff point of one hundred fifty five characters so the ellipsis logic must engage here",
+              "category": "Reference"
+            },
+            "score": 10,
+            "matchedFields": [
+              "status:raw"
+            ],
+            "titleSegments": [
+              {
+                "text": "Long research notes",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "prelude text that goes on for a while about nothing in particular. more filler words extend the body so the snippet window has something to crop aroun…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "papers to read",
+              "tags": [
+                "reference",
+                "reading"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000700000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "golf7",
+              "title": "Reference reading list",
+              "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
+              "category": "Reference"
+            },
+            "score": 10,
+            "matchedFields": [
+              "status:raw"
+            ],
+            "titleSegments": [
+              {
+                "text": "Reference reading list",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "papers to read",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000500000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "echo5",
+              "title": "",
+              "content": "untitled quick brain dump with a stray starknet mention inside",
+              "category": "Uncategorized"
+            },
+            "score": 10,
+            "matchedFields": [
+              "status:raw"
+            ],
+            "titleSegments": [
+              {
+                "text": "Untitled thought",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "untitled quick brain dump with a stray starknet mention inside",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "useful postgres queries",
+              "tags": [
+                "code",
+                "sql"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000400000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "delta4",
+              "title": "SQL snippet collection",
+              "content": "select * from notes where embedding is not null; create index trigram_idx on notes using gin (content gin_trgm_ops);",
+              "category": "Code"
+            },
+            "score": 10,
+            "matchedFields": [
+              "status:raw"
+            ],
+            "titleSegments": [
+              {
+                "text": "SQL snippet collection",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "useful postgres queries",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "Ship the rust core port",
+              "tags": [
+                "tasks"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "bravo2",
+              "title": "Weekly tasks checklist",
+              "content": "todo: port bm25f search to rust, wire loro crdt merge, test pq crypto envelopes",
+              "category": "Tasks"
+            },
+            "score": 10,
+            "matchedFields": [
+              "status:raw"
+            ],
+            "titleSegments": [
+              {
+                "text": "Weekly tasks checklist",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "Ship the rust core port",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "status:raw"
+        ],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "status:pending",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "meetings",
+                "product"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000300000,
+              "aiStatus": "pending_review",
+              "security": {
+                "sealed": false
+              },
+              "id": "charlie3",
+              "title": "Meeting notes product sync",
+              "content": "discussion about roadmap and ideas for the mobile app with the design team",
+              "category": "Meetings"
+            },
+            "score": 10,
+            "matchedFields": [
+              "status:pending"
+            ],
+            "titleSegments": [
+              {
+                "text": "Meeting notes product sync",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "discussion about roadmap and ideas for the mobile app with the design team",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "status:pending"
+        ],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "starknet",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 11.142,
+            "matchedFields": [
+              "title",
+              "tags",
+              "summary",
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet",
+                "matched": true
+              },
+              {
+                "text": " architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "zero knowledge proof verification on ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": ". the architecture uses merkle trees to anchor note digests onchain. ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": " proofs scale verification for th…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000500000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "echo5",
+              "title": "",
+              "content": "untitled quick brain dump with a stray starknet mention inside",
+              "category": "Uncategorized"
+            },
+            "score": 1.84,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Untitled thought",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "untitled quick brain dump with a stray ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": " mention inside",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "starknet"
+        ]
+      }
+    },
+    {
+      "query": "starknet architecture",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 22.358,
+            "matchedFields": [
+              "title",
+              "tags",
+              "summary",
+              "content",
+              "category"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet",
+                "matched": true
+              },
+              {
+                "text": " ",
+                "matched": false
+              },
+              {
+                "text": "architecture",
+                "matched": true
+              },
+              {
+                "text": " deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "zero knowledge proof verification on ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": ". the ",
+                "matched": false
+              },
+              {
+                "text": "architecture",
+                "matched": true
+              },
+              {
+                "text": " uses merkle trees to anchor note digests onchain. ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": " proofs scale verification for th…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "choose loro for crdt",
+              "tags": [
+                "architecture",
+                "adr"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000800000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": false
+              },
+              "id": "hotel8",
+              "title": "Architecture decision record",
+              "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
+              "category": "Architecture"
+            },
+            "score": 7.287,
+            "matchedFields": [
+              "title",
+              "tags",
+              "category"
+            ],
+            "titleSegments": [
+              {
+                "text": "Architecture",
+                "matched": true
+              },
+              {
+                "text": " decision record",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000500000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "echo5",
+              "title": "",
+              "content": "untitled quick brain dump with a stray starknet mention inside",
+              "category": "Uncategorized"
+            },
+            "score": 1.288,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Untitled thought",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "untitled quick brain dump with a stray ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": " mention inside",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "starknet",
+          "architecture"
+        ]
+      }
+    },
+    {
+      "query": "bm25",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "papers to read",
+              "tags": [
+                "reference",
+                "reading"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000700000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "golf7",
+              "title": "Reference reading list",
+              "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
+              "category": "Reference"
+            },
+            "score": 1.997,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Reference reading list",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "fips 203 ml-kem specification, fips 205 slh-dsa standard, ",
+                "matched": false
+              },
+              {
+                "text": "bm25",
+                "matched": true
+              },
+              {
+                "text": " ranking functions. fips documents are the reference for pq migration",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "Ship the rust core port",
+              "tags": [
+                "tasks"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "bravo2",
+              "title": "Weekly tasks checklist",
+              "content": "todo: port bm25f search to rust, wire loro crdt merge, test pq crypto envelopes",
+              "category": "Tasks"
+            },
+            "score": 1.968,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Weekly tasks checklist",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "todo: port ",
+                "matched": false
+              },
+              {
+                "text": "bm25f",
+                "matched": true
+              },
+              {
+                "text": " search to rust, wire loro crdt merge, test pq crypto envelopes",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "bm25"
+        ]
+      }
+    },
+    {
+      "query": "st",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 9.523,
+            "matchedFields": [
+              "title",
+              "tags",
+              "summary",
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet",
+                "matched": true
+              },
+              {
+                "text": " architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "zero knowledge proof verification on ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": ". the architecture uses merkle trees to anchor note dige",
+                "matched": false
+              },
+              {
+                "text": "st",
+                "matched": true
+              },
+              {
+                "text": "s onchain. ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": " proofs scale verification for th…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000500000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "echo5",
+              "title": "",
+              "content": "untitled quick brain dump with a stray starknet mention inside",
+              "category": "Uncategorized"
+            },
+            "score": 3.668,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Untitled thought",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "untitled quick brain dump with a ",
+                "matched": false
+              },
+              {
+                "text": "stray",
+                "matched": true
+              },
+              {
+                "text": " ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": " mention inside",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "archive",
+              "tags": [
+                "archive"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001000000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3"
+              },
+              "id": "juliet10",
+              "title": "Pinned sealed archive",
+              "content": "old sealed content about nothing in particular yet still sealed",
+              "category": "Tasks"
+            },
+            "score": 2.454,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Pinned sealed archive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "old sealed content about nothing in particular yet ",
+                "matched": false
+              },
+              {
+                "text": "still",
+                "matched": true
+              },
+              {
+                "text": " sealed",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "papers to read",
+              "tags": [
+                "reference",
+                "reading"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000700000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "golf7",
+              "title": "Reference reading list",
+              "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
+              "category": "Reference"
+            },
+            "score": 1.697,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Reference reading li",
+                "matched": false
+              },
+              {
+                "text": "st",
+                "matched": true
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "fips 203 ml-kem specification, fips 205 slh-dsa ",
+                "matched": false
+              },
+              {
+                "text": "standard",
+                "matched": true
+              },
+              {
+                "text": ", bm25 ranking functions. fips documents are the reference for pq migration",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "st"
+        ]
+      }
+    },
+    {
+      "query": "encrytpion",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "post quantum vault design",
+              "tags": [
+                "ideas",
+                "pq",
+                "crypto"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000600000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb2"
+              },
+              "id": "foxtrot6",
+              "title": "Ideas for encryption",
+              "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+              "category": "Ideas"
+            },
+            "score": 4.181,
+            "matchedFields": [
+              "title"
+            ],
+            "titleSegments": [
+              {
+                "text": "Ideas for ",
+                "matched": false
+              },
+              {
+                "text": "encryption",
+                "matched": true
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": true
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "encrytpion"
+        ]
+      }
+    },
+    {
+      "query": "loro crdt",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "choose loro for crdt",
+              "tags": [
+                "architecture",
+                "adr"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000800000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": false
+              },
+              "id": "hotel8",
+              "title": "Architecture decision record",
+              "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
+              "category": "Architecture"
+            },
+            "score": 8.908,
+            "matchedFields": [
+              "summary",
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Architecture decision record",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "we evaluated yjs and automerge and ",
+                "matched": false
+              },
+              {
+                "text": "loro",
+                "matched": true
+              },
+              {
+                "text": "; ",
+                "matched": false
+              },
+              {
+                "text": "loro",
+                "matched": true
+              },
+              {
+                "text": " wins on performance for ",
+                "matched": false
+              },
+              {
+                "text": "crdt",
+                "matched": true
+              },
+              {
+                "text": " merging",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "Ship the rust core port",
+              "tags": [
+                "tasks"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "bravo2",
+              "title": "Weekly tasks checklist",
+              "content": "todo: port bm25f search to rust, wire loro crdt merge, test pq crypto envelopes",
+              "category": "Tasks"
+            },
+            "score": 3.327,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Weekly tasks checklist",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "todo: port bm25f search to rust, wire ",
+                "matched": false
+              },
+              {
+                "text": "loro",
+                "matched": true
+              },
+              {
+                "text": " ",
+                "matched": false
+              },
+              {
+                "text": "crdt",
+                "matched": true
+              },
+              {
+                "text": " merge, test pq crypto envelopes",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "loro",
+          "crdt"
+        ]
+      }
+    },
+    {
+      "query": "\"zero knowledge\"",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 12.35,
+            "matchedFields": [
+              "phrase"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "zero knowledge",
+                "matched": true
+              },
+              {
+                "text": " proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for th…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "zero knowledge"
+        ]
+      }
+    },
+    {
+      "query": "\"zero knowledge\" starknet",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 23.142,
+            "matchedFields": [
+              "title",
+              "tags",
+              "summary",
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet",
+                "matched": true
+              },
+              {
+                "text": " architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "zero knowledge",
+                "matched": true
+              },
+              {
+                "text": " proof verification on ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": ". the architecture uses merkle trees to anchor note digests onchain. ",
+                "matched": false
+              },
+              {
+                "text": "starknet",
+                "matched": true
+              },
+              {
+                "text": " proofs scale verification for th…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "starknet",
+          "zero knowledge"
+        ]
+      }
+    },
+    {
+      "query": "zyzzyva",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "research"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000900000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "india9",
+              "title": "Long research notes",
+              "content": "prelude text that goes on for a while about nothing in particular. more filler words extend the body so the snippet window has something to crop around the interesting bit which is a rare zyzzyva hiding deep inside the note body far beyond the snippet cutoff point of one hundred fifty five characters so the ellipsis logic must engage here",
+              "category": "Reference"
+            },
+            "score": 1.062,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Long research notes",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "…crop around the interesting bit which is a rare ",
+                "matched": false
+              },
+              {
+                "text": "zyzzyva",
+                "matched": true
+              },
+              {
+                "text": " hiding deep inside the note body far beyond the snippet cutoff point of one hundred fifty five char…",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "zyzzyva"
+        ]
+      }
+    },
+    {
+      "query": "fips",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "papers to read",
+              "tags": [
+                "reference",
+                "reading"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000700000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "golf7",
+              "title": "Reference reading list",
+              "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
+              "category": "Reference"
+            },
+            "score": 3.134,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Reference reading list",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "fips",
+                "matched": true
+              },
+              {
+                "text": " 203 ml-kem specification, ",
+                "matched": false
+              },
+              {
+                "text": "fips",
+                "matched": true
+              },
+              {
+                "text": " 205 slh-dsa standard, bm25 ranking functions. ",
+                "matched": false
+              },
+              {
+                "text": "fips",
+                "matched": true
+              },
+              {
+                "text": " documents are the reference for pq migration",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "fips"
+        ]
+      }
+    },
+    {
+      "query": "rust",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "Ship the rust core port",
+              "tags": [
+                "tasks"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000200000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "bravo2",
+              "title": "Weekly tasks checklist",
+              "content": "todo: port bm25f search to rust, wire loro crdt merge, test pq crypto envelopes",
+              "category": "Tasks"
+            },
+            "score": 5.252,
+            "matchedFields": [
+              "summary",
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Weekly tasks checklist",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "todo: port bm25f search to ",
+                "matched": false
+              },
+              {
+                "text": "rust",
+                "matched": true
+              },
+              {
+                "text": ", wire loro crdt merge, test pq crypto envelopes",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "",
+              "tags": [
+                "research"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000900000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "india9",
+              "title": "Long research notes",
+              "content": "prelude text that goes on for a while about nothing in particular. more filler words extend the body so the snippet window has something to crop around the interesting bit which is a rare zyzzyva hiding deep inside the note body far beyond the snippet cutoff point of one hundred fifty five characters so the ellipsis logic must engage here",
+              "category": "Reference"
+            },
+            "score": 0.69,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Long research notes",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "…red fifty five characters so the ellipsis logic ",
+                "matched": false
+              },
+              {
+                "text": "must",
+                "matched": true
+              },
+              {
+                "text": " engage here",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": true
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "rust"
+        ]
+      }
+    },
+    {
+      "query": "kem",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "post quantum vault design",
+              "tags": [
+                "ideas",
+                "pq",
+                "crypto"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000600000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb2"
+              },
+              "id": "foxtrot6",
+              "title": "Ideas for encryption",
+              "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+              "category": "Ideas"
+            },
+            "score": 2.132,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Ideas for encryption",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "ml-kem-768",
+                "matched": true
+              },
+              {
+                "text": " encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "papers to read",
+              "tags": [
+                "reference",
+                "reading"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000700000,
+              "aiStatus": "raw",
+              "security": {
+                "sealed": false
+              },
+              "id": "golf7",
+              "title": "Reference reading list",
+              "content": "fips 203 ml-kem specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
+              "category": "Reference"
+            },
+            "score": 1.438,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Reference reading list",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "fips 203 ",
+                "matched": false
+              },
+              {
+                "text": "ml-kem",
+                "matched": true
+              },
+              {
+                "text": " specification, fips 205 slh-dsa standard, bm25 ranking functions. fips documents are the reference for pq migration",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "kem"
+        ]
+      }
+    },
+    {
+      "query": "zzq",
+      "limit": 50,
+      "result": {
+        "hits": [],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "zzq"
+        ]
+      }
+    },
+    {
+      "query": "a",
+      "limit": 2,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "archive",
+              "tags": [
+                "archive"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001000000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3"
+              },
+              "id": "juliet10",
+              "title": "Pinned sealed archive",
+              "content": "old sealed content about nothing in particular yet still sealed",
+              "category": "Tasks"
+            },
+            "score": 16.166,
+            "matchedFields": [
+              "content",
+              "title",
+              "tags",
+              "summary"
+            ],
+            "titleSegments": [
+              {
+                "text": "Pinned sealed ",
+                "matched": false
+              },
+              {
+                "text": "archive",
+                "matched": true
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "old sealed content ",
+                "matched": false
+              },
+              {
+                "text": "about",
+                "matched": true
+              },
+              {
+                "text": " nothing in particular yet still sealed",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "choose loro for crdt",
+              "tags": [
+                "architecture",
+                "adr"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000800000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": false
+              },
+              "id": "hotel8",
+              "title": "Architecture decision record",
+              "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
+              "category": "Architecture"
+            },
+            "score": 16.038,
+            "matchedFields": [
+              "title",
+              "tags",
+              "category",
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Architecture",
+                "matched": true
+              },
+              {
+                "text": " decision record",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "we evaluated yjs ",
+                "matched": false
+              },
+              {
+                "text": "and",
+                "matched": true
+              },
+              {
+                "text": " ",
+                "matched": false
+              },
+              {
+                "text": "automerge",
+                "matched": true
+              },
+              {
+                "text": " ",
+                "matched": false
+              },
+              {
+                "text": "and",
+                "matched": true
+              },
+              {
+                "text": " loro; loro wins on performance for crdt merging",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "a"
+        ]
+      }
+    },
+    {
+      "query": "cat:architecture loro",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "choose loro for crdt",
+              "tags": [
+                "architecture",
+                "adr"
+              ],
+              "pinned": false,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000800000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": false
+              },
+              "id": "hotel8",
+              "title": "Architecture decision record",
+              "content": "we evaluated yjs and automerge and loro; loro wins on performance for crdt merging",
+              "category": "Architecture"
+            },
+            "score": 4.724,
+            "matchedFields": [
+              "summary",
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Architecture decision record",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "we evaluated yjs and automerge and ",
+                "matched": false
+              },
+              {
+                "text": "loro",
+                "matched": true
+              },
+              {
+                "text": "; ",
+                "matched": false
+              },
+              {
+                "text": "loro",
+                "matched": true
+              },
+              {
+                "text": " wins on performance for crdt merging",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "cat:architecture"
+        ],
+        "queryTerms": [
+          "loro"
+        ]
+      }
+    },
+    {
+      "query": "is:pinned pq:sealed",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "archive",
+              "tags": [
+                "archive"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001000000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3"
+              },
+              "id": "juliet10",
+              "title": "Pinned sealed archive",
+              "content": "old sealed content about nothing in particular yet still sealed",
+              "category": "Tasks"
+            },
+            "score": 12,
+            "matchedFields": [
+              "is:pinned",
+              "pq:sealed"
+            ],
+            "titleSegments": [
+              {
+                "text": "Pinned sealed archive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "archive",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "post quantum vault design",
+              "tags": [
+                "ideas",
+                "pq",
+                "crypto"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000600000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb2"
+              },
+              "id": "foxtrot6",
+              "title": "Ideas for encryption",
+              "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+              "category": "Ideas"
+            },
+            "score": 12,
+            "matchedFields": [
+              "is:pinned",
+              "pq:sealed"
+            ],
+            "titleSegments": [
+              {
+                "text": "Ideas for encryption",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "post quantum vault design",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 12,
+            "matchedFields": [
+              "is:pinned",
+              "pq:sealed"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "How the Starknet merkle batch anchors note digests",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [
+          "is:pinned",
+          "pq:sealed"
+        ],
+        "queryTerms": []
+      }
+    },
+    {
+      "query": "sealed",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "archive",
+              "tags": [
+                "archive"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700001000000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3"
+              },
+              "id": "juliet10",
+              "title": "Pinned sealed archive",
+              "content": "old sealed content about nothing in particular yet still sealed",
+              "category": "Tasks"
+            },
+            "score": 9.408,
+            "matchedFields": [
+              "title",
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Pinned ",
+                "matched": false
+              },
+              {
+                "text": "sealed",
+                "matched": true
+              },
+              {
+                "text": " archive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "old ",
+                "matched": false
+              },
+              {
+                "text": "sealed",
+                "matched": true
+              },
+              {
+                "text": " content about nothing in particular yet still ",
+                "matched": false
+              },
+              {
+                "text": "sealed",
+                "matched": true
+              }
+            ],
+            "fuzzyMatched": false
+          },
+          {
+            "note": {
+              "summary": "How the Starknet merkle batch anchors note digests",
+              "tags": [
+                "starknet",
+                "architecture"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000100000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa111aaa1"
+              },
+              "id": "alpha1",
+              "title": "Starknet architecture deep dive",
+              "content": "zero knowledge proof verification on starknet. the architecture uses merkle trees to anchor note digests onchain. starknet proofs scale verification for the whole network.",
+              "category": "Architecture"
+            },
+            "score": 1.161,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Starknet architecture deep dive",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "…to anchor note digests onchain. starknet proofs ",
+                "matched": false
+              },
+              {
+                "text": "scale",
+                "matched": true
+              },
+              {
+                "text": " verification for the whole network.",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": true
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "sealed"
+        ]
+      }
+    },
+    {
+      "query": "ml-kem-768",
+      "limit": 50,
+      "result": {
+        "hits": [
+          {
+            "note": {
+              "summary": "post quantum vault design",
+              "tags": [
+                "ideas",
+                "pq",
+                "crypto"
+              ],
+              "pinned": true,
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000600000,
+              "aiStatus": "organized",
+              "security": {
+                "sealed": true,
+                "contentDigest": "d222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb222bbb2"
+              },
+              "id": "foxtrot6",
+              "title": "Ideas for encryption",
+              "content": "ml-kem-768 encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+              "category": "Ideas"
+            },
+            "score": 2.825,
+            "matchedFields": [
+              "content"
+            ],
+            "titleSegments": [
+              {
+                "text": "Ideas for encryption",
+                "matched": false
+              }
+            ],
+            "snippetSegments": [
+              {
+                "text": "ml-kem-768",
+                "matched": true
+              },
+              {
+                "text": " encapsulation with aes-256-gcm and slh-dsa signatures for the vault",
+                "matched": false
+              }
+            ],
+            "fuzzyMatched": false
+          }
+        ],
+        "totalIndexed": 10,
+        "parsedOperators": [],
+        "queryTerms": [
+          "ml-kem-768"
+        ]
+      }
+    }
+  ]
+}
