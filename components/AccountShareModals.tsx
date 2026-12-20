@@ -1,16 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
-  Cloud,
   Copy,
-  ExternalLink,
   KeyRound,
   Lock,
-  LogOut,
-  RefreshCw,
   Share2,
   ShieldCheck,
-  Trash2,
   Unlock,
   X,
 } from 'lucide-react';
@@ -24,253 +19,10 @@ import {
   saveOtpShareToFirestore,
   unlockOtpShareFromCloud,
 } from '../services/firebase';
-import { CategoryIcon, CosmaxisLogo, GoogleLogo } from './BrandIcons';
+import { CategoryIcon } from './BrandIcons';
 
 /* -------------------------------------------------------------------------- */
-/* 1. Google Account & Registration Modal                                     */
-/* -------------------------------------------------------------------------- */
-
-interface AccountModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  account: UserAccountState;
-  hasPendingSealedUploads: boolean;
-  pqKeyFingerprint: string;
-  activeShares: OtpShareRecord[];
-  authBusy: boolean;
-  authError: string | null;
-  onGoogleSignIn: () => void;
-  onSignOut: () => void;
-  onSyncNow: () => void;
-  onRevokeShare: (share: OtpShareRecord) => void;
-  onTestUnlockShare: (shareId: string) => void;
-}
-
-export const AccountModal: React.FC<AccountModalProps> = ({
-  isOpen,
-  onClose,
-  account,
-  hasPendingSealedUploads,
-  pqKeyFingerprint,
-  activeShares,
-  authBusy,
-  authError,
-  onGoogleSignIn,
-  onSignOut,
-  onSyncNow,
-  onRevokeShare,
-  onTestUnlockShare,
-}) => {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  if (!isOpen) return null;
-
-  const copyShareUrl = (shareId: string) => {
-    const url = `${window.location.origin}${window.location.pathname}?share=${shareId}`;
-    void navigator.clipboard?.writeText(url);
-    setCopiedId(shareId);
-    setTimeout(() => setCopiedId(null), 1800);
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-lg rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <CosmaxisLogo size={18} className="text-[var(--accent-primary)]" />
-            <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              Account &amp; Cloud Sync
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-raised)] cursor-pointer"
-            aria-label="Close account modal"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="p-5 space-y-5 max-h-[75vh] overflow-y-auto">
-          {!account ? (
-            <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-default)] p-5 text-center space-y-4">
-              <div className="w-12 h-12 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] mx-auto flex items-center justify-center">
-                <GoogleLogo size={24} />
-              </div>
-              <div>
-                <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
-                  Sign in or Register with Google
-                </h3>
-                <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
-                  First-time Google sign-in automatically registers your Cosmaxis Lattis profile,
-                  syncs your workspace across devices, and enables cloud-hosted 6-digit OTP note shares.
-                </p>
-              </div>
-
-              {authError && (
-                <div className="p-2.5 rounded-lg bg-[var(--semantic-danger)]/12 border border-[var(--semantic-danger)]/30 text-xs text-[var(--semantic-danger)] text-left">
-                  {authError}
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={onGoogleSignIn}
-                disabled={authBusy}
-                className="w-full h-11 rounded-xl bg-white hover:bg-neutral-100 text-neutral-900 font-medium text-sm flex items-center justify-center gap-2.5 border border-neutral-300 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <GoogleLogo size={18} />
-                <span>{authBusy ? 'Connecting to Google…' : 'Continue with Google'}</span>
-              </button>
-
-              <p className="text-[11px] text-[var(--text-tertiary)]">
-                Google OAuth only · Your ML-KEM-768 vault secret stays strictly on this device.
-              </p>
-            </div>
-          ) : (
-            <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-default)] p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  {account.photoURL ? (
-                    <img
-                      src={account.photoURL}
-                      alt={account.displayName}
-                      className="w-10 h-10 rounded-full object-cover border border-[var(--border-strong)]"
-                    />
-                  ) : (
-                    <div className="w-10 h-10 rounded-full bg-[var(--accent-muted)] text-[var(--accent-primary)] flex items-center justify-center font-semibold">
-                      {account.displayName.slice(0, 1).toUpperCase()}
-                    </div>
-                  )}
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                        {account.displayName}
-                      </p>
-                      <GoogleLogo size={13} />
-                    </div>
-                    <p className="text-xs text-[var(--text-secondary)] truncate">{account.email}</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-raised)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer"
-                >
-                  <LogOut size={13} />
-                  <span>Sign Out</span>
-                </button>
-              </div>
-
-              <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 text-[var(--text-secondary)]">
-                  <Cloud size={14} className="text-[var(--semantic-success)]" />
-                  <span>
-                    {account.syncStatus === 'syncing'
-                      ? 'Syncing workspace…'
-                      : hasPendingSealedUploads
-                      ? 'Sealed notes pending — use Sync Now to retry'
-                      : account.syncStatus === 'error'
-                      ? 'Sync paused (retry to reconnect)'
-                      : 'Cloud Workspace Registered & Synced'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={onSyncNow}
-                  className="text-[var(--accent-primary)] hover:underline font-medium flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw size={12} />
-                  <span>Sync Now</span>
-                </button>
-              </div>
-
-              <div className="text-[11px] font-mono text-[var(--text-tertiary)] truncate">
-                Device PQ Key: {pqKeyFingerprint}
-              </div>
-            </div>
-          )}
-
-          {/* Active OTP Shares Management */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
-                Active OTP Encrypted Shares ({activeShares.length})
-              </h3>
-            </div>
-
-            {activeShares.length === 0 ? (
-              <p className="text-xs text-[var(--text-tertiary)] py-3 text-center rounded-lg border border-dashed border-[var(--border-default)]">
-                No active OTP shares yet. Open any note and click <strong>Share OTP</strong> to create one.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {activeShares.map((share) => {
-                  const expired = Date.now() > share.expiresAtMs;
-                  return (
-                    <div
-                      key={share.shareId}
-                      className="p-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                          {share.titleHint}
-                        </p>
-                        <p className="text-[11px] font-mono text-[var(--text-tertiary)] mt-0.5">
-                          ID: {share.shareId} · {share.storageMode === 'local' ? 'Local' : 'Cloud'}{' '}
-                          · {expired ? 'Expired' : `Expires ${new Date(share.expiresAtMs).toLocaleDateString()}`}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => copyShareUrl(share.shareId)}
-                          className="h-7 px-2 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-raised)] border border-[var(--border-default)] text-[11px] text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
-                        >
-                          {copiedId === share.shareId ? <Check size={11} /> : <Copy size={11} />}
-                          <span>{copiedId === share.shareId ? 'Copied' : 'Link'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onTestUnlockShare(share.shareId);
-                          }}
-                          className="h-7 px-2 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-raised)] border border-[var(--border-default)] text-[11px] text-[var(--accent-primary)] flex items-center gap-1 cursor-pointer"
-                          title="Open OTP unlock view"
-                        >
-                          <ExternalLink size={11} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRevokeShare(share)}
-                          className="h-7 px-2 rounded hover:bg-[var(--semantic-danger)]/15 text-[var(--text-tertiary)] hover:text-[var(--semantic-danger)] cursor-pointer"
-                          title="Revoke share link"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-/* -------------------------------------------------------------------------- */
-/* 2. Create OTP Encrypted Share Modal                                        */
+/* Create OTP Encrypted Share Modal                                           */
 /* -------------------------------------------------------------------------- */
 
 interface OtpShareModalProps {
@@ -517,7 +269,7 @@ export const OtpShareModal: React.FC<OtpShareModalProps> = ({
 };
 
 /* -------------------------------------------------------------------------- */
-/* 3. OTP Unlock View Modal (?share=<shareId>)                                */
+/* OTP Unlock View Modal (?share=<shareId>)                                   */
 /* -------------------------------------------------------------------------- */
 
 interface OtpUnlockModalProps {

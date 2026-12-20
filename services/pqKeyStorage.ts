@@ -1,4 +1,5 @@
 import { generatePqWorkspaceKeyPair, isFips203KeyPair } from '../core/pqVault';
+import { exportPqKeyBackup, importPqKeyBackup } from '../core/pqKeyBackup';
 import type { PqKeyPairMeta } from '../types';
 
 const LEGACY_KEY = 'cosmaxis-lattis-pq-key-v1';
@@ -169,4 +170,23 @@ export async function rotateWorkspaceKeyPair(keyPair: PqKeyPairMeta, previousKey
   } catch {
     // The IndexedDB check still blocks writes if the notice cannot be sent.
   }
+}
+
+/**
+ * Encrypts the workspace keypair with a user passphrase for offline backup.
+ * The passphrase and plaintext keys never leave the client.
+ */
+export function exportWorkspaceKeyBackup(keyPair: PqKeyPairMeta, passphrase: string): Promise<string> {
+  return exportPqKeyBackup(keyPair, passphrase);
+}
+
+/**
+ * Decrypts and validates a passphrase-protected backup bundle without touching
+ * storage. Callers re-seal notes that depend on the retiring key first, then install
+ * the recovered keypair atomically with rotateWorkspaceKeyPair — the same ordering
+ * as a key rotation — so a bad passphrase or tampered file leaves both the stored
+ * key and every sealed note untouched.
+ */
+export function decryptWorkspaceKeyBackup(bundleJson: string, passphrase: string): Promise<PqKeyPairMeta> {
+  return importPqKeyBackup(bundleJson, passphrase);
 }

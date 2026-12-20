@@ -44,6 +44,13 @@ import {
   verifyNoteAgainstStarknetBatch,
 } from './core/pqVault';
 import {
+  mergeRecoveredNoteForKeyImport,
+  mergeResealedNoteForKeyImport,
+  noteNeedsResealForKeyImport,
+  recoverLockedNoteWithImportedKey,
+  RecoveredKeyImportNote,
+} from './core/pqKeyBackup';
+import {
   buildConflictCopyNote,
   createReconnectNoteDownload,
   mergeRemoteNoteIdempotent,
@@ -62,6 +69,8 @@ import {
 } from './core/syncOutbox';
 import { TRASH_RETENTION_MS } from './core/trashRetention';
 import {
+  decryptWorkspaceKeyBackup,
+  exportWorkspaceKeyBackup,
   loadWorkspaceKeyPair,
   rotateWorkspaceKeyPair,
   subscribeToWorkspaceKeyChanges,
@@ -150,7 +159,7 @@ const AiSetupDialog = lazy(() =>
   import('./components/AiSetupDialog').then((m) => ({ default: m.AiSetupDialog }))
 );
 const AccountModal = lazy(() =>
-  import('./components/AccountShareModals').then((m) => ({ default: m.AccountModal }))
+  import('./components/AccountModal').then((m) => ({ default: m.AccountModal }))
 );
 const OtpShareModal = lazy(() =>
   import('./components/AccountShareModals').then((m) => ({ default: m.OtpShareModal }))
@@ -2488,6 +2497,68 @@ function LattisWorkspaceApp() {
     }
   };
 
+  // Zero-knowledge encrypted backup: the passphrase and plaintext keys never leave this device.
+  const handleExportKeyBackup = useCallback(
+    async (passphrase: string) => {
+      if (!keyPair) throw new Error('The workspace key is unavailable.');
+      const json = await exportWorkspaceKeyBackup(keyPair, passphrase);
+      return { json, keyId: keyPair.keyId };
+    },
+    [keyPair]
+  );
+
+  const handleImportKeyBackup = useCallback(
+    async (bundleJson: string, passphrase: string) => {
+      if (!keyPair) throw new Error('The workspace key is unavailable.');
+      const imported = await decryptWorkspaceKeyBackup(bundleJson, passphrase);
+
+      // Mirror the key-rotation model before the retiring key is discarded: every readable
+      // note still sealed under a different key is re-sealed with the imported key and
+      // re-uploaded, or its cloud copy becomes unrecoverable once the old key is gone.
+      const snapshot = notesRef.current;
+      const resealedAt = Date.now();
+      const rewrapped = new Map<string, { snapshotNote: Note; resealed: Note }>();
+      for (const note of snapshot) {
+        if (!noteNeedsResealForKeyImport(note, imported.keyId)) continue;
+        rewrapped.set(note.id, {
+          snapshotNote: note,
+          resealed: {
+            ...note,
+            security: await sealNoteWithPqVault(note, imported),
+            updatedAt: resealedAt,
+          },
+        });
+      }
+
+      // The original key is present again: re-decrypt notes that arrived locked from other devices.
+      const recovered = new Map<string, RecoveredKeyImportNote>();
+      for (const note of snapshot) {
+        if (!(note.security.locked && note.security.sealed && note.security.cipherPayload)) continue;
+        const recovery = await recoverLockedNoteWithImportedKey(note, imported);
+        if (recovery) recovered.set(note.id, recovery);
+      }
+
+      await rotateWorkspaceKeyPair(imported, keyPair.keyId);
+
+      setNotes((prev) =>
+        prev.map((n) => {
+          const hit = recovered.get(n.id);
+          if (hit) {
+            const merged = mergeRecoveredNoteForKeyImport(n, hit);
+            if (merged !== n) return merged;
+          }
+          const rw = rewrapped.get(n.id);
+          if (rw) return mergeResealedNoteForKeyImport(n, rw.snapshotNote, rw.resealed);
+          return n;
+        })
+      );
+      setKeyPair(imported);
+      rewrapped.forEach(({ resealed }) => scheduleCloudNoteSync(resealed, imported));
+      return { keyId: imported.keyId, recoveredCount: recovered.size };
+    },
+    [keyPair, scheduleCloudNoteSync]
+  );
+
   const handleConnectSepoliaWallet = async () => {
     try {
       const connected = await connectSepoliaBrowserWallet();
@@ -3393,6 +3464,7 @@ function LattisWorkspaceApp() {
               !note.security.locked && pendingSealedUploads.get(`${account.uid}:${note.id}`) === note.updatedAt
             ))}
             pqKeyFingerprint={keyPair?.publicKeyFingerprint || 'Initializing…'}
+            pqKeyAvailable={Boolean(keyPair)}
             activeShares={activeShares}
             authBusy={authBusy}
             authError={authError}
@@ -3401,6 +3473,8 @@ function LattisWorkspaceApp() {
             onSyncNow={() => void handleSyncAllToCloud()}
             onRevokeShare={(s) => void handleRevokeShare(s)}
             onTestUnlockShare={(shareId) => setUnlockShareId(shareId)}
+            onExportKeyBackup={handleExportKeyBackup}
+            onImportKeyBackup={handleImportKeyBackup}
           />
         </Suspense>
       )}
