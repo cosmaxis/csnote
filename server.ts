@@ -55,6 +55,7 @@ import {
   getSepoliaTxReceipt,
   isValidStarknetHex,
 } from './src/lib/starknetRpc.ts';
+import { isManagedAiAdmin, isManagedAiProvider } from './src/lib/aiAccess.ts';
 import { RealtimeSyncHub, type RealtimeSyncHubOptions } from './src/lib/realtimeHub.ts';
 import { registerProductionSite } from './src/lib/staticSite.ts';
 
@@ -325,7 +326,7 @@ const ASK_RESPONSE_SCHEMA = {
 
 function parseProviderHeader(
   req: express.Request,
-  allowServerOmnirouteFallback = true
+  allowServerManagedAccess = false
 ): {
   provider: AllProviderId;
   model: string;
@@ -347,11 +348,10 @@ function parseProviderHeader(
   const customBaseUrl = String(req.header('x-ai-base-url') || '').trim();
   let autoFallback = false;
 
-  // Seamless fallback:
-  // 1) Managed Gemini requested when GEMINI_API_KEY is unset -> route via server OmniRoute ("pro")
-  // 2) Custom BYOP with empty key + empty URL or pointing to omniroute.cosmaxis.com -> use server OmniRoute secret
-  const serverOmniKey = process.env.OMNIROUTE_API_KEY?.trim() || '';
-  if (allowServerOmnirouteFallback && serverOmniKey) {
+  // Cosmaxis Managed infrastructure (OmniRoute / Managed Gemini) strictly uses server secrets
+  // and is only available to verified workspace admins (never accepts client-supplied OmniRoute keys).
+  const serverOmniKey = allowServerManagedAccess ? (process.env.OMNIROUTE_API_KEY?.trim() || '') : '';
+  if (allowServerManagedAccess && serverOmniKey) {
     if (provider === 'cosmaxis_gemini' && !process.env.GEMINI_API_KEY?.trim()) {
       provider = 'cosmaxis_omniroute';
       model = 'pro';
@@ -369,9 +369,66 @@ function parseProviderHeader(
 
   const byokKey =
     provider === 'cosmaxis_omniroute'
-      ? headerKey || serverOmniKey
-      : headerKey;
+      ? serverOmniKey
+      : provider === 'cosmaxis_gemini'
+        ? ''
+        : headerKey;
   return { provider, model, byokKey, customBaseUrl, autoFallback };
+}
+
+function validateAiRequestAccess(params: {
+  provider: AllProviderId;
+  byokKey: string;
+  customBaseUrl: string;
+  managedAdmin: boolean;
+}): { status: number; code: string; error: string } | null {
+  const { provider, byokKey, customBaseUrl, managedAdmin } = params;
+  if (isManagedAiProvider(provider)) {
+    if (!managedAdmin) {
+      return {
+        status: 403,
+        code: 'MANAGED_AI_RESTRICTED',
+        error:
+          'Cosmaxis Managed AI is currently reserved for authorized workspace admins. Connect your own provider (OpenAI, Anthropic, OpenRouter, or Custom BYOP) in AI Setup.',
+      };
+    }
+    if (provider === 'cosmaxis_omniroute' && !byokKey) {
+      return {
+        status: 503,
+        code: 'MANAGED_AI_UNAVAILABLE',
+        error:
+          'Cosmaxis Managed OmniRoute is not enabled on this server yet. Connect a BYOK/BYOP provider for now, or configure server-side managed credentials.',
+      };
+    }
+    if (provider === 'cosmaxis_gemini' && !getGeminiClient()) {
+      return {
+        status: 503,
+        code: 'MANAGED_AI_UNAVAILABLE',
+        error:
+          'Cosmaxis Managed Gemini is not enabled on this server yet. Connect a BYOK/BYOP provider for now, or configure server-side managed credentials.',
+      };
+    }
+    return null;
+  }
+
+  if (provider === 'custom_byop' && !customBaseUrl) {
+    return {
+      status: 400,
+      code: 'AI_SETUP_REQUIRED',
+      error: 'Enter your Custom Provider HTTPS Base URL in AI Setup to use BYOP mode.',
+    };
+  }
+  if (!byokKey) {
+    return {
+      status: 400,
+      code: 'AI_SETUP_REQUIRED',
+      error:
+        provider === 'custom_byop'
+          ? 'Connect your Custom Provider API key in AI Setup to use BYOP mode.'
+          : `Connect your ${provider.toUpperCase()} API key in AI Setup to use BYOK mode.`,
+    };
+  }
+  return null;
 }
 
 const OTP_HASH_HEX_RE = /^[a-f0-9]{64}$/i;
@@ -1077,20 +1134,32 @@ export function createApp(options: CreateAppOptions = {}) {
   /* AI Intelligence & Live Provider Connectivity Routes                      */
   /* ------------------------------------------------------------------------ */
 
+  app.get('/api/ai/capabilities', (req: AuthRequest, res) => {
+    const managedAccess = isManagedAiAdmin(req.user);
+    const managedOmnirouteReady = managedAccess && Boolean(process.env.OMNIROUTE_API_KEY?.trim());
+    const managedGeminiReady = managedAccess && Boolean(process.env.GEMINI_API_KEY?.trim());
+    res.json({
+      managedAccess,
+      managedOmnirouteReady,
+      managedGeminiReady,
+      managedReady: managedOmnirouteReady || managedGeminiReady,
+      supportedByokProviders: ['openai', 'anthropic', 'openrouter', 'custom_byop'],
+    });
+  });
+
   app.post('/api/ai/test', async (req: AuthRequest, res) => {
     const startedAt = Date.now();
-    const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, true);
+    const managedAdmin = isManagedAiAdmin(req.user);
+    const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, managedAdmin);
+    const accessError = validateAiRequestAccess({ provider, byokKey, customBaseUrl, managedAdmin });
+    if (accessError) {
+      res.status(accessError.status).json({ code: accessError.code, error: accessError.error });
+      return;
+    }
 
     try {
       if (provider === 'cosmaxis_gemini') {
-        const ai = getGeminiClient();
-        if (!ai) {
-          res.status(503).json({
-            error:
-              'Cosmaxis Managed Gemini is not configured yet. Add GEMINI_API_KEY in Settings > Secrets, or switch to Cosmaxis OmniRoute / Custom BYOP.',
-          });
-          return;
-        }
+        const ai = getGeminiClient()!;
         const interaction = await ai.interactions.create({
           model: 'gemini-4-hydrogen',
           input: 'Reply with JSON {"status":"ok","message":"Ready"}',
@@ -1103,16 +1172,6 @@ export function createApp(options: CreateAppOptions = {}) {
           resolvedModel: 'gemini-4-hydrogen',
           latencyMs: Date.now() - startedAt,
           preview: (interaction.output_text || 'Ready').slice(0, 120),
-        });
-        return;
-      }
-
-      if (!byokKey) {
-        res.status(400).json({
-          error:
-            provider === 'cosmaxis_omniroute'
-              ? 'Enter your OmniRoute API key above (or configure OMNIROUTE_API_KEY in server secrets).'
-              : `Enter your ${provider.toUpperCase()} API key to test connectivity.`,
         });
         return;
       }
@@ -1153,7 +1212,13 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
 
-    const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, true);
+    const managedAdmin = isManagedAiAdmin(req.user);
+    const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, managedAdmin);
+    const accessError = validateAiRequestAccess({ provider, byokKey, customBaseUrl, managedAdmin });
+    if (accessError) {
+      res.status(accessError.status).json({ code: accessError.code, error: accessError.error });
+      return;
+    }
 
     const systemInstruction =
       'You are the Cosmaxis Lattis editorial intelligence engine. Your job is to take raw, unstructured human notes and prepare a reviewable proposal: fix grammar and spelling, beautify structure cleanly (use headings, bullet points, or "- [ ]" checklists where appropriate, preserve code snippets accurately), choose the single best category (Architecture, Tasks, Ideas, Code, Meetings, or Reference), suggest 2-4 lowercase kebab-case tags, and write a sharp 1-2 sentence executive summary. Never invent facts not present in the note. If the user provides a custom refinement instruction, follow it faithfully while preserving factual accuracy.';
@@ -1170,17 +1235,6 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
       let rawText = '';
 
       if (provider !== 'cosmaxis_gemini') {
-        if (!byokKey) {
-          res.status(400).json({
-            error:
-              provider === 'cosmaxis_omniroute'
-                ? 'Provide your Cosmaxis OmniRoute API key in AI Engine Settings (or set OMNIROUTE_API_KEY in server secrets).'
-                : provider === 'custom_byop'
-                  ? 'Enter your Custom Provider API key in AI Engine Settings (or select Cosmaxis OmniRoute for zero-setup server routing).'
-                  : `Enter your ${provider.toUpperCase()} API key in AI Engine Settings to use BYOK mode.`,
-          });
-          return;
-        }
         const out = await callExternalByokProvider({
           provider,
           apiKey: byokKey,
@@ -1191,15 +1245,7 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
         });
         rawText = out.text;
       } else {
-        const ai = getGeminiClient();
-        if (!ai) {
-          res.status(503).json({
-            error:
-              'Cosmaxis Managed Gemini is not configured on the server yet. Add GEMINI_API_KEY in Settings > Secrets, or configure Cosmaxis OmniRoute / BYOK in AI Engine Settings.',
-          });
-          return;
-        }
-
+        const ai = getGeminiClient()!;
         const interaction = await ai.interactions.create({
           model: 'gemini-4-hydrogen',
           input: promptInput,
@@ -1276,7 +1322,13 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
       return;
     }
 
-    const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, true);
+    const managedAdmin = isManagedAiAdmin(req.user);
+    const { provider, model, byokKey, customBaseUrl } = parseProviderHeader(req, managedAdmin);
+    const accessError = validateAiRequestAccess({ provider, byokKey, customBaseUrl, managedAdmin });
+    if (accessError) {
+      res.status(accessError.status).json({ code: accessError.code, error: accessError.error });
+      return;
+    }
 
     const contextBlock = parseAskContextNotes(payloadNotes)
       .map((n) => {
@@ -1294,17 +1346,6 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
       let rawText = '';
 
       if (provider !== 'cosmaxis_gemini') {
-        if (!byokKey) {
-          res.status(400).json({
-            error:
-              provider === 'cosmaxis_omniroute'
-                ? 'Provide your Cosmaxis OmniRoute API key in AI Engine Settings (or set OMNIROUTE_API_KEY in server secrets).'
-                : provider === 'custom_byop'
-                  ? 'Enter your Custom Provider API key in AI Engine Settings (or select Cosmaxis OmniRoute for zero-setup server routing).'
-                  : `Enter your ${provider.toUpperCase()} API key in AI Engine Settings to use BYOK mode.`,
-          });
-          return;
-        }
         const out = await callExternalByokProvider({
           provider,
           apiKey: byokKey,
@@ -1315,15 +1356,7 @@ Return JSON with keys: proposedTitle, proposedContent, proposedSummary, proposed
         });
         rawText = out.text;
       } else {
-        const ai = getGeminiClient();
-        if (!ai) {
-          res.status(503).json({
-            error:
-              'Cosmaxis Managed Gemini is not configured on the server yet. Add GEMINI_API_KEY in Settings > Secrets, or configure Cosmaxis OmniRoute / BYOK in AI Engine Settings.',
-          });
-          return;
-        }
-
+        const ai = getGeminiClient()!;
         const interaction = await ai.interactions.create({
           model: 'gemini-4-hydrogen',
           input: promptInput,

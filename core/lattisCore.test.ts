@@ -1114,4 +1114,152 @@ test('removeTombstonedNotes removes locally cached notes regardless of client cl
   assert.deepEqual(result.map((n) => n.id), [n2.id]);
 });
 
+test('getAiReadiness guides unconfigured/non-admin users cleanly and AiSetupDialog never prompts for OmniRoute keys', async () => {
+  const {
+    DEFAULT_AI_CAPABILITIES,
+    getAiReadiness,
+    mapAiErrorCodeToSetupReason,
+  } = await import('./aiReadiness');
+  const { AiSetupDialog } = await import('../components/AiSetupDialog');
+
+  const userCaps = {
+    loaded: true,
+    managedAccess: false,
+    managedOmnirouteReady: false,
+    managedGeminiReady: false,
+    managedReady: false,
+  };
+  const adminReadyCaps = {
+    loaded: true,
+    managedAccess: true,
+    managedOmnirouteReady: true,
+    managedGeminiReady: false,
+    managedReady: true,
+  };
+  const adminPendingCaps = {
+    loaded: true,
+    managedAccess: true,
+    managedOmnirouteReady: false,
+    managedGeminiReady: false,
+    managedReady: false,
+  };
+
+  assert.deepEqual(
+    getAiReadiness({
+      config: { enabled: false, provider: 'openai', model: 'gpt-4o-mini', byokKey: 'sk-test' },
+      signedIn: true,
+      capabilities: userCaps,
+    }),
+    { ready: false, reason: 'disabled' }
+  );
+
+  assert.deepEqual(
+    getAiReadiness({
+      config: { enabled: true, provider: 'openai', model: 'gpt-4o-mini', byokKey: 'sk-test' },
+      signedIn: false,
+      capabilities: DEFAULT_AI_CAPABILITIES,
+    }),
+    { ready: false, reason: 'auth_required' }
+  );
+
+  assert.deepEqual(
+    getAiReadiness({
+      config: { enabled: true, provider: 'cosmaxis_omniroute', model: 'pro' },
+      signedIn: true,
+      capabilities: userCaps,
+    }),
+    { ready: false, reason: 'managed_restricted' }
+  );
+
+  assert.deepEqual(
+    getAiReadiness({
+      config: { enabled: true, provider: 'cosmaxis_omniroute', model: 'pro' },
+      signedIn: true,
+      capabilities: adminPendingCaps,
+    }),
+    { ready: false, reason: 'managed_unavailable' }
+  );
+
+  assert.deepEqual(
+    getAiReadiness({
+      config: { enabled: true, provider: 'cosmaxis_omniroute', model: 'pro' },
+      signedIn: true,
+      capabilities: adminReadyCaps,
+    }),
+    { ready: true }
+  );
+
+  assert.deepEqual(
+    getAiReadiness({
+      config: { enabled: true, provider: 'custom_byop', model: 'gpt-4o-mini', byokKey: 'sk-1' },
+      signedIn: true,
+      capabilities: userCaps,
+    }),
+    { ready: false, reason: 'custom_url_missing' }
+  );
+
+  assert.deepEqual(
+    getAiReadiness({
+      config: { enabled: true, provider: 'openai', model: 'gpt-4o-mini' },
+      signedIn: true,
+      capabilities: userCaps,
+    }),
+    { ready: false, reason: 'byok_key_missing' }
+  );
+
+  assert.deepEqual(
+    getAiReadiness({
+      config: { enabled: true, provider: 'openai', model: 'gpt-4o-mini', byokKey: 'sk-123' },
+      signedIn: true,
+      capabilities: userCaps,
+    }),
+    { ready: true }
+  );
+
+  assert.equal(mapAiErrorCodeToSetupReason('MANAGED_AI_RESTRICTED'), 'managed_restricted');
+  assert.equal(mapAiErrorCodeToSetupReason('MANAGED_AI_UNAVAILABLE'), 'managed_unavailable');
+  assert.equal(mapAiErrorCodeToSetupReason('AI_SETUP_REQUIRED'), 'byok_key_missing');
+  assert.equal(mapAiErrorCodeToSetupReason('AUTH_REQUIRED'), 'auth_required');
+
+  const regularMarkup = renderToStaticMarkup(
+    createElement(AiSetupDialog, {
+      isOpen: true,
+      reason: 'managed_restricted',
+      actionLabel: 'analyze this note',
+      config: { enabled: true, provider: 'cosmaxis_omniroute', model: 'pro' },
+      signedIn: true,
+      accountEmail: 'alice@example.test',
+      capabilities: userCaps,
+      onSignIn: () => {},
+      onSaveAndContinue: () => {},
+      onDisableAi: () => {},
+      onOpenFullSettings: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.match(regularMarkup, /Bring Your Own Provider/);
+  assert.match(regularMarkup, /Admin Only/);
+  assert.equal(regularMarkup.includes('OMNIROUTE_API_KEY'), false);
+
+  const adminMarkup = renderToStaticMarkup(
+    createElement(AiSetupDialog, {
+      isOpen: true,
+      reason: 'byok_key_missing',
+      actionLabel: 'analyze this note',
+      config: { enabled: true, provider: 'openai', model: 'gpt-4o-mini' },
+      signedIn: true,
+      accountEmail: 'thinhngo.tony@gmail.com',
+      capabilities: adminReadyCaps,
+      onSignIn: () => {},
+      onSaveAndContinue: () => {},
+      onDisableAi: () => {},
+      onOpenFullSettings: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.match(adminMarkup, /Use Cosmaxis Managed AI/);
+  assert.match(adminMarkup, /thinhngo\.tony@gmail\.com/);
+});
+
+
 

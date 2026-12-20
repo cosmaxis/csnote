@@ -75,7 +75,20 @@ import {
   createSeedProposals,
   createWelcomeNotes,
 } from './core/seedWorkspace';
-import { analyzeNoteViaApi, askWorkspaceAiViaApi } from './services/aiClient';
+import {
+  AiCapabilities,
+  AiSetupReason,
+  DEFAULT_AI_CAPABILITIES,
+  getAiReadiness,
+  isManagedProviderId,
+  mapAiErrorCodeToSetupReason,
+} from './core/aiReadiness';
+import {
+  AiApiError,
+  analyzeNoteViaApi,
+  askWorkspaceAiViaApi,
+  fetchAiCapabilities,
+} from './services/aiClient';
 import {
   deleteNoteFromCloud,
   listUserOtpShares,
@@ -115,6 +128,7 @@ import {
   OtpUnlockModal,
 } from './components/AccountShareModals';
 import { AiSettingsModal } from './components/AiSettingsModal';
+import { AiSetupDialog } from './components/AiSetupDialog';
 import { TrashView } from './components/TrashView';
 import { ImportExportModal } from './components/ImportExportModal';
 import { OfflineIndicator } from './components/PwaControls';
@@ -255,8 +269,12 @@ function LattisWorkspaceApp() {
       byokKey: sessionKey,
     };
   });
-  const [serverGeminiConfigured, setServerGeminiConfigured] = useState(false);
-  const [serverOmnirouteConfigured, setServerOmnirouteConfigured] = useState(false);
+  const [aiCapabilities, setAiCapabilities] = useState<AiCapabilities>(DEFAULT_AI_CAPABILITIES);
+  const [aiSetupPrompt, setAiSetupPrompt] = useState<{
+    reason: AiSetupReason;
+    actionLabel?: string;
+  } | null>(null);
+  const pendingAiActionRef = useRef<((nextConfig: AiEngineConfig) => void) | null>(null);
 
   // Navigation & workspace state (Default to flagship Dashboard!)
   const [section, setSection] = useState<WorkspaceSection>('dashboard');
@@ -589,34 +607,51 @@ function LattisWorkspaceApp() {
     };
   }, [workspaceStorage, hydrationAttempt]);
 
-  // Check server health for configured AI providers and auto-select OmniRoute when Managed Gemini isn't configured
+  // Fetch authenticated AI capabilities whenever the signed-in account changes.
+  // Only verified admin accounts unlock Cosmaxis-managed OmniRoute/Gemini; regular users default to BYOK.
   useEffect(() => {
-    fetch('/api/health')
-      .then((r) => r.json())
-      .then((data) => {
-        const geminiOk = Boolean(data?.aiConfigured);
-        const omniOk = Boolean(data?.omnirouteConfigured);
-        setServerGeminiConfigured(geminiOk);
-        setServerOmnirouteConfigured(omniOk);
-
-        if (omniOk) {
+    if (!account) {
+      setAiCapabilities(DEFAULT_AI_CAPABILITIES);
+      return;
+    }
+    let cancelled = false;
+    void fetchAiCapabilities(account.uid)
+      .then((caps) => {
+        if (cancelled) return;
+        setAiCapabilities(caps);
+        if (caps.managedAccess && caps.managedReady) {
           setAiConfig((prev) => {
-            if (!geminiOk && prev.provider === 'cosmaxis_gemini') {
-              return { ...prev, provider: 'cosmaxis_omniroute', model: 'pro' };
-            }
-            // If user clicked Custom Provider previously without entering a URL or key, auto-route to active OmniRoute
-            if (prev.provider === 'custom_byop' && !prev.byokKey?.trim() && !prev.customBaseUrl?.trim()) {
-              return { ...prev, provider: 'cosmaxis_omniroute', model: 'pro' };
+            if (prev.byokKey?.trim()) return prev;
+            if (caps.managedOmnirouteReady) {
+              if (
+                prev.provider === 'cosmaxis_gemini' ||
+                (prev.provider === 'custom_byop' && !prev.customBaseUrl?.trim()) ||
+                prev.provider === 'openai'
+              ) {
+                return { ...prev, provider: 'cosmaxis_omniroute', model: 'pro' };
+              }
+            } else if (caps.managedGeminiReady && prev.provider === 'cosmaxis_omniroute') {
+              return { ...prev, provider: 'cosmaxis_gemini', model: 'gemini-4-hydrogen' };
             }
             return prev;
           });
           setScanError(null);
+        } else if (!caps.managedAccess) {
+          setAiConfig((prev) => {
+            if (isManagedProviderId(prev.provider)) {
+              return { ...prev, provider: 'openai', model: 'gpt-4o-mini' };
+            }
+            return prev;
+          });
         }
       })
       .catch(() => {
-        // ignore offline check
+        // Keep current capabilities while offline
       });
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [account?.uid]);
 
   // Sync theme to document root
   useEffect(() => {
@@ -1416,6 +1451,7 @@ function LattisWorkspaceApp() {
         !captureOpen &&
         !importExportOpen &&
         !aiSettingsOpen &&
+        !aiSetupPrompt &&
         !accountModalOpen &&
         !shareTargetNote &&
         !unlockShareId &&
@@ -1427,7 +1463,7 @@ function LattisWorkspaceApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandOpen, captureOpen, importExportOpen, aiSettingsOpen, accountModalOpen, shareTargetNote, unlockShareId]);
+  }, [commandOpen, captureOpen, importExportOpen, aiSettingsOpen, aiSetupPrompt, accountModalOpen, shareTargetNote, unlockShareId]);
 
   const activeNotes = useMemo(() => notes.filter((n) => !n.deletedAt), [notes]);
   const trashedNotes = useMemo(() => notes.filter((n) => Boolean(n.deletedAt)), [notes]);
@@ -1567,23 +1603,41 @@ function LattisWorkspaceApp() {
     []
   );
 
-  const checkSessionCanSpend = useCallback(
-    (_estimatedCost = 0.004): string | null => {
-      if (!aiConfig.enabled) {
-        return 'AI is currently disabled. Enable AI in Engine Settings to run analysis.';
-      }
-      return null;
+  const openAiSetup = useCallback(
+    (
+      reason: AiSetupReason,
+      actionLabel?: string,
+      resumeAction?: (nextConfig: AiEngineConfig) => void
+    ) => {
+      pendingAiActionRef.current = resumeAction ?? null;
+      setCommandOpen(false);
+      setAiSetupPrompt({ reason, actionLabel });
     },
-    [aiConfig.enabled]
+    []
   );
 
   const handleAnalyzeSingleNote = useCallback(
-    async (note: Note, quiet = false, instruction?: string): Promise<boolean> => {
+    async (
+      note: Note,
+      quiet = false,
+      instruction?: string,
+      configOverride?: AiEngineConfig
+    ): Promise<boolean> => {
       if (note.security.locked) return false;
-      const guardErr = checkSessionCanSpend(0.004);
-      if (guardErr) {
-        setScanError(guardErr);
-        if (!quiet) showToast(guardErr);
+      const effectiveConfig = configOverride ?? aiConfig;
+      const readiness = getAiReadiness({
+        config: effectiveConfig,
+        signedIn: Boolean(account),
+        capabilities: aiCapabilities,
+      });
+      if (!readiness.ready) {
+        if (!quiet) {
+          openAiSetup(
+            readiness.reason!,
+            instruction ? 'refine this proposal' : 'analyze this note',
+            (nextConfig) => void handleAnalyzeSingleNote(note, quiet, instruction, nextConfig)
+          );
+        }
         return false;
       }
 
@@ -1591,7 +1645,7 @@ function LattisWorkspaceApp() {
       setScanError(null);
 
       try {
-        const res = await analyzeNoteViaApi(note.title, note.content, aiConfig, instruction);
+        const res = await analyzeNoteViaApi(note.title, note.content, effectiveConfig, instruction);
         const proposal: AiReviewProposal = {
           id: `prop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           noteId: note.id,
@@ -1645,6 +1699,17 @@ function LattisWorkspaceApp() {
         }
         return true;
       } catch (err: unknown) {
+        if (err instanceof AiApiError) {
+          const setupReason = mapAiErrorCodeToSetupReason(err.code);
+          if (setupReason) {
+            openAiSetup(
+              setupReason,
+              instruction ? 'refine this proposal' : 'analyze this note',
+              (nextConfig) => void handleAnalyzeSingleNote(note, quiet, instruction, nextConfig)
+            );
+            return false;
+          }
+        }
         const message = err instanceof Error ? err.message : 'AI analysis failed.';
         setScanError(message);
         if (!quiet) showToast(message);
@@ -1657,14 +1722,24 @@ function LattisWorkspaceApp() {
         });
       }
     },
-    [aiConfig, checkSessionCanSpend, debitStrkCompute, showToast]
+    [account, aiCapabilities, aiConfig, debitStrkCompute, openAiSetup, showToast]
   );
 
-  const handleRefineProposal = async (proposal: AiReviewProposal, instruction: string) => {
-    const guardErr = checkSessionCanSpend(0.004);
-    if (guardErr) {
-      setScanError(guardErr);
-      showToast(guardErr);
+  const handleRefineProposal = async (
+    proposal: AiReviewProposal,
+    instruction: string,
+    configOverride?: AiEngineConfig
+  ) => {
+    const effectiveConfig = configOverride ?? aiConfig;
+    const readiness = getAiReadiness({
+      config: effectiveConfig,
+      signedIn: Boolean(account),
+      capabilities: aiCapabilities,
+    });
+    if (!readiness.ready) {
+      openAiSetup(readiness.reason!, 'refine this proposal', (nextConfig) => {
+        void handleRefineProposal(proposal, instruction, nextConfig);
+      });
       return;
     }
 
@@ -1674,7 +1749,7 @@ function LattisWorkspaceApp() {
       const res = await analyzeNoteViaApi(
         proposal.originalSnapshot.title,
         proposal.originalSnapshot.content,
-        aiConfig,
+        effectiveConfig,
         instruction.trim() || 'Refine clarity, grammar, and organization cleanly.'
       );
 
@@ -1704,6 +1779,15 @@ function LattisWorkspaceApp() {
       );
       showToast('Proposal refined with your instruction');
     } catch (err: unknown) {
+      if (err instanceof AiApiError) {
+        const setupReason = mapAiErrorCodeToSetupReason(err.code);
+        if (setupReason) {
+          openAiSetup(setupReason, 'refine this proposal', (nextConfig) => {
+            void handleRefineProposal(proposal, instruction, nextConfig);
+          });
+          return;
+        }
+      }
       const message = err instanceof Error ? err.message : 'Refinement failed.';
       setScanError(message);
       showToast(message);
@@ -1712,18 +1796,31 @@ function LattisWorkspaceApp() {
     }
   };
 
-  const handleScanRawNotes = async () => {
+  const handleScanRawNotes = async (configOverride?: AiEngineConfig) => {
     const rawList = activeNotes.filter(
       (n) => !n.security.locked && (n.aiStatus === 'raw' || n.category === NoteCategory.UNCATEGORIZED)
     );
     if (rawList.length === 0) return;
+
+    const effectiveConfig = configOverride ?? aiConfig;
+    const readiness = getAiReadiness({
+      config: effectiveConfig,
+      signedIn: Boolean(account),
+      capabilities: aiCapabilities,
+    });
+    if (!readiness.ready) {
+      openAiSetup(readiness.reason!, 'scan raw notes', (nextConfig) => {
+        void handleScanRawNotes(nextConfig);
+      });
+      return;
+    }
 
     setIsBatchScanning(true);
     setScanError(null);
     let succeeded = 0;
 
     for (const rawNote of rawList) {
-      const ok = await handleAnalyzeSingleNote(rawNote, true);
+      const ok = await handleAnalyzeSingleNote(rawNote, true, undefined, effectiveConfig);
       if (ok) succeeded++;
       else break;
     }
@@ -2108,16 +2205,23 @@ function LattisWorkspaceApp() {
 
   const handleDropNoteToAiInbox = useCallback(
     (noteId: string) => {
-      if (!aiConfig.enabled) {
-        showToast('AI is currently disabled. Enable AI in Engine Settings first.');
-        return;
-      }
       const target = notes.find((n) => n.id === noteId);
       if (!target) return;
+      const readiness = getAiReadiness({
+        config: aiConfig,
+        signedIn: Boolean(account),
+        capabilities: aiCapabilities,
+      });
+      if (!readiness.ready) {
+        openAiSetup(readiness.reason!, 'analyze this note', (nextConfig) => {
+          void handleAnalyzeSingleNote(target, false, undefined, nextConfig);
+        });
+        return;
+      }
       showToast(`Queuing "${target.title || 'Note'}" for AI Review…`);
       void handleAnalyzeSingleNote(target, false);
     },
-    [aiConfig.enabled, notes, handleAnalyzeSingleNote, showToast]
+    [account, aiCapabilities, aiConfig, notes, handleAnalyzeSingleNote, openAiSetup, showToast]
   );
 
   const handleReorderNote = useCallback(
@@ -2628,16 +2732,38 @@ function LattisWorkspaceApp() {
     showToast(`Updated Starknet signer to ${scheme} (same account address)`);
   };
 
-  const handleAskWorkspaceAi = async (question: string): Promise<AiAskResponse> => {
-    const guardErr = checkSessionCanSpend(0.004);
-    if (guardErr) throw new Error(guardErr);
-    const res = await askWorkspaceAiViaApi(question, activeNotes, aiConfig);
-    debitStrkCompute(
-      'ai_ask',
-      res.strkCost,
-      `Workspace AI Query (${res.tokensUsed} tok)`
-    );
-    return res;
+  const handleAskWorkspaceAi = async (question: string): Promise<AiAskResponse | null> => {
+    const readiness = getAiReadiness({
+      config: aiConfig,
+      signedIn: Boolean(account),
+      capabilities: aiCapabilities,
+    });
+    if (!readiness.ready) {
+      openAiSetup(readiness.reason!, 'ask Workspace AI', () => {
+        setCommandOpen(true);
+      });
+      return null;
+    }
+    try {
+      const res = await askWorkspaceAiViaApi(question, activeNotes, aiConfig);
+      debitStrkCompute(
+        'ai_ask',
+        res.strkCost,
+        `Workspace AI Query (${res.tokensUsed} tok)`
+      );
+      return res;
+    } catch (err: unknown) {
+      if (err instanceof AiApiError) {
+        const setupReason = mapAiErrorCodeToSetupReason(err.code);
+        if (setupReason) {
+          openAiSetup(setupReason, 'ask Workspace AI', () => {
+            setCommandOpen(true);
+          });
+          return null;
+        }
+      }
+      throw err;
+    }
   };
 
   const handleRevokeShare = async (share: OtpShareRecord) => {
@@ -3131,6 +3257,16 @@ function LattisWorkspaceApp() {
         notes={activeNotes}
         aiEnabled={aiConfig.enabled}
         onAskWorkspaceAi={handleAskWorkspaceAi}
+        onOpenAiSetup={() => {
+          const readiness = getAiReadiness({
+            config: aiConfig,
+            signedIn: Boolean(account),
+            capabilities: aiCapabilities,
+          });
+          openAiSetup(readiness.reason ?? 'byok_key_missing', 'ask Workspace AI', () => {
+            setCommandOpen(true);
+          });
+        }}
       />
 
       <ImportExportModal
@@ -3142,12 +3278,56 @@ function LattisWorkspaceApp() {
         onShowToast={showToast}
       />
 
+      <AiSetupDialog
+        isOpen={Boolean(aiSetupPrompt)}
+        reason={aiSetupPrompt?.reason ?? null}
+        actionLabel={aiSetupPrompt?.actionLabel}
+        config={aiConfig}
+        signedIn={Boolean(account)}
+        accountEmail={account?.email}
+        authBusy={authBusy}
+        capabilities={aiCapabilities}
+        onSignIn={handleGoogleSignIn}
+        onSaveAndContinue={(nextConfig) => {
+          setAiConfig(nextConfig);
+          setScanError(null);
+          setAiSetupPrompt(null);
+          const resume = pendingAiActionRef.current;
+          pendingAiActionRef.current = null;
+          showToast(
+            isManagedProviderId(nextConfig.provider)
+              ? 'Connected to Cosmaxis Managed AI'
+              : 'AI provider saved for this session',
+            'ai'
+          );
+          resume?.(nextConfig);
+        }}
+        onDisableAi={() => {
+          pendingAiActionRef.current = null;
+          setAiSetupPrompt(null);
+          setAiConfig((prev) => ({ ...prev, enabled: false }));
+          showToast('AI disabled — running in 100% local offline mode');
+        }}
+        onOpenFullSettings={() => {
+          pendingAiActionRef.current = null;
+          setAiSetupPrompt(null);
+          setAiSettingsTab('engine');
+          setAiSettingsOpen(true);
+        }}
+        onClose={() => {
+          pendingAiActionRef.current = null;
+          setAiSetupPrompt(null);
+        }}
+      />
+
       <AiSettingsModal
         isOpen={aiSettingsOpen}
         initialTab={aiSettingsTab}
         config={aiConfig}
-        serverGeminiConfigured={serverGeminiConfigured}
-        serverOmnirouteConfigured={serverOmnirouteConfigured}
+        signedIn={Boolean(account)}
+        accountEmail={account?.email}
+        capabilities={aiCapabilities}
+        onSignIn={() => void handleGoogleSignIn()}
         onChangeConfig={(next) => {
           setAiConfig(next);
           if (!next.enabled && aiConfig.enabled) {

@@ -821,3 +821,135 @@ test('OTP share creation rejects unsafe IDs, distant expiry, and oversized ciphe
     assert.equal(revoke.status, 400);
   }
 });
+
+test('Cosmaxis Managed AI is restricted to verified admins and never accepts client OmniRoute keys', async (t) => {
+  const { isManagedAiAdmin } = await import('./src/lib/aiAccess.ts');
+  const prevOmni = process.env.OMNIROUTE_API_KEY;
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevAdmins = process.env.COSMAXIS_ADMIN_EMAILS;
+  t.after(() => {
+    if (prevOmni === undefined) delete process.env.OMNIROUTE_API_KEY;
+    else process.env.OMNIROUTE_API_KEY = prevOmni;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
+    if (prevAdmins === undefined) delete process.env.COSMAXIS_ADMIN_EMAILS;
+    else process.env.COSMAXIS_ADMIN_EMAILS = prevAdmins;
+  });
+
+  delete process.env.COSMAXIS_ADMIN_EMAILS;
+  delete process.env.GEMINI_API_KEY;
+  process.env.OMNIROUTE_API_KEY = 'server-omni-secret';
+
+  assert.equal(isManagedAiAdmin({ email: 'thinhngo.tony@gmail.com', email_verified: true }), true);
+  assert.equal(isManagedAiAdmin({ email: 'THINHNGO.TONY@GMAIL.COM', email_verified: true }), true);
+  assert.equal(isManagedAiAdmin({ email: 'thinhngo.tony@gmail.com', email_verified: false }), false);
+  assert.equal(isManagedAiAdmin({ email: 'alice@example.test', email_verified: true }), false);
+
+  const emailAuth: RequestHandler = (req, res, next) => {
+    const email = req.header('x-test-email');
+    if (!email) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const verified = req.header('x-test-verified') !== 'false';
+    (req as AuthRequest).user = {
+      uid: `uid-${email}`,
+      email,
+      email_verified: verified,
+    } as AuthRequest['user'];
+    next();
+  };
+
+  const { app } = createApp({ authMiddleware: emailAuth, aiApiMaxRequests: 100, aiUserMaxRequests: 100 });
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+
+  // Unauthenticated capabilities check fails with 401
+  assert.equal((await fetch(`${srv.baseUrl}/api/ai/capabilities`)).status, 401);
+
+  // Regular verified user cannot see or invoke Cosmaxis Managed AI even when OMNIROUTE_API_KEY is set
+  const userCapsRes = await fetch(`${srv.baseUrl}/api/ai/capabilities`, {
+    headers: { 'x-test-email': 'alice@example.test' },
+  });
+  assert.equal(userCapsRes.status, 200);
+  const userCaps = (await userCapsRes.json()) as {
+    managedAccess: boolean;
+    managedOmnirouteReady: boolean;
+    managedReady: boolean;
+  };
+  assert.equal(userCaps.managedAccess, false);
+  assert.equal(userCaps.managedOmnirouteReady, false);
+  assert.equal(userCaps.managedReady, false);
+
+  // Regular user passing cosmaxis_omniroute (even with a client x-ai-key!) gets 403 MANAGED_AI_RESTRICTED
+  const userOmniRes = await fetch(`${srv.baseUrl}/api/ai/analyze`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-test-email': 'alice@example.test',
+      'x-ai-provider': 'cosmaxis_omniroute',
+      'x-ai-key': 'client-supplied-should-be-ignored',
+    },
+    body: JSON.stringify({ title: 'Hello', content: 'Test note' }),
+  });
+  assert.equal(userOmniRes.status, 403);
+  const userOmniJson = (await userOmniRes.json()) as { code: string; error: string };
+  assert.equal(userOmniJson.code, 'MANAGED_AI_RESTRICTED');
+  assert.equal(userOmniJson.error.includes('OMNIROUTE_API_KEY'), false);
+
+  // Regular user calling custom_byop without key/url must NOT silently fall back to server OMNIROUTE_API_KEY
+  const userByopRes = await fetch(`${srv.baseUrl}/api/ai/analyze`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-test-email': 'alice@example.test',
+      'x-ai-provider': 'custom_byop',
+    },
+    body: JSON.stringify({ title: 'Hello', content: 'Test note' }),
+  });
+  assert.equal(userByopRes.status, 400);
+  const userByopJson = (await userByopRes.json()) as { code: string };
+  assert.equal(userByopJson.code, 'AI_SETUP_REQUIRED');
+
+  // Unverified admin email is rejected with 403 MANAGED_AI_RESTRICTED
+  const unverifiedAdminRes = await fetch(`${srv.baseUrl}/api/ai/test`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-test-email': 'thinhngo.tony@gmail.com',
+      'x-test-verified': 'false',
+      'x-ai-provider': 'cosmaxis_omniroute',
+    },
+    body: JSON.stringify({}),
+  });
+  assert.equal(unverifiedAdminRes.status, 403);
+  assert.equal(((await unverifiedAdminRes.json()) as { code: string }).code, 'MANAGED_AI_RESTRICTED');
+
+  // Verified admin sees managedAccess + managedOmnirouteReady when OMNIROUTE_API_KEY is configured
+  const adminCapsReady = (await (
+    await fetch(`${srv.baseUrl}/api/ai/capabilities`, {
+      headers: { 'x-test-email': 'thinhngo.tony@gmail.com' },
+    })
+  ).json()) as { managedAccess: boolean; managedOmnirouteReady: boolean; managedReady: boolean };
+  assert.equal(adminCapsReady.managedAccess, true);
+  assert.equal(adminCapsReady.managedOmnirouteReady, true);
+  assert.equal(adminCapsReady.managedReady, true);
+
+  // When server OMNIROUTE_API_KEY is unset, verified admin receives clean 503 MANAGED_AI_UNAVAILABLE
+  delete process.env.OMNIROUTE_API_KEY;
+  const adminUnconfiguredRes = await fetch(`${srv.baseUrl}/api/ai/analyze`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-test-email': 'thinhngo.tony@gmail.com',
+      'x-ai-provider': 'cosmaxis_omniroute',
+      'x-ai-key': 'client-key-ignored-for-managed',
+    },
+    body: JSON.stringify({ title: 'Hello', content: 'Test note' }),
+  });
+  assert.equal(adminUnconfiguredRes.status, 503);
+  const adminUnconfiguredJson = (await adminUnconfiguredRes.json()) as { code: string; error: string };
+  assert.equal(adminUnconfiguredJson.code, 'MANAGED_AI_UNAVAILABLE');
+  assert.equal(adminUnconfiguredJson.error.includes('OMNIROUTE_API_KEY'), false);
+});
+

@@ -1,6 +1,18 @@
 import { AiAskResponse, AiEngineConfig, GrammarFix, Note, NoteCategory } from '../types';
+import { AiCapabilities, isManagedProviderId } from '../core/aiReadiness';
 import { normalizeCategory } from '../core/lattisSearch';
 import { authFetch } from './firebase';
+
+export class AiApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string
+  ) {
+    super(message);
+    this.name = 'AiApiError';
+  }
+}
 
 export interface AnalyzeNoteApiResult {
   proposedTitle: string;
@@ -24,10 +36,38 @@ function buildAiHeaders(config: AiEngineConfig): Record<string, string> {
   if (config.provider === 'custom_byop' && config.customBaseUrl?.trim()) {
     headers['x-ai-base-url'] = config.customBaseUrl.trim();
   }
-  if (config.provider !== 'cosmaxis_gemini' && config.byokKey?.trim()) {
+  // Never send a client-side API key for Cosmaxis-managed providers (strictly server-side secrets).
+  if (!isManagedProviderId(config.provider) && config.byokKey?.trim()) {
     headers['x-ai-key'] = config.byokKey.trim();
   }
   return headers;
+}
+
+async function aiAuthFetch(input: string, init: RequestInit, uid?: string): Promise<Response> {
+  try {
+    return await authFetch(input, init, uid);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Sign in with Google to use AI features.';
+    if (message.includes('User must be signed in')) {
+      throw new AiApiError('Sign in with Google to use AI features.', 401, 'AUTH_REQUIRED');
+    }
+    throw err;
+  }
+}
+
+export async function fetchAiCapabilities(uid?: string): Promise<AiCapabilities> {
+  const response = await aiAuthFetch('/api/ai/capabilities', { method: 'GET' }, uid);
+  if (!response.ok) {
+    throw new AiApiError('Could not load AI capabilities.', response.status);
+  }
+  const data = (await response.json().catch(() => ({}))) as Partial<AiCapabilities>;
+  return {
+    loaded: true,
+    managedAccess: Boolean(data.managedAccess),
+    managedOmnirouteReady: Boolean(data.managedOmnirouteReady),
+    managedGeminiReady: Boolean(data.managedGeminiReady),
+    managedReady: Boolean(data.managedReady),
+  };
 }
 
 export async function analyzeNoteViaApi(
@@ -37,10 +77,14 @@ export async function analyzeNoteViaApi(
   instruction?: string
 ): Promise<AnalyzeNoteApiResult> {
   if (!config.enabled) {
-    throw new Error('AI features are currently disabled. Enable AI in Engine Settings to run analysis.');
+    throw new AiApiError(
+      'AI features are currently disabled. Enable AI in Engine Settings to run analysis.',
+      400,
+      'AI_DISABLED'
+    );
   }
 
-  const response = await authFetch('/api/ai/analyze', {
+  const response = await aiAuthFetch('/api/ai/analyze', {
     method: 'POST',
     headers: buildAiHeaders(config),
     body: JSON.stringify({
@@ -53,10 +97,12 @@ export async function analyzeNoteViaApi(
   const payload = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(
+    throw new AiApiError(
       typeof payload.error === 'string'
         ? payload.error
-        : `AI analysis request failed (${response.status}).`
+        : `AI analysis request failed (${response.status}).`,
+      response.status,
+      typeof payload.code === 'string' ? payload.code : response.status === 401 ? 'AUTH_REQUIRED' : undefined
     );
   }
 
@@ -97,10 +143,14 @@ export async function askWorkspaceAiViaApi(
   config: AiEngineConfig
 ): Promise<AiAskResponse> {
   if (!config.enabled) {
-    throw new Error('AI features are currently disabled. Enable AI in Engine Settings to ask AI.');
+    throw new AiApiError(
+      'AI features are currently disabled. Enable AI in Engine Settings to ask AI.',
+      400,
+      'AI_DISABLED'
+    );
   }
 
-  const response = await authFetch('/api/ai/ask', {
+  const response = await aiAuthFetch('/api/ai/ask', {
     method: 'POST',
     headers: buildAiHeaders(config),
     body: JSON.stringify({
@@ -119,10 +169,12 @@ export async function askWorkspaceAiViaApi(
   const payload = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(
+    throw new AiApiError(
       typeof payload.error === 'string'
         ? payload.error
-        : `Workspace AI request failed (${response.status}).`
+        : `Workspace AI request failed (${response.status}).`,
+      response.status,
+      typeof payload.code === 'string' ? payload.code : response.status === 401 ? 'AUTH_REQUIRED' : undefined
     );
   }
 
@@ -145,7 +197,7 @@ export interface AiConnectionTestResult {
 export async function testAiConnectionViaApi(
   config: AiEngineConfig
 ): Promise<AiConnectionTestResult> {
-  const response = await authFetch('/api/ai/test', {
+  const response = await aiAuthFetch('/api/ai/test', {
     method: 'POST',
     headers: buildAiHeaders(config),
     body: JSON.stringify({}),
@@ -153,10 +205,12 @@ export async function testAiConnectionViaApi(
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(
+    throw new AiApiError(
       typeof payload.error === 'string'
         ? payload.error
-        : `Connection test failed (${response.status}).`
+        : `Connection test failed (${response.status}).`,
+      response.status,
+      typeof payload.code === 'string' ? payload.code : response.status === 401 ? 'AUTH_REQUIRED' : undefined
     );
   }
 
