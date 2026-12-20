@@ -28,3 +28,7 @@ dev-dist
 *.njsproj
 *.sln
 *.sw?
+
+# Starknet/Scarb build artifacts
+contracts/target/
+contracts/.snfoundry_cache/
