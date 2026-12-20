@@ -1,0 +1,40 @@
+[package]
+name = "lattis-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Rust core for Lattis: BM25F/trigram search, Loro CRDT note documents, and NIST FIPS 203/205 post-quantum vault primitives interoperable with core/lattisSearch.ts and core/pqVault.ts"
+
+[lib]
+# cdylib for the wasm-bindgen artifact, rlib for native consumers and tests.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+wasm = ["wasm-bindgen", "getrandom/wasm_js"]
+
+[dependencies]
+aes-gcm = "=0.11.1"
+base64 = "=0.23.1"
+getrandom = "=0.4.4"
+hex = "=0.4.3"
+loro = "=1.20.0"
+# loro 1.20.0 declares a semver-range dependency on its internal crates and
+# 1.21.x broke API compatibility; pin the matching 1.20.0 releases.
+loro-internal = "=1.20.0"
+loro-common = "=1.20.0"
+loro-delta = "=1.20.0"
+ml-kem = "=0.3.8"
+rand_core = "=0.10.1"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.11.3"
+slh-dsa = "=0.2.0"
+wasm-bindgen = { version = "=0.2.130", optional = true }
+# std::time::Instant panics on wasm32-unknown-unknown; web-time falls back to
+# performance.now() there and std everywhere else.
+web-time = "=1.1.0"
+zeroize = "=1.9.2"
+
+[dev-dependencies]
+serde_json = "=1.0.154"

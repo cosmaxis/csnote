@@ -24,7 +24,7 @@
 | **Smart View & Editor** | Auto-renders Markdown headings, clickable checklists, bold/links + **fence-free code auto-detection** (Rust, Cairo, SQL, Python, TS, JSON, Bash). **Cursor-style inline `Tab` ghost autocomplete** in Write mode (`0px` shift) |
 | **Fast UX** | **Highlight-to-Copy** + `+ Task` popover, **Right-Click menus** (tags, notes, categories), icon category picker, drag-to-reorder & drag-to-file, dark/light themes |
 | **Lattis Search (`⌘K`)** | In-memory hybrid engine (`< 5ms`): Prefix Trie + Inverted Index + Trigrams + BM25F + typo tolerance + operators (`cat:`, `tag:`, `is:pinned`, `pq:sealed`, `status:raw`) |
-| **AI Review Inbox** | Zero silent edits — inline diff, retry/refine with custom instruction, field checkboxes, one-click **Approve All** + **Undo**. Supports **Cosmaxis OmniRoute**, Gemini, OpenAI, Anthropic, OpenRouter, **BYOK/BYOP**, or **100% AI Off** |
+| **AI Review Inbox** | Zero silent edits — inline diff, retry/refine with custom instruction, field checkboxes, one-click **Approve All** + **Undo**. Guided **AI Setup dialog**: admin-gated **Cosmaxis Managed AI** (OmniRoute / Gemini), **BYOK/BYOP** (OpenAI, Anthropic, OpenRouter, custom OpenAI-compatible endpoint), or **100% AI Off** |
 | **PQ Vault & Sharing** | Client-side **NIST FIPS 203 ML-KEM-768 + FIPS 205 SLH-DSA + AES-256-GCM** sealing, Starknet Merkle root batching & 1-bit tamper check, **6-digit OTP** encrypted note sharing |
 | **Cloud & Real-Time** | Google Auth, **Cloud SQL PostgreSQL** (`Drizzle ORM`), **WebSocket sync (`/ws/sync`)**, Cloudflare R2 / S3 blob tiering (`>16KB`) |
 
@@ -78,6 +78,8 @@ npm install
 npm run dev          # Express + Vite + WebSocket on http://localhost:3000
 ```
 
+The first launch seeds a single pinned **Welcome to Cosmaxis Lattis** note with a quick-start checklist; if it is still untouched when the first cloud sync downloads your workspace, it is dropped instead of merged.
+
 | Command | Action |
 |---|---|
 | `npm run dev` | Start full-stack server + client with hot reload (`:3000`) |
@@ -110,6 +112,10 @@ FRAME_ANCESTORS=
 # AI Providers (server-side only — never exposed to browser)
 OMNIROUTE_API_KEY=
 GEMINI_API_KEY=
+
+# Comma-separated verified-email allowlist for admin-only Cosmaxis Managed AI
+# (unset = built-in default owner; empty = disabled for every account)
+COSMAXIS_ADMIN_EMAILS=
 
 # Optional Starknet Sepolia custom JSON-RPC endpoint
 STARKNET_SEPOLIA_RPC_URL=
@@ -172,8 +178,9 @@ docker run -d --env-file .env -p 3000:3000 csnote
 - **Encryption**: Local **ML-KEM-768 (FIPS 203)** key encapsulation + **AES-256-GCM** payload encryption (`@noble/post-quantum` + Web Crypto).
 - **Signatures & Integrity**: **SLH-DSA (FIPS 205)** signatures + SHA-256 Merkle batch verification on Starknet Sepolia.
 - **Key Hygiene**: Server secrets stay in `process.env`; BYOK keys live only in tab-scoped `sessionStorage` (cleared on tab close).
+- **AI access tiers**: Every `/api/ai/*` route requires Google sign-in. **Cosmaxis Managed AI** (`cosmaxis_omniroute` / `cosmaxis_gemini`) runs strictly on server-side secrets (`OMNIROUTE_API_KEY` / `GEMINI_API_KEY`) — client-supplied keys are never accepted for it — and is restricted to accounts whose **verified** Firebase email appears in `COSMAXIS_ADMIN_EMAILS` (comma-separated, case-insensitive; unset defaults to the built-in owner address `thinhngo.tony@gmail.com`, an empty value disables Managed AI for everyone). Other accounts receive `403 MANAGED_AI_RESTRICTED`, and the guided **AI Setup** dialog walks them through **BYOK/BYOP** instead: OpenAI, Anthropic, OpenRouter, or a custom OpenAI-compatible HTTPS endpoint that is SSRF-validated (HTTPS only, pinned address, no redirects). `GET /api/ai/capabilities` reports the signed-in account's managed access and server key readiness; `POST /api/ai/test` runs a live connectivity check of the configured provider.
 - **Transport hardening**: Production responses carry a Content-Security-Policy (scripts from this origin and Google sign-in only, no inline scripts), same-origin framing by default, and HSTS over HTTPS. API traffic is rate limited per client address, AI routes also per account.
-- **Offline changes**: Edits and permanent deletes made while the cloud is unreachable are queued in the browser and sent when it is reachable again. A permanent delete is not recorded on the server, so a device that was offline when it happened keeps its copy and uploads it again on its next edit or **Sync Now**.
+- **Offline changes**: The workspace (notes, AI proposals, Starknet batches, wallet) persists locally in **IndexedDB**, migrating legacy localStorage data on first launch and atomically falling back to it when an IndexedDB write fails. Edits and permanent deletes made while the cloud is unreachable are queued in an outbox shared by every tab and sent when it is reachable again. A permanent delete is recorded on the server as a **90-day tombstone** (`note_tombstones`): note downloads list active tombstones so a device that was offline when it happened removes its local copy, and writes to a tombstoned ID are rejected with **`410 Gone`** until the retention window expires. Every synced note carries a monotonic server `version`; uploads send `expectedVersion`, and a mismatch returns **`409 Conflict`** with the current server note — the app adopts the server version and preserves the overwritten local edits as a separate `<title> (Conflict Copy)` note.
 - **Sealed cloud sync**: New writes to PostgreSQL and its blob tier store a PQ ciphertext envelope, not a sealed note's title, content, summary, or tags. A profile without the matching workspace key shows the note as locked. Older rows originally stored in plaintext remain readable to the signed-in owner for recovery; syncing them again writes ciphertext. This does not erase historical plaintext copies or backups.
 - **Workspace keys**: The browser encrypts the PQ keypair with AES-GCM and stores it with a non-extractable Web Crypto key in IndexedDB. Legacy plaintext localStorage keys are removed only after encrypted storage succeeds. Clearing browser site data removes the key. This protects stored key material, not against malicious code running on the same origin.
 
@@ -188,8 +195,10 @@ docker run -d --env-file .env -p 3000:3000 csnote
 |---|---|
 | `GET /api/health` | Readiness: engine, DB, WebSocket, AI & Starknet status (`503` when PostgreSQL is unreachable) |
 | `GET /api/health/live` | Liveness: process is up |
-| `GET /api/notes?limit=&cursor=` | Authenticated note download, newest first, up to 200 per page; follow `nextCursor` |
-| `PUT/DELETE /api/notes/:id` | Authenticated note upsert and permanent delete (PostgreSQL + R2); content over 200,000 characters is rejected with `413` |
+| `GET /api/notes?limit=&cursor=` | Authenticated note download, newest first, up to 200 per page; follow `nextCursor`. The first page also lists `expiredTrash` and active delete `tombstones` |
+| `PUT/DELETE /api/notes/:id` | Authenticated note upsert and permanent delete (PostgreSQL + R2); content over 200,000 characters is rejected with `413`. Upserts may include `expectedVersion`: a mismatch returns `409 Conflict` with the current server note, and writing a tombstoned ID returns `410 Gone`. Delete records a 90-day tombstone |
+| `GET /api/ai/capabilities` | Signed-in account's AI access: Managed AI admin status, server key readiness, supported BYOK providers |
+| `POST /api/ai/test` | Live connectivity test for the configured provider (managed or BYOK/BYOP) |
 | `POST /api/ai/analyze` | Stateless grammar, formatting, category & summary proposal |
 | `POST /api/ai/ask` | Grounded Q&A across workspace notes |
 | `GET/POST/DELETE /api/shares` | 6-digit OTP encrypted note shares |
