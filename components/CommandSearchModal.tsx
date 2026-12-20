@@ -21,7 +21,8 @@ interface CommandSearchModalProps {
   onSelectNote: (noteId: string) => void;
   notes: Note[];
   aiEnabled: boolean;
-  onAskWorkspaceAi: (question: string) => Promise<AiAskResponse>;
+  onAskWorkspaceAi: (question: string) => Promise<AiAskResponse | null>;
+  onOpenAiSetup?: () => void;
 }
 
 export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
@@ -32,6 +33,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
   notes,
   aiEnabled,
   onAskWorkspaceAi,
+  onOpenAiSetup,
 }) => {
   const [mode, setMode] = useState<'search' | 'ask'>('search');
   const [query, setQuery] = useState('');
@@ -96,7 +98,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
     setAiError(null);
     try {
       const response = await onAskWorkspaceAi(trimmed);
-      setAiAnswer(response);
+      if (response) setAiAnswer(response);
     } catch (err: unknown) {
       setAiError(err instanceof Error ? err.message : 'Unable to reach workspace AI.');
     } finally {
@@ -288,10 +290,24 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
               {aiError && (
                 <div
                   role="alert"
-                  className="p-3.5 rounded-lg bg-[var(--status-danger-muted)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger)] flex items-start gap-2"
+                  className="p-3.5 rounded-lg bg-[var(--status-danger-muted)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger)] flex items-start justify-between gap-3"
                 >
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{aiError}</span>
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{aiError}</span>
+                  </div>
+                  {onOpenAiSetup && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenAiSetup();
+                      }}
+                      className="shrink-0 px-2.5 py-1 rounded-md bg-[var(--surface-default)] hover:bg-[var(--surface-raised)] border border-[var(--border-strong)] text-[11px] font-semibold text-[var(--content-primary)] cursor-pointer"
+                    >
+                      Configure AI
+                    </button>
+                  )}
                 </div>
               )}
 

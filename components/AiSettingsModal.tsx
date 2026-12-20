@@ -6,7 +6,10 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  Lock,
+  LogIn,
   Power,
+  Server,
   Shield,
   SlidersHorizontal,
   Terminal,
@@ -15,6 +18,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { AiEngineConfig, AiProviderId } from '../types';
+import { AiCapabilities, isManagedProviderId } from '../core/aiReadiness';
 import { AiConnectionTestResult, testAiConnectionViaApi } from '../services/aiClient';
 import {
   AndroidLogo,
@@ -29,37 +33,41 @@ interface AiSettingsModalProps {
   isOpen: boolean;
   initialTab?: 'engine' | 'cli';
   config: AiEngineConfig;
-  serverGeminiConfigured: boolean;
-  serverOmnirouteConfigured?: boolean;
+  signedIn: boolean;
+  accountEmail?: string;
+  capabilities: AiCapabilities;
+  onSignIn?: () => void;
   onChangeConfig: (next: AiEngineConfig) => void;
   onClose: () => void;
 }
 
-const PROVIDER_CATALOG: Array<{
+interface ProviderCatalogItem {
   id: AiProviderId;
   name: string;
   subtitle: string;
   defaultModel: string;
   models: string[];
-  requiresByokKey: boolean;
+  managed: boolean;
   endpointLabel?: string;
-}> = [
+}
+
+const PROVIDER_CATALOG: ProviderCatalogItem[] = [
   {
     id: 'cosmaxis_omniroute',
     name: 'Cosmaxis OmniRoute',
-    subtitle: 'omniroute.cosmaxis.com/v1 · Model "pro" + custom routing',
+    subtitle: 'Cosmaxis-hosted smart router · Server-managed credentials only',
     defaultModel: 'pro',
     models: ['pro', 'fast', 'reasoning'],
-    requiresByokKey: true,
+    managed: true,
     endpointLabel: 'https://omniroute.cosmaxis.com/v1',
   },
   {
     id: 'cosmaxis_gemini',
     name: 'Cosmaxis Managed Gemini',
-    subtitle: 'Server-side Gemini proxy · No client key required',
+    subtitle: 'Server-side Gemini proxy · Zero client key required',
     defaultModel: 'gemini-4-hydrogen',
     models: ['gemini-4-hydrogen'],
-    requiresByokKey: false,
+    managed: true,
   },
   {
     id: 'openai',
@@ -67,7 +75,7 @@ const PROVIDER_CATALOG: Array<{
     subtitle: 'Bring your own OpenAI API key · Session-only memory',
     defaultModel: 'gpt-4o-mini',
     models: ['gpt-4o-mini', 'gpt-4o', 'o3-mini'],
-    requiresByokKey: true,
+    managed: false,
   },
   {
     id: 'anthropic',
@@ -75,7 +83,7 @@ const PROVIDER_CATALOG: Array<{
     subtitle: 'Bring your own Anthropic API key · Session-only memory',
     defaultModel: 'claude-3-5-sonnet-latest',
     models: ['claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
-    requiresByokKey: true,
+    managed: false,
   },
   {
     id: 'openrouter',
@@ -87,17 +95,20 @@ const PROVIDER_CATALOG: Array<{
       'anthropic/claude-3.5-sonnet',
       'meta-llama/llama-3.3-70b-instruct',
     ],
-    requiresByokKey: true,
+    managed: false,
   },
   {
     id: 'custom_byop',
     name: 'Custom Provider (BYOP)',
     subtitle: 'Any HTTPS OpenAI-compatible endpoint (Groq, DeepSeek, LiteLLM, vLLM)',
-    defaultModel: 'pro',
-    models: ['pro'],
-    requiresByokKey: true,
+    defaultModel: 'gpt-4o-mini',
+    models: ['gpt-4o-mini'],
+    managed: false,
   },
 ];
+
+const MANAGED_PROVIDERS = PROVIDER_CATALOG.filter((p) => p.managed);
+const BYOK_PROVIDERS = PROVIDER_CATALOG.filter((p) => !p.managed);
 
 const CLI_SNIPPETS = [
   {
@@ -113,12 +124,13 @@ const CLI_SNIPPETS = [
     cmd: 'lattis vault seal --pq ml-kem-768 && lattis strk anchor --paymaster',
   },
   {
-    label: 'Live REST API: analyze via Cosmaxis OmniRoute ("pro")',
-    cmd: `curl -X POST http://localhost:3000/api/ai/analyze \\
+    label: 'Live REST API: analyze via BYOK OpenAI (authenticated Bearer token)',
+    cmd: `curl -X POST https://notes.cosmaxis.com/api/ai/analyze \\
+  -H "Authorization: Bearer YOUR_FIREBASE_ID_TOKEN" \\
   -H "Content-Type: application/json" \\
-  -H "x-ai-provider: cosmaxis_omniroute" \\
-  -H "x-ai-model: pro" \\
-  -H "x-ai-key: YOUR_OMNIROUTE_KEY" \\
+  -H "x-ai-provider: openai" \\
+  -H "x-ai-model: gpt-4o-mini" \\
+  -H "x-ai-key: YOUR_OPENAI_API_KEY" \\
   -d '{"title":"Sync Notes","content":"fix api latency","instruction":"Convert to bullet checklist"}'`,
   },
 ];
@@ -127,8 +139,10 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
   isOpen,
   initialTab = 'engine',
   config,
-  serverGeminiConfigured,
-  serverOmnirouteConfigured = false,
+  signedIn,
+  accountEmail,
+  capabilities,
+  onSignIn,
   onChangeConfig,
   onClose,
 }) => {
@@ -162,6 +176,11 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
 
   const selectedMeta =
     PROVIDER_CATALOG.find((p) => p.id === config.provider) || PROVIDER_CATALOG[0];
+  const isManagedSelected = isManagedProviderId(config.provider);
+  const selectedManagedReady =
+    config.provider === 'cosmaxis_omniroute'
+      ? capabilities.managedOmnirouteReady
+      : capabilities.managedGeminiReady || capabilities.managedOmnirouteReady;
 
   const handleSelectProvider = (provider: AiProviderId) => {
     const meta = PROVIDER_CATALOG.find((p) => p.id === provider)!;
@@ -171,6 +190,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
       ...config,
       provider,
       model: meta.defaultModel,
+      ...(provider !== config.provider ? { byokKey: undefined } : {}),
     });
   };
 
@@ -194,6 +214,57 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
     setTimeout(() => setCopiedIdx(null), 1600);
   };
 
+  const renderProviderCard = (p: ProviderCatalogItem) => {
+    const active = config.provider === p.id;
+    const managedReady =
+      p.id === 'cosmaxis_omniroute'
+        ? capabilities.managedOmnirouteReady
+        : capabilities.managedGeminiReady || capabilities.managedOmnirouteReady;
+    return (
+      <button
+        key={p.id}
+        type="button"
+        onClick={() => handleSelectProvider(p.id)}
+        className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+          active
+            ? 'bg-[var(--accent-muted)]/60 border-[var(--accent-primary)]'
+            : 'bg-[var(--bg-canvas)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 mb-1.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <ProviderLogo provider={p.id} size={18} />
+            <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+              {p.name}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {p.managed && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium inline-flex items-center gap-1 ${
+                  capabilities.managedAccess && managedReady
+                    ? 'bg-[var(--status-success-muted)] text-[var(--semantic-success)]'
+                    : capabilities.managedAccess
+                      ? 'bg-amber-500/15 text-[var(--semantic-warning)]'
+                      : 'bg-[var(--bg-raised)] text-[var(--text-tertiary)]'
+                }`}
+              >
+                {!capabilities.managedAccess && <Lock size={9} />}
+                {capabilities.managedAccess && managedReady
+                  ? 'Admin Active'
+                  : capabilities.managedAccess
+                    ? 'Server Pending'
+                    : 'Admin Only'}
+              </span>
+            )}
+            {active && <Check size={14} className="text-[var(--accent-primary)]" />}
+          </div>
+        </div>
+        <p className="text-[11px] text-[var(--text-secondary)] leading-snug">{p.subtitle}</p>
+      </button>
+    );
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
@@ -207,7 +278,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
           <div className="flex items-center gap-2.5">
             <SlidersHorizontal size={17} className="text-[var(--accent-primary)]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              AI Engine, OmniRoute BYOK &amp; Developer CLI/API
+              AI Engine, BYOK / BYOP &amp; Developer CLI/API
             </h2>
           </div>
           <button
@@ -284,50 +355,44 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
               </div>
 
               {/* Provider Selector */}
-              <div className={`space-y-3 ${!config.enabled ? 'opacity-45 pointer-events-none' : ''}`}>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
-                  Select AI Provider
-                </h3>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {PROVIDER_CATALOG.map((p) => {
-                    const active = config.provider === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => handleSelectProvider(p.id)}
-                        className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
-                          active
-                            ? 'bg-[var(--accent-muted)]/60 border-[var(--accent-primary)]'
-                            : 'bg-[var(--bg-canvas)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between mb-1.5">
-                          <div className="flex items-center gap-2">
-                            <ProviderLogo provider={p.id} size={18} />
-                            <span className="text-xs font-semibold text-[var(--text-primary)]">
-                              {p.name}
-                            </span>
-                          </div>
-                          {active && <Check size={14} className="text-[var(--accent-primary)]" />}
-                        </div>
-                        <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
-                          {p.subtitle}
-                        </p>
-                      </button>
-                    );
-                  })}
+              <div className={`space-y-4 ${!config.enabled ? 'opacity-45 pointer-events-none' : ''}`}>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+                      Bring Your Own Provider (BYOK / BYOP)
+                    </h3>
+                    <span className="text-[11px] text-[var(--text-tertiary)]">
+                      Available to all signed-in users
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {BYOK_PROVIDERS.map(renderProviderCard)}
+                  </div>
                 </div>
 
-                {/* Model, Key & Live Connectivity Test */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-tertiary)] flex items-center gap-1.5">
+                      <Server size={12} />
+                      <span>Cosmaxis Managed Infrastructure</span>
+                    </h3>
+                    <span className="text-[11px] text-[var(--text-tertiary)]">
+                      Server-managed · Authorized admins
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {MANAGED_PROVIDERS.map(renderProviderCard)}
+                  </div>
+                </div>
+
+                {/* Selected Provider Configuration & Live Connectivity Test */}
                 <div className="p-4 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-3">
                   {selectedMeta.endpointLabel && (
                     <div className="text-[11px] font-mono text-[var(--text-tertiary)] flex flex-wrap items-center justify-between gap-2">
                       <span>Endpoint: {selectedMeta.endpointLabel}</span>
-                      {config.provider === 'cosmaxis_omniroute' && serverOmnirouteConfigured && (
+                      {isManagedSelected && capabilities.managedAccess && selectedManagedReady && (
                         <span className="text-[var(--semantic-success)] font-sans font-medium">
-                          Server key active · Ready with zero setup
+                          Admin access active · Zero client setup
                         </span>
                       )}
                     </div>
@@ -344,7 +409,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
                         onChange={(e) =>
                           onChangeConfig({ ...config, customBaseUrl: e.target.value })
                         }
-                        placeholder="https://omniroute.cosmaxis.com/v1 or https://api.groq.com/openai/v1"
+                        placeholder="https://api.groq.com/openai/v1"
                         className="w-full h-9 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] focus:border-[var(--accent-primary)] text-xs font-mono text-[var(--text-primary)] outline-none"
                       />
                     </div>
@@ -382,29 +447,22 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
                       )}
                     </div>
 
-                    {selectedMeta.requiresByokKey ? (
+                    {!isManagedSelected ? (
                       <div className="space-y-1">
                         <label className="text-xs font-medium text-[var(--text-secondary)]">
-                          {config.provider === 'cosmaxis_omniroute'
-                            ? serverOmnirouteConfigured
-                              ? 'Override Key (optional — server key active)'
-                              : 'OmniRoute API Key (session memory)'
-                            : config.provider === 'custom_byop'
-                              ? 'Provider API Key (session memory)'
-                              : `Your ${selectedMeta.name.split(' ')[0]} API Key`}
+                          {config.provider === 'custom_byop'
+                            ? 'Provider API Key (session memory)'
+                            : `Your ${selectedMeta.name.split(' ')[0]} API Key`}
                         </label>
                         <div className="relative">
                           <input
                             type={showKey ? 'text' : 'password'}
-                            placeholder={
-                              config.provider === 'cosmaxis_omniroute' && serverOmnirouteConfigured
-                                ? 'Using configured server secret…'
-                                : 'sk-...'
-                            }
+                            placeholder="sk-..."
                             value={config.byokKey || ''}
                             onChange={(e) =>
                               onChangeConfig({ ...config, byokKey: e.target.value })
                             }
+                            autoComplete="off"
                             className="w-full h-9 pl-3 pr-9 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] focus:border-[var(--accent-primary)] text-xs font-mono text-[var(--text-primary)] outline-none"
                           />
                           <button
@@ -419,24 +477,42 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
                       </div>
                     ) : (
                       <div className="flex items-end">
-                        <p className="text-xs text-[var(--text-secondary)] pb-2">
-                          Server status:{' '}
-                          <strong
-                            className={
-                              serverGeminiConfigured
-                                ? 'text-[var(--semantic-success)]'
-                                : serverOmnirouteConfigured
-                                  ? 'text-[var(--accent-primary)]'
-                                  : 'text-[var(--semantic-warning)]'
-                            }
-                          >
-                            {serverGeminiConfigured
-                              ? 'Managed Gemini Ready'
-                              : serverOmnirouteConfigured
-                                ? 'Auto-routes via Server OmniRoute ("pro")'
-                                : 'Awaiting server secret (or choose OmniRoute / BYOP)'}
-                          </strong>
-                        </p>
+                        <div className="w-full p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] space-y-1">
+                          {!signedIn ? (
+                            <div className="flex items-center justify-between gap-2">
+                              <span>Sign in with an admin account to check managed access.</span>
+                              {onSignIn && (
+                                <button
+                                  type="button"
+                                  onClick={onSignIn}
+                                  className="px-2 py-1 rounded bg-[var(--accent-primary)] text-[var(--content-on-accent)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                >
+                                  <LogIn size={11} />
+                                  <span>Sign in</span>
+                                </button>
+                              )}
+                            </div>
+                          ) : capabilities.managedAccess && selectedManagedReady ? (
+                            <p className="text-[var(--semantic-success)] font-medium">
+                              Authorized admin ({accountEmail}) · Ready via server-side credentials
+                            </p>
+                          ) : capabilities.managedAccess ? (
+                            <p className="text-[var(--semantic-warning)]">
+                              Admin verified ({accountEmail}) · Managed credentials are not configured on this server yet.
+                            </p>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2">
+                              <span>Reserved for workspace admins. Pick a BYOK/BYOP provider above.</span>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectProvider('openai')}
+                                className="px-2 py-1 rounded bg-[var(--accent-muted)] text-[var(--accent-primary)] text-[11px] font-semibold cursor-pointer shrink-0"
+                              >
+                                Use BYOK
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -446,13 +522,15 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
                     <div className="flex items-center gap-2 text-[11px] text-[var(--text-tertiary)]">
                       <Shield size={13} className="text-[var(--semantic-success)] shrink-0" />
                       <span>
-                        Keys stay in tab session storage (survives page refresh, clears when tab closes; never written to localStorage or server logs).
+                        {isManagedSelected
+                          ? 'Managed Cosmaxis providers authenticate with your verified Google account and never accept browser API keys.'
+                          : 'Keys stay in tab session storage (survives page refresh, clears when tab closes; never written to localStorage or server logs).'}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => void handleTestConnection()}
-                      disabled={testing}
+                      disabled={testing || (isManagedSelected && (!signedIn || !capabilities.managedAccess || !selectedManagedReady))}
                       className="h-8 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-raised)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 whitespace-nowrap"
                     >
                       {testing ? (
