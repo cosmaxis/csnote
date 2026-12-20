@@ -90,6 +90,27 @@ export default defineConfig(() => {
         },
       }),
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            // lucide-react paths end in "-react/…", so icons must match before the react rule.
+            if (id.includes('/lucide-react/')) return 'vendor-icons';
+            if (id.includes('/@noble/')) return 'vendor-pq-crypto';
+            if (id.includes('/@firebase/') || id.includes('/firebase/')) return 'vendor-firebase';
+            if (
+              id.includes('/react/') ||
+              id.includes('/react-dom/') ||
+              id.includes('/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
