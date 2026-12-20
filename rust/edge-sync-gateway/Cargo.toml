@@ -1,0 +1,43 @@
+[package]
+name = "lattis-sync-gateway"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Regional edge sync gateway for Cosmaxis Lattis: protocol-compatible /ws/sync fan-out over WebSockets (and optionally QUIC) with cross-replica PostgreSQL LISTEN/NOTIFY relay"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Standalone crate: intentionally NOT a member of any parent workspace so this branch
+# never collides with other rust/ work. A maintainer can unify workspaces after merge.
+[workspace]
+
+[features]
+default = []
+# QUIC transport (quinn) carrying the same JSON protocol over length-prefixed streams.
+quic = ["dep:quinn", "dep:rustls", "dep:rustls-pemfile", "dep:rcgen"]
+# Redis pub/sub bus as an alternative to PostgreSQL LISTEN/NOTIFY.
+redis-bus = ["dep:redis"]
+
+[dependencies]
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal", "io-util"] }
+axum = { version = "=0.8.9", features = ["ws"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.154"
+jsonwebtoken = { version = "=10.4.0", features = ["rust_crypto"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json"] }
+prometheus = "=0.14.0"
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json", "chrono"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+rand = "=0.9.5"
+futures-util = "=0.3.34"
+async-trait = "=0.1.92"
+tokio-stream = { version = "=0.1.19", features = ["sync"] }
+quinn = { version = "=0.11.12", optional = true }
+rustls = { version = "=0.23.46", optional = true }
+rustls-pemfile = { version = "=2.2.0", optional = true }
+rcgen = { version = "=0.14.10", optional = true }
+redis = { version = "=1.8.3", optional = true, features = ["tokio-comp"] }
+
+[dev-dependencies]
+tokio-tungstenite = "=0.30.0"
