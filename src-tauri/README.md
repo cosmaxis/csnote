@@ -27,7 +27,10 @@ never see them.
 - **Quick Capture**: global hotkey `CmdOrCtrl+Shift+N`
   (`tauri-plugin-global-shortcut`) and a system-tray menu (`Quick Capture`,
   `Show / Hide`, `Quit Lattis`). Both paths unminimize/show/focus the main
-  window and emit the Tauri event `quick-capture` on it. Closing the window
+  window and emit the Tauri event `quick-capture` on it. The hotkey is
+  registered at runtime with recoverable error handling: if another
+  application already owns the combination the app still launches and only
+  the shortcut is lost (the tray entry keeps working). Closing the window
   hides rather than destroys it so the shell stays tray-resident; quitting
   goes through the tray menu. Frontend wiring to open the capture modal is
   follow-up client work; listen with `listen('quick-capture', ...)` from

@@ -5,11 +5,13 @@ use tauri::{
     tray::TrayIconBuilder,
     AppHandle, Emitter, Manager,
 };
-use tauri_plugin_global_shortcut::ShortcutState;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 /// Frontend event emitted when the user asks for Quick Capture via the global
 /// hotkey or the tray menu.
 const QUICK_CAPTURE_EVENT: &str = "quick-capture";
+
+const QUICK_CAPTURE_SHORTCUT: &str = "CommandOrControl+Shift+N";
 
 fn focus_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     let window = app.get_webview_window("main")?;
@@ -72,17 +74,10 @@ pub fn run() {
         // Persists window position/size/fullscreen state across launches in the
         // app config directory.
         .plugin(tauri_plugin_window_state::Builder::new().build())
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_shortcut("CommandOrControl+Shift+N")
-                .expect("quick capture shortcut must parse")
-                .with_handler(|app, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed {
-                        trigger_quick_capture(app);
-                    }
-                })
-                .build(),
-        )
+        // No shortcuts are registered at plugin build time: registration is
+        // fallible (another application may already hold the hotkey) and must
+        // not abort app startup. See the setup hook below.
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             keychain::pq_workspace_key_write,
             keychain::pq_workspace_key_read,
@@ -99,6 +94,20 @@ pub fn run() {
         })
         .setup(|app| {
             build_tray(app.handle())?;
+            // A hotkey conflict with another application only costs Quick
+            // Capture its shortcut; the tray menu entry keeps working.
+            if let Err(error) =
+                app.global_shortcut()
+                    .on_shortcut(QUICK_CAPTURE_SHORTCUT, |app, _shortcut, event| {
+                        if event.state == ShortcutState::Pressed {
+                            trigger_quick_capture(app);
+                        }
+                    })
+            {
+                eprintln!(
+                    "quick capture hotkey {QUICK_CAPTURE_SHORTCUT} is unavailable: {error}"
+                );
+            }
             Ok(())
         })
         .run(tauri::generate_context!())
