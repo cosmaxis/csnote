@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
 import {
   Menu,
   Search,
@@ -123,18 +123,9 @@ import { DashboardView } from './components/DashboardView';
 import { NoteStream } from './components/NoteStream';
 import { NoteEditor } from './components/NoteEditor';
 import { AiReviewInbox } from './components/AiReviewInbox';
-import { VaultStrkConsole } from './components/VaultStrkConsole';
 import { CommandSearchModal } from './components/CommandSearchModal';
 import { CaptureModal } from './components/CaptureModal';
-import {
-  AccountModal,
-  OtpShareModal,
-  OtpUnlockModal,
-} from './components/AccountShareModals';
-import { AiSettingsModal } from './components/AiSettingsModal';
-import { AiSetupDialog } from './components/AiSetupDialog';
 import { TrashView } from './components/TrashView';
-import { ImportExportModal } from './components/ImportExportModal';
 import { OfflineIndicator } from './components/PwaControls';
 import { ImportedNoteDraft } from './core/workspacePortability';
 import {
@@ -146,6 +137,30 @@ import {
   WorkspacePersistenceQueue,
 } from './services/workspaceStorage';
 
+// Heavy modals and the vault console load on demand. The component modules keep
+// their named exports (tests import them directly); the default-export mapping
+// React.lazy needs happens only at these call sites.
+const VaultStrkConsole = lazy(() =>
+  import('./components/VaultStrkConsole').then((m) => ({ default: m.VaultStrkConsole }))
+);
+const AiSettingsModal = lazy(() =>
+  import('./components/AiSettingsModal').then((m) => ({ default: m.AiSettingsModal }))
+);
+const AiSetupDialog = lazy(() =>
+  import('./components/AiSetupDialog').then((m) => ({ default: m.AiSetupDialog }))
+);
+const AccountModal = lazy(() =>
+  import('./components/AccountShareModals').then((m) => ({ default: m.AccountModal }))
+);
+const OtpShareModal = lazy(() =>
+  import('./components/AccountShareModals').then((m) => ({ default: m.OtpShareModal }))
+);
+const OtpUnlockModal = lazy(() =>
+  import('./components/AccountShareModals').then((m) => ({ default: m.OtpUnlockModal }))
+);
+const ImportExportModal = lazy(() =>
+  import('./components/ImportExportModal').then((m) => ({ default: m.ImportExportModal }))
+);
 
 const STORAGE_KEYS = {
   notes: 'cosmaxis-lattis-notes-v1',
@@ -3092,42 +3107,50 @@ function LattisWorkspaceApp() {
 
           {section === 'vault' && (
             <div className="flex-1 min-w-0 h-full">
-              <VaultStrkConsole
-                notes={activeNotes}
-                keyPair={keyPair}
-                batches={batches}
-                wallet={wallet}
-                sepoliaStatus={sepoliaStatus}
-                sepoliaLoading={sepoliaLoading}
-                isSealingAll={isSealingAll}
-                isAnchoring={isAnchoring}
-                onRefreshSepolia={() => void refreshSepoliaStatus(true)}
-                onConnectSepoliaWallet={() => void handleConnectSepoliaWallet()}
-                onLookupSepoliaAddress={(addr) => void handleLookupSepoliaAddress(addr)}
-                onSealAllNotes={() => void handleSealAllNotes()}
-                onRotateKeyPair={() => void handleRotateKeyPair()}
-                onAnchorStarknetBatch={() => void handleAnchorStarknetBatch()}
-                onVerifyNoteProof={handleVerifyNoteProof}
-                onTopUpStrk={handleTopUpStrk}
-                onStakeStrk={handleStakeStrk}
-                onShieldStrk={handleShieldStrk}
-                onUnshieldStrk={handleUnshieldStrk}
-                onChangePqScheme={handleChangePqScheme}
-                onToggleSessionKey={() =>
-                  setWallet((prev) => ({
-                    ...prev,
-                    sessionKey: { ...prev.sessionKey, active: !prev.sessionKey.active },
-                  }))
+              <Suspense
+                fallback={
+                  <div className="flex-1 h-full flex items-center justify-center text-xs text-[var(--content-tertiary)]">
+                    Loading vault console…
+                  </div>
                 }
-                onUpdateWeeklyCap={(cap) =>
-                  setWallet((prev) => ({
-                    ...prev,
-                    sessionKey: { ...prev.sessionKey, weeklyCapStrk: cap },
-                  }))
-                }
-                registryContractAddress={registryContractAddress}
-                onChangeRegistryContract={handleChangeRegistryContract}
-              />
+              >
+                <VaultStrkConsole
+                  notes={activeNotes}
+                  keyPair={keyPair}
+                  batches={batches}
+                  wallet={wallet}
+                  sepoliaStatus={sepoliaStatus}
+                  sepoliaLoading={sepoliaLoading}
+                  isSealingAll={isSealingAll}
+                  isAnchoring={isAnchoring}
+                  onRefreshSepolia={() => void refreshSepoliaStatus(true)}
+                  onConnectSepoliaWallet={() => void handleConnectSepoliaWallet()}
+                  onLookupSepoliaAddress={(addr) => void handleLookupSepoliaAddress(addr)}
+                  onSealAllNotes={() => void handleSealAllNotes()}
+                  onRotateKeyPair={() => void handleRotateKeyPair()}
+                  onAnchorStarknetBatch={() => void handleAnchorStarknetBatch()}
+                  onVerifyNoteProof={handleVerifyNoteProof}
+                  onTopUpStrk={handleTopUpStrk}
+                  onStakeStrk={handleStakeStrk}
+                  onShieldStrk={handleShieldStrk}
+                  onUnshieldStrk={handleUnshieldStrk}
+                  onChangePqScheme={handleChangePqScheme}
+                  onToggleSessionKey={() =>
+                    setWallet((prev) => ({
+                      ...prev,
+                      sessionKey: { ...prev.sessionKey, active: !prev.sessionKey.active },
+                    }))
+                  }
+                  onUpdateWeeklyCap={(cap) =>
+                    setWallet((prev) => ({
+                      ...prev,
+                      sessionKey: { ...prev.sessionKey, weeklyCapStrk: cap },
+                    }))
+                  }
+                  registryContractAddress={registryContractAddress}
+                  onChangeRegistryContract={handleChangeRegistryContract}
+                />
+              </Suspense>
             </div>
           )}
 
@@ -3259,143 +3282,167 @@ function LattisWorkspaceApp() {
         }}
       />
 
-      <ImportExportModal
-        open={importExportOpen}
-        notes={activeNotes}
-        onClose={() => setImportExportOpen(false)}
-        onImportDrafts={handleImportDrafts}
-        onLoadDemoWorkspace={handleLoadDemoWorkspace}
-        onShowToast={showToast}
-      />
+      {importExportOpen && (
+        <Suspense fallback={null}>
+          <ImportExportModal
+            open={importExportOpen}
+            notes={activeNotes}
+            onClose={() => setImportExportOpen(false)}
+            onImportDrafts={handleImportDrafts}
+            onLoadDemoWorkspace={handleLoadDemoWorkspace}
+            onShowToast={showToast}
+          />
+        </Suspense>
+      )}
 
-      <AiSetupDialog
-        isOpen={Boolean(aiSetupPrompt)}
-        reason={aiSetupPrompt?.reason ?? null}
-        actionLabel={aiSetupPrompt?.actionLabel}
-        config={aiConfig}
-        signedIn={Boolean(account)}
-        accountEmail={account?.email}
-        authBusy={authBusy}
-        capabilities={aiCapabilities}
-        onSignIn={handleGoogleSignIn}
-        onSaveAndContinue={(nextConfig) => {
-          const sanitizedConfig = sanitizeAiConfig(nextConfig);
-          setAiConfig(sanitizedConfig);
-          setScanError(null);
-          setAiSetupPrompt(null);
-          const pending = pendingAiActionRef.current;
-          pendingAiActionRef.current = null;
-          showToast(
-            isManagedProviderId(sanitizedConfig.provider)
-              ? 'Connected to Cosmaxis Managed AI'
-              : 'AI provider saved for this session',
-            'ai'
-          );
-          if (pending) {
-            dispatchPendingAiAction(pending, sanitizedConfig, {
-              analyzeNote: (note, quiet, instruction, configOverride) => {
-                const latestNote = notesRef.current.find((n) => n.id === note.id) ?? note;
-                void handleAnalyzeSingleNote(latestNote, quiet, instruction, configOverride);
-              },
-              refineProposal: (proposal, instruction, configOverride) => {
-                const latestProposal = proposals.find((p) => p.id === proposal.id) ?? proposal;
-                void handleRefineProposal(latestProposal, instruction, configOverride);
-              },
-              scanRaw: (configOverride) => {
-                void handleScanRawNotes(configOverride);
-              },
-              openCommandPalette: () => {
-                setCommandOpen(true);
-              },
-            });
-          }
-        }}
-        onDisableAi={() => {
-          pendingAiActionRef.current = null;
-          setAiSetupPrompt(null);
-          setAiConfig((prev) => ({ ...prev, enabled: false }));
-          showToast('AI disabled — running in 100% local offline mode');
-        }}
-        onOpenFullSettings={() => {
-          pendingAiActionRef.current = null;
-          setAiSetupPrompt(null);
-          setAiSettingsTab('engine');
-          setAiSettingsOpen(true);
-        }}
-        onClose={() => {
-          pendingAiActionRef.current = null;
-          setAiSetupPrompt(null);
-        }}
-      />
+      {aiSetupPrompt && (
+        <Suspense fallback={null}>
+          <AiSetupDialog
+            isOpen={Boolean(aiSetupPrompt)}
+            reason={aiSetupPrompt?.reason ?? null}
+            actionLabel={aiSetupPrompt?.actionLabel}
+            config={aiConfig}
+            signedIn={Boolean(account)}
+            accountEmail={account?.email}
+            authBusy={authBusy}
+            capabilities={aiCapabilities}
+            onSignIn={handleGoogleSignIn}
+            onSaveAndContinue={(nextConfig) => {
+              const sanitizedConfig = sanitizeAiConfig(nextConfig);
+              setAiConfig(sanitizedConfig);
+              setScanError(null);
+              setAiSetupPrompt(null);
+              const pending = pendingAiActionRef.current;
+              pendingAiActionRef.current = null;
+              showToast(
+                isManagedProviderId(sanitizedConfig.provider)
+                  ? 'Connected to Cosmaxis Managed AI'
+                  : 'AI provider saved for this session',
+                'ai'
+              );
+              if (pending) {
+                dispatchPendingAiAction(pending, sanitizedConfig, {
+                  analyzeNote: (note, quiet, instruction, configOverride) => {
+                    const latestNote = notesRef.current.find((n) => n.id === note.id) ?? note;
+                    void handleAnalyzeSingleNote(latestNote, quiet, instruction, configOverride);
+                  },
+                  refineProposal: (proposal, instruction, configOverride) => {
+                    const latestProposal = proposals.find((p) => p.id === proposal.id) ?? proposal;
+                    void handleRefineProposal(latestProposal, instruction, configOverride);
+                  },
+                  scanRaw: (configOverride) => {
+                    void handleScanRawNotes(configOverride);
+                  },
+                  openCommandPalette: () => {
+                    setCommandOpen(true);
+                  },
+                });
+              }
+            }}
+            onDisableAi={() => {
+              pendingAiActionRef.current = null;
+              setAiSetupPrompt(null);
+              setAiConfig((prev) => ({ ...prev, enabled: false }));
+              showToast('AI disabled — running in 100% local offline mode');
+            }}
+            onOpenFullSettings={() => {
+              pendingAiActionRef.current = null;
+              setAiSetupPrompt(null);
+              setAiSettingsTab('engine');
+              setAiSettingsOpen(true);
+            }}
+            onClose={() => {
+              pendingAiActionRef.current = null;
+              setAiSetupPrompt(null);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <AiSettingsModal
-        isOpen={aiSettingsOpen}
-        initialTab={aiSettingsTab}
-        config={aiConfig}
-        signedIn={Boolean(account)}
-        accountEmail={account?.email}
-        capabilities={aiCapabilities}
-        onSignIn={() => void handleGoogleSignIn()}
-        onChangeConfig={(next) => {
-          const sanitized = sanitizeAiConfig(next);
-          setAiConfig(sanitized);
-          if (!sanitized.enabled && aiConfig.enabled) {
-            showToast('AI completely disabled — running in 100% local offline mode');
-          } else if (sanitized.enabled && !aiConfig.enabled) {
-            showToast('AI intelligence re-enabled');
-          }
-        }}
-        onClose={() => setAiSettingsOpen(false)}
-      />
+      {aiSettingsOpen && (
+        <Suspense fallback={null}>
+          <AiSettingsModal
+            isOpen={aiSettingsOpen}
+            initialTab={aiSettingsTab}
+            config={aiConfig}
+            signedIn={Boolean(account)}
+            accountEmail={account?.email}
+            capabilities={aiCapabilities}
+            onSignIn={() => void handleGoogleSignIn()}
+            onChangeConfig={(next) => {
+              const sanitized = sanitizeAiConfig(next);
+              setAiConfig(sanitized);
+              if (!sanitized.enabled && aiConfig.enabled) {
+                showToast('AI completely disabled — running in 100% local offline mode');
+              } else if (sanitized.enabled && !aiConfig.enabled) {
+                showToast('AI intelligence re-enabled');
+              }
+            }}
+            onClose={() => setAiSettingsOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      <AccountModal
-        isOpen={accountModalOpen}
-        onClose={() => setAccountModalOpen(false)}
-        account={account}
-        hasPendingSealedUploads={Boolean(account && notes.some((note) =>
-          !note.security.locked && pendingSealedUploads.get(`${account.uid}:${note.id}`) === note.updatedAt
-        ))}
-        pqKeyFingerprint={keyPair?.publicKeyFingerprint || 'Initializing…'}
-        activeShares={activeShares}
-        authBusy={authBusy}
-        authError={authError}
-        onGoogleSignIn={() => void handleGoogleSignIn()}
-        onSignOut={() => void handleSignOut()}
-        onSyncNow={() => void handleSyncAllToCloud()}
-        onRevokeShare={(s) => void handleRevokeShare(s)}
-        onTestUnlockShare={(shareId) => setUnlockShareId(shareId)}
-      />
+      {accountModalOpen && (
+        <Suspense fallback={null}>
+          <AccountModal
+            isOpen={accountModalOpen}
+            onClose={() => setAccountModalOpen(false)}
+            account={account}
+            hasPendingSealedUploads={Boolean(account && notes.some((note) =>
+              !note.security.locked && pendingSealedUploads.get(`${account.uid}:${note.id}`) === note.updatedAt
+            ))}
+            pqKeyFingerprint={keyPair?.publicKeyFingerprint || 'Initializing…'}
+            activeShares={activeShares}
+            authBusy={authBusy}
+            authError={authError}
+            onGoogleSignIn={() => void handleGoogleSignIn()}
+            onSignOut={() => void handleSignOut()}
+            onSyncNow={() => void handleSyncAllToCloud()}
+            onRevokeShare={(s) => void handleRevokeShare(s)}
+            onTestUnlockShare={(shareId) => setUnlockShareId(shareId)}
+          />
+        </Suspense>
+      )}
 
-      <OtpShareModal
-        note={shareTargetNote}
-        account={account}
-        onClose={() => setShareTargetNote(null)}
-        onShareCreated={(record) => {
-          setActiveShares((prev) => [
-            record,
-            ...prev.filter((s) => s.shareId !== record.shareId),
-          ]);
-          showToast('Encrypted 6-digit OTP share created');
-        }}
-        onOpenUnlockPreview={(shareId) => setUnlockShareId(shareId)}
-      />
+      {shareTargetNote && (
+        <Suspense fallback={null}>
+          <OtpShareModal
+            note={shareTargetNote}
+            account={account}
+            onClose={() => setShareTargetNote(null)}
+            onShareCreated={(record) => {
+              setActiveShares((prev) => [
+                record,
+                ...prev.filter((s) => s.shareId !== record.shareId),
+              ]);
+              showToast('Encrypted 6-digit OTP share created');
+            }}
+            onOpenUnlockPreview={(shareId) => setUnlockShareId(shareId)}
+          />
+        </Suspense>
+      )}
 
-      <OtpUnlockModal
-        shareId={unlockShareId}
-        onClose={() => {
-          setUnlockShareId(null);
-          try {
-            const url = new URL(window.location.href);
-            if (url.searchParams.has('share')) {
-              url.searchParams.delete('share');
-              window.history.replaceState({}, '', url.toString());
-            }
-          } catch {
-            // ignore
-          }
-        }}
-        onImportSharedNote={handleImportSharedNote}
-      />
+      {unlockShareId && (
+        <Suspense fallback={null}>
+          <OtpUnlockModal
+            shareId={unlockShareId}
+            onClose={() => {
+              setUnlockShareId(null);
+              try {
+                const url = new URL(window.location.href);
+                if (url.searchParams.has('share')) {
+                  url.searchParams.delete('share');
+                  window.history.replaceState({}, '', url.toString());
+                }
+              } catch {
+                // ignore
+              }
+            }}
+            onImportSharedNote={handleImportSharedNote}
+          />
+        </Suspense>
+      )}
 
       {/* Rich Semantic Toast Feedback — colored icon badge + border, bottom-right */}
       {toast && (() => {

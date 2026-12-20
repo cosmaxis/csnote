@@ -233,6 +233,47 @@ const corpus: Note[] = [
     security: sealedMeta('d333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc333ccc3'),
     updatedAt: 1_700_001_000_000,
   }),
+  // Snippet-extraction hazard corpus: lowercasing expansion, astral windows,
+  // and JavaScript-specific whitespace semantics.
+  note({
+    id: 'kilo11',
+    title: 'Dotted capital I expansion trap',
+    content: '\u0130'.repeat(200) + ' target',
+    category: NoteCategory.REFERENCE,
+    tags: ['unicode'],
+    updatedAt: 1_700_001_100_000,
+  }),
+  note({
+    id: 'lima12',
+    title: 'Astral plane filler',
+    content:
+      '\u{1F600}\u{1F389}\u{1F680} interleaved astral filler words here. '.repeat(8) +
+      'terminal targetword deep inside the astral region',
+    category: NoteCategory.REFERENCE,
+    tags: ['astral'],
+    updatedAt: 1_700_001_200_000,
+  }),
+  // Window edge engineered to land inside a surrogate pair: 25 astral
+  // characters (50 units) + ' targetword' put the match at unit 51, so the
+  // window starts at unit 3 — the trailing half of the second emoji.
+  note({
+    id: 'nina14',
+    title: 'Surrogate splitting window edge',
+    content: '\u{1F600}'.repeat(25) + ' targetword' + ' filler padding'.repeat(20),
+    category: NoteCategory.REFERENCE,
+    tags: ['astral'],
+    updatedAt: 1_700_001_400_000,
+  }),
+  note({
+    id: 'mike13',
+    title: 'Whitespace semantics edge cases',
+    content:
+      '\uFEFF\uFEFFleadstrip targetword mid\u0085tail' +
+      ' filler padding words'.repeat(30),
+    category: NoteCategory.REFERENCE,
+    tags: ['whitespace'],
+    updatedAt: 1_700_001_300_000,
+  }),
 ];
 
 // ---------------------------------------------------------------------------
@@ -273,7 +314,55 @@ const queries: SearchFixtureQuery[] = [
   { query: 'is:pinned pq:sealed', limit: 50 },
   { query: 'sealed', limit: 50 },
   { query: 'ml-kem-768', limit: 50 },
+  { query: 'target', limit: 50 },
+  { query: 'targetword', limit: 50 },
+  { query: '\u{1F600}\u{1F389}\u{1F680}', limit: 50 },
+  { query: '\u0130\u0130 target', limit: 50 },
 ];
+
+/**
+ * Snippet windows can slice through a surrogate pair (the TypeScript uses
+ * UTF-16-unit arithmetic), leaving a lone surrogate half in the output.
+ * JavaScript strings carry it, but the escape is unrepresentable in valid
+ * Unicode JSON — strict parsers (serde_json included) reject it — and Node
+ * itself substitutes U+FFFD when encoding such strings to UTF-8. The
+ * cross-platform observable behavior is therefore the U+FFFD substitution,
+ * which is exactly what the Rust port produces; normalize the fixtures to
+ * that canonical form.
+ */
+function sanitizeLoneSurrogates(value: unknown): unknown {
+  if (typeof value === 'string') {
+    let out = '';
+    for (let i = 0; i < value.length; i += 1) {
+      const code = value.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value[i] + value[i + 1];
+          i += 1;
+          continue;
+        }
+        out += '\uFFFD';
+        continue;
+      }
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        out += '\uFFFD';
+        continue;
+      }
+      out += value[i];
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    return value.map(sanitizeLoneSurrogates);
+  }
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, sanitizeLoneSurrogates(v)])
+    );
+  }
+  return value;
+}
 
 function stripElapsed(result: ReturnType<LattisSearchEngine['search']>): unknown {
   const { hits, totalIndexed, parsedOperators, queryTerms } = result;
@@ -297,6 +386,9 @@ function buildSearchVectors(): unknown {
     'tabs\tand\nnewlines',
     'café naïve résumé',
     'token*with*stars ~tilde |pipe +plus =equals',
+    '\u0130\u0130 dotted capital expansion',
+    '\u{1F600}\u{1F389} astral cluster',
+    'mid\u0085embedded nel\uFEFFand zwnbsp\uFEFF',
   ].map((input) => ({ input, output: tokenize(input) }));
 
   const damerauCases: Array<{ a: string; b: string; maxDist: number; output: number }> = [];
@@ -316,6 +408,11 @@ function buildSearchVectors(): unknown {
     ['flaw', 'lawn', 2],
     ['xyz', 'xyzw', 1],
     ['xyz', 'xyzwq', 1],
+    ['\u{1F600}', '\u{1F600}', 2],
+    ['\u{1F600}', '\u{1F601}', 2],
+    ['a\u{1F600}b', 'a\u{1F600}b', 2],
+    ['\u{1F600}x', 'x\u{1F600}', 2],
+    ['\u0130', 'i\u0307', 2],
   ] as Array<[string, string, number]>) {
     damerauCases.push({ a, b, maxDist, output: damerauLevenshtein(a, b, maxDist) });
   }
@@ -337,6 +434,9 @@ function buildSearchVectors(): unknown {
     '"" empty quotes "real one"',
     'cat:a:b:colons',
     'status:raw:extra',
+    '\uFEFFcat:architecture\uFEFF',
+    'starknet\uFEFFloro',
+    'mid\u0085joined starknet',
     'starknet STARKNET Starknet',
   ].map((input) => ({ input, output: parseSearchQuery(input) }));
 
@@ -480,6 +580,17 @@ async function buildPqVectors(): Promise<unknown> {
       category: NoteCategory.REFERENCE,
       tags: ['ünïcode', 'ascii'],
     }),
+    note({
+      id: 'digest4',
+      title: 'astral tag ordering',
+      content: 'tag sort must follow UTF-16 code unit order, not scalar order',
+      summary: '',
+      category: NoteCategory.REFERENCE,
+      // JavaScript sorts these as zebra < \u{1F389} < \u{1F600} < \uFF21 < \uFF3A
+      // (astral lead surrogates D83x precede the FFxx high-BMP characters);
+      // Unicode scalar byte order would place the BMP characters first.
+      tags: ['\u{1F600}', '\uFF21', 'zebra', '\u{1F389}', '\uFF3A'],
+    }),
   ].map((n) => ({ note: n, canonicalDigest: '' }));
 
   for (const c of digestCases as Array<{ note: Note; canonicalDigest: string }>) {
@@ -538,7 +649,7 @@ async function buildPqVectors(): Promise<unknown> {
       content: `content of merkle note ${i + 1}`,
       summary: `summary ${i + 1}`,
       category: NoteCategory.ARCHITECTURE,
-      tags: ['merkle'],
+      tags: i === 1 ? ['merkle', '\u{1F600}', '\uFF21'] : ['merkle'],
       security: {
         sealed: true,
         contentDigest: '',
@@ -660,7 +771,10 @@ async function main(): Promise<void> {
 
   const searchPath = join(fixturesDir, 'search_vectors.json');
   const pqPath = join(fixturesDir, 'pq_vectors.json');
-  writeFileSync(searchPath, JSON.stringify(searchVectors, null, 2));
+  writeFileSync(
+    searchPath,
+    JSON.stringify(sanitizeLoneSurrogates(searchVectors), null, 2)
+  );
   writeFileSync(pqPath, JSON.stringify(pqVectors, null, 2));
   console.log(`wrote ${searchPath}`);
   console.log(`wrote ${pqPath}`);

@@ -97,8 +97,11 @@ pub fn tokenize(input: &str) -> Vec<String> {
         .chars()
         .map(|c| if is_token_separator(c) { ' ' } else { c })
         .collect();
+    // `.split(/\s+/)` uses the JavaScript whitespace set, which differs from
+    // Unicode White_Space at U+0085 (not whitespace in JS) and U+FEFF
+    // (whitespace in JS) — `split_whitespace` would get both wrong.
     spaced
-        .split_whitespace()
+        .split(is_js_whitespace)
         .map(|t| {
             t.trim_start_matches(|c| c == '-' || c == '_' || c == '#')
                 .trim_end_matches(|c| c == '-' || c == '_')
@@ -108,18 +111,25 @@ pub fn tokenize(input: &str) -> Vec<String> {
         .collect()
 }
 
-/// Character trigrams of the space-padded token; tokens shorter than 3 chars
-/// map to themselves, mirroring `generateTrigrams` in `lattisSearch.ts`.
-pub fn generate_trigrams(token: &str) -> Vec<String> {
-    let chars: Vec<char> = token.chars().collect();
-    if chars.len() < 3 {
-        return vec![token.to_string()];
+/// UTF-16-unit trigrams of the space-padded token, mirroring
+/// `generateTrigrams` in `lattisSearch.ts` exactly: JavaScript measures
+/// `token.length` and slices in UTF-16 code units, so astral characters
+/// count double and windows can contain lone surrogate halves. Trigrams are
+/// purely internal index keys — they never cross an output boundary — so the
+/// unrepresentable-in-`String` unit sequences are kept as `Vec<u16>`.
+pub fn generate_trigrams(token: &str) -> Vec<Vec<u16>> {
+    let units: Vec<u16> = token.encode_utf16().collect();
+    if units.len() < 3 {
+        return vec![units];
     }
-    let padded: Vec<char> = format!(" {token} ").chars().collect();
+    let mut padded = Vec::with_capacity(units.len() + 2);
+    padded.push(0x20u16);
+    padded.extend_from_slice(&units);
+    padded.push(0x20u16);
     let mut out = Vec::new();
     let mut i = 0;
     while i + 3 <= padded.len() {
-        out.push(padded[i..i + 3].iter().collect());
+        out.push(padded[i..i + 3].to_vec());
         i += 1;
     }
     out
@@ -128,8 +138,10 @@ pub fn generate_trigrams(token: &str) -> Vec<String> {
 /// Optimal String Alignment / Damerau-Levenshtein distance with the same
 /// early-exit threshold behavior as `lattisSearch.ts`.
 pub fn damerau_levenshtein(a: &str, b: &str, max_dist: usize) -> usize {
-    let ca: Vec<char> = a.chars().collect();
-    let cb: Vec<char> = b.chars().collect();
+    // JavaScript indexes strings by UTF-16 code unit, so the edit matrix is
+    // unit-based: an astral character is two editable positions.
+    let ca: Vec<u16> = a.encode_utf16().collect();
+    let cb: Vec<u16> = b.encode_utf16().collect();
     let len_a = ca.len();
     let len_b = cb.len();
     if len_a.abs_diff(len_b) > max_dist {
@@ -211,7 +223,7 @@ pub fn parse_search_query(raw_query: &str) -> ParsedQuery {
     let mut operator_labels: Vec<String> = Vec::new();
     let mut phrases: Vec<String> = Vec::new();
 
-    let trimmed = raw_query.trim();
+    let trimmed = js_trim(raw_query);
 
     // Extract quoted exact phrases, replacing each `"..."` with a single space,
     // mirroring `working.replace(/"([^"]+)"/g, ...)` left-to-right semantics.
@@ -226,7 +238,7 @@ pub fn parse_search_query(raw_query: &str) -> ParsedQuery {
             }
             if j < chars.len() && j > i + 1 {
                 let phrase: String = chars[i + 1..j].iter().collect();
-                let clean = phrase.trim().to_lowercase();
+                let clean = js_trim(&phrase).to_lowercase();
                 if !clean.is_empty() {
                     phrases.push(clean);
                 }
@@ -246,7 +258,7 @@ pub fn parse_search_query(raw_query: &str) -> ParsedQuery {
     let free_tokens: Vec<String> = Vec::new();
     let mut free_tokens = free_tokens;
 
-    for part in working.split_whitespace() {
+    for part in working.split(is_js_whitespace).filter(|p| !p.is_empty()) {
         let lower = part.to_lowercase();
         if lower.starts_with("cat:") || lower.starts_with("category:") {
             let val = after_first_colon(&lower);
@@ -312,13 +324,22 @@ pub fn parse_search_query(raw_query: &str) -> ParsedQuery {
 }
 
 /// Case-insensitive check of whether `text` starts with `prefix` at char
-/// position `at`, comparing per-char lowercase like JS simple case folding.
+/// position `at`. Emulates the `gi` regex without the `u` flag: JavaScript
+/// canonicalizes each UTF-16 code unit independently, so astral characters
+/// (whose case mappings live on whole code points) never fold — they match
+/// only exactly. BMP characters fold per lowercase expansion.
 fn matches_at(text: &[char], at: usize, word_lower: &[char]) -> bool {
     if at + word_lower.len() > text.len() {
         return false;
     }
     for (k, wc) in word_lower.iter().enumerate() {
         let tc = text[at + k];
+        if (tc as u32) > 0xFFFF || (*wc as u32) > 0xFFFF {
+            if tc != *wc {
+                return false;
+            }
+            continue;
+        }
         let tc_lower: Vec<char> = tc.to_lowercase().collect();
         if tc_lower.len() != 1 || tc_lower[0] != *wc {
             return false;
@@ -335,11 +356,14 @@ fn build_segments(text: &str, match_words: &[String]) -> Vec<SearchSegment> {
         return Vec::new();
     }
     let mut clean_words: Vec<Vec<char>> = Vec::new();
+    let mut word_utf16_lens: Vec<usize> = Vec::new();
     let mut seen = HashSet::new();
     for w in match_words {
-        let trimmed = w.trim().to_lowercase();
-        let len = trimmed.chars().count();
+        let trimmed = js_trim(w).to_lowercase();
+        // The TypeScript gates and orders by `w.length` — UTF-16 units.
+        let len = trimmed.encode_utf16().count();
         if len >= 2 && seen.insert(trimmed.clone()) {
+            word_utf16_lens.push(len);
             clean_words.push(trimmed.chars().collect());
         }
     }
@@ -351,10 +375,17 @@ fn build_segments(text: &str, match_words: &[String]) -> Vec<SearchSegment> {
         }];
     }
 
-    // Stable sort by descending length, mirroring `.sort((a, b) => b.length - a.length)`.
-    let mut indexed: Vec<(usize, Vec<char>)> = clean_words.into_iter().enumerate().collect();
-    indexed.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
-    let words: Vec<Vec<char>> = indexed.into_iter().map(|(_, w)| w).collect();
+    // Stable sort by descending UTF-16 length, mirroring
+    // `.sort((a, b) => b.length - a.length)` — tie order is insertion order,
+    // as V8's sort is stable.
+    let mut indexed: Vec<(usize, usize, Vec<char>)> = clean_words
+        .into_iter()
+        .zip(word_utf16_lens)
+        .enumerate()
+        .map(|(i, (w, l))| (i, l, w))
+        .collect();
+    indexed.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let words: Vec<Vec<char>> = indexed.into_iter().map(|(_, _, w)| w).collect();
 
     let text_chars: Vec<char> = text.chars().collect();
     let mut segments: Vec<SearchSegment> = Vec::new();
@@ -394,13 +425,61 @@ fn build_segments(text: &str, match_words: &[String]) -> Vec<SearchSegment> {
     segments
 }
 
-fn compact_whitespace(text: &str) -> Vec<char> {
-    // `text.replace(/\s+/g, ' ').trim()` equivalent for Unicode whitespace.
-    let mut out: Vec<char> = Vec::new();
+/// ECMAScript whitespace — the set matched by `\s` and stripped by
+/// `trim`/`trimEnd`: differs from Unicode `White_Space` (Rust's
+/// `char::is_whitespace`) at U+0085 (whitespace in Rust, not in JS) and
+/// U+FEFF (whitespace in JS, not in Rust).
+fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0009}'..='\u{000D}'
+            | '\u{0020}'
+            | '\u{00A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+            | '\u{FEFF}'
+    )
+}
+
+/// UTF-16 unit-level variant of [`is_js_whitespace`]; every JavaScript
+/// whitespace character is in the BMP, so trimming never has to look inside
+/// a surrogate pair.
+fn is_js_whitespace_unit(u: u16) -> bool {
+    matches!(
+        u,
+        0x0009..=0x000D
+            | 0x0020
+            | 0x00A0
+            | 0x1680
+            | 0x2000..=0x200A
+            | 0x2028
+            | 0x2029
+            | 0x202F
+            | 0x205F
+            | 0x3000
+            | 0xFEFF
+    )
+}
+
+/// `String.prototype.trim` with the JavaScript whitespace set.
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_whitespace)
+}
+
+fn compact_whitespace(text: &str) -> String {
+    // `text.replace(/\s+/g, ' ').trim()` with JavaScript's whitespace set.
+    // Collapsing per Unicode scalar is equivalent to per UTF-16 unit because
+    // no whitespace character is astral.
+    let mut out = String::new();
     let mut pending_space = false;
     let mut started = false;
     for c in text.chars() {
-        if c.is_whitespace() {
+        if is_js_whitespace(c) {
             if started {
                 pending_space = true;
             }
@@ -416,46 +495,72 @@ fn compact_whitespace(text: &str) -> Vec<char> {
     out
 }
 
-fn trim_chars_end(chars: &[char]) -> &[char] {
-    let mut end = chars.len();
-    while end > 0 && chars[end - 1].is_whitespace() {
-        end -= 1;
-    }
-    &chars[..end]
+/// Full lowercase rendered as UTF-16 code units, mirroring
+/// `String.prototype.toLowerCase` on valid Unicode input. Rust's
+/// `str::to_lowercase` implements the same Unicode default string casing —
+/// including the context-sensitive final sigma — and per-character
+/// expansion (`İ` → `i` + U+0307) can make the result longer than the input.
+fn lowercase_utf16(s: &str) -> Vec<u16> {
+    s.to_lowercase().encode_utf16().collect()
 }
 
-fn trim_chars(chars: &[char]) -> &[char] {
+/// Decodes possibly-unpaired UTF-16. Windows can end inside a surrogate
+/// pair (JavaScript strings carry the lone half happily); Rust `String`
+/// cannot, so the lone half degrades to U+FFFD — the only place in this
+/// crate where exact parity is unrepresentable in the type system.
+fn decode_utf16_lossy(units: &[u16]) -> String {
+    String::from_utf16_lossy(units)
+}
+
+fn trim_end_units(units: &[u16]) -> &[u16] {
+    let mut end = units.len();
+    while end > 0 && is_js_whitespace_unit(units[end - 1]) {
+        end -= 1;
+    }
+    &units[..end]
+}
+
+fn trim_units(units: &[u16]) -> &[u16] {
     let mut start = 0;
-    let mut end = chars.len();
-    while start < end && chars[start].is_whitespace() {
+    let mut end = units.len();
+    while start < end && is_js_whitespace_unit(units[start]) {
         start += 1;
     }
-    while end > start && chars[end - 1].is_whitespace() {
+    while end > start && is_js_whitespace_unit(units[end - 1]) {
         end -= 1;
     }
-    &chars[start..end]
+    &units[start..end]
 }
 
-/// Port of `extractSnippet` (character-unit arithmetic).
+/// Port of `extractSnippet` with exact UTF-16-unit arithmetic.
+///
+/// The TypeScript original computes match offsets in the *lowercased* string
+/// but slices the *original* string with them. When lowercasing expands a
+/// character (`İ` → two code units) those offsets drift rightward, and the
+/// TypeScript happily returns the misaligned (clamped, possibly empty)
+/// window. That observable behavior — not the "corrected" alignment — is the
+/// parity contract, so this port reproduces it exactly: same unit system,
+/// same clamping, same empty window, no panics.
 fn extract_snippet(text: &str, match_words: &[String], max_len: usize) -> String {
     let compact = compact_whitespace(text);
-    if compact.len() <= max_len {
-        return compact.iter().collect();
+    let compact16: Vec<u16> = compact.encode_utf16().collect();
+    if compact16.len() <= max_len {
+        return compact;
     }
 
-    let lower: Vec<char> = compact.iter().flat_map(|c| c.to_lowercase()).collect();
+    let lower16 = lowercase_utf16(&compact);
     let mut best_idx: Option<usize> = None;
     for word in match_words {
-        if word.chars().count() < 2 {
+        if word.encode_utf16().count() < 2 {
             continue;
         }
-        let needle: Vec<char> = word.to_lowercase().chars().collect();
-        if needle.is_empty() || needle.len() > lower.len() {
+        let needle = lowercase_utf16(word);
+        if needle.is_empty() || needle.len() > lower16.len() {
             continue;
         }
         let mut found: Option<usize> = None;
-        for i in 0..=(lower.len() - needle.len()) {
-            if lower[i..i + needle.len()] == needle[..] {
+        for i in 0..=(lower16.len() - needle.len()) {
+            if lower16[i..i + needle.len()] == needle[..] {
                 found = Some(i);
                 break;
             }
@@ -467,21 +572,26 @@ fn extract_snippet(text: &str, match_words: &[String], max_len: usize) -> String
         }
     }
 
+    let len = compact16.len();
     match best_idx {
         None => {
-            let slice = trim_chars_end(&compact[..max_len]);
-            format!("{}…", slice.iter().collect::<String>())
+            // `${compact.slice(0, maxLen).trimEnd()}…`
+            let to = max_len.min(len);
+            let slice = trim_end_units(&compact16[..to]);
+            format!("{}…", decode_utf16_lossy(slice))
         }
         Some(best) => {
-            let start = if best >= 48 { best - 48 } else { 0 };
-            let end = (start + max_len).min(compact.len());
+            let start = best.saturating_sub(48);
+            let end = (start + max_len).min(len);
             let prefix = if start > 0 { "…" } else { "" };
-            let suffix = if end < compact.len() { "…" } else { "" };
-            let slice = trim_chars(&compact[start..end]);
-            format!(
-                "{prefix}{}{suffix}",
-                slice.iter().collect::<String>()
-            )
+            let suffix = if end < len { "…" } else { "" };
+            // `String.prototype.slice` clamps both bounds into [0, len] and
+            // yields the empty string when from >= to — it never throws.
+            let from = start.min(len);
+            let to = end.min(len);
+            let slice: &[u16] = if from >= to { &[] } else { &compact16[from..to] };
+            let trimmed = trim_units(slice);
+            format!("{prefix}{}{suffix}", decode_utf16_lossy(trimmed))
         }
     }
 }
@@ -579,7 +689,7 @@ struct Expansion {
 pub struct LattisSearchEngine {
     docs: OrderedMap<String, IndexedDoc>,
     inverted_index: OrderedMap<String, OrderedSet<String>>,
-    trigram_to_terms: OrderedMap<String, OrderedSet<String>>,
+    trigram_to_terms: OrderedMap<Vec<u16>, OrderedSet<String>>,
     avg_field_lengths: [f64; 5],
 }
 
@@ -719,7 +829,9 @@ impl LattisSearchEngine {
         }
 
         let q_chars: Vec<char> = q_term.chars().collect();
-        let q_len = q_chars.len();
+        // `qTerm.length` in the TypeScript original is a UTF-16 unit count:
+        // astral query characters count double for the branch thresholds.
+        let q_len = q_term.encode_utf16().count();
 
         if q_len <= 2 {
             for vocab_term in self.inverted_index.keys() {
@@ -1137,7 +1249,7 @@ pub fn get_suggested_search_operators() -> Vec<(String, String)> {
 /// Port of `normalizeCategory`.
 pub fn normalize_category(input: Option<&str>) -> NoteCategory {
     let input = match input {
-        Some(s) if !s.trim().is_empty() => s.trim().to_lowercase(),
+        Some(s) if !js_trim(s).is_empty() => js_trim(s).to_lowercase(),
         _ => return NoteCategory::Uncategorized,
     };
     match input.as_str() {

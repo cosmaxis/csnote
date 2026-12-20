@@ -52,7 +52,7 @@ const searchFixture = JSON.parse(
   readFileSync(join(here, '..', 'crates', 'lattis-core', 'tests', 'fixtures', 'search_vectors.json'), 'utf8'),
 );
 const engine = new WasmSearchEngine(JSON.stringify(searchFixture.corpus));
-for (const q of searchFixture.queries.slice(0, 8)) {
+for (const q of searchFixture.queries) {
   const result = JSON.parse(engine.search(q.query, q.limit));
   const tsOrder = q.result.hits.map((h) => h.note.id);
   const wasmOrder = result.hits.map((h) => h.note.id);
@@ -67,7 +67,7 @@ for (const q of searchFixture.queries.slice(0, 8)) {
     );
   }
 }
-console.log('search: 8 golden queries rank identically through wasm');
+console.log(`search: all ${searchFixture.queries.length} golden queries rank identically through wasm`);
 
 // --- 2. pq round trip + TypeScript envelope decryption -----------------------
 

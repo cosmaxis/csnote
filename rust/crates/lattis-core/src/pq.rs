@@ -403,9 +403,12 @@ pub fn compute_canonical_note_digest(note: &Note) -> String {
         tags: Vec<&'a str>,
     }
     let mut tags: Vec<&str> = note.tags.iter().map(|t| t.as_str()).collect();
-    // JavaScript `Array.prototype.sort()` orders by UTF-16 code unit; UTF-8
-    // byte order coincides for all BMP strings.
-    tags.sort_unstable();
+    // JavaScript `Array.prototype.sort()` orders strings by UTF-16 code unit,
+    // which diverges from Rust's byte ordering exactly when comparing an
+    // astral character against a BMP character at or above U+E000: the astral
+    // lead surrogate (U+D800..=U+DBFF) sorts below them in JavaScript while
+    // the scalar value sorts above in Rust.
+    tags.sort_unstable_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     let canonical = Canonical {
         id: &note.id,
         title: &note.title,
