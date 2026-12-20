@@ -1,0 +1,33 @@
+[package]
+name = "lattis-desktop"
+version = "0.1.0"
+description = "Cosmaxis Lattis native desktop shell"
+edition = "2021"
+
+# Versions are exact-pinned on purpose; Cargo.lock is committed and both must be
+# bumped together after review. Nothing here may be younger than one week.
+[build-dependencies]
+tauri-build = { version = "=2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.0", features = ["tray-icon"] }
+tauri-plugin-single-instance = "=2.5.5"
+tauri-plugin-window-state = "=2.5.1"
+tauri-plugin-global-shortcut = "=2.4.1"
+# keyring default features select macOS Keychain, Windows Credential Manager and
+# Linux Secret Service (zbus) backends.
+keyring = "=4.2.0"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.154"
+
+[lib]
+name = "lattis_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "lattis-desktop"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+strip = true
