@@ -120,6 +120,12 @@ export class RealtimeSyncHub {
   private readonly maxBufferedBytes: number;
   private fanoutBus?: SyncFanoutBus;
   private fanoutResolvers: SyncFanoutResolvers = {};
+  /**
+   * Fan-out messages for one user are processed strictly in arrival order. Without this, a
+   * delete arriving after an upsert would broadcast first (it needs no database hydration),
+   * and the stale hydrated upsert would resurrect the note on receiving clients.
+   */
+  private readonly fanoutQueues = new Map<string, Promise<void>>();
 
   constructor(options: RealtimeSyncHubOptions = {}) {
     this.verifyIdToken = options.verifyIdToken ?? ((token) => adminAuth.verifyIdToken(token));
@@ -317,7 +323,22 @@ export class RealtimeSyncHub {
   public attachFanoutBus(bus: SyncFanoutBus, resolvers: SyncFanoutResolvers = {}): void {
     this.fanoutBus = bus;
     this.fanoutResolvers = resolvers;
-    bus.subscribe((message) => void this.handleFanoutMessage(message));
+    bus.subscribe((message) => {
+      if (typeof message?.uid !== 'string' || !message.uid) return;
+      const queued = (this.fanoutQueues.get(message.uid) ?? Promise.resolve()).then(() =>
+        this.handleFanoutMessage(message)
+      );
+      // The queue entry stores a settle-swallowing version so one failed resolution cannot
+      // poison later events for the same user; the map entry drops only when the chain has
+      // drained (identity check — a later message may already have extended it).
+      const chain = queued.catch((err) => console.error('Realtime fan-out handling failed:', err));
+      this.fanoutQueues.set(message.uid, chain);
+      void chain.finally(() => {
+        if (this.fanoutQueues.get(message.uid) === chain) {
+          this.fanoutQueues.delete(message.uid);
+        }
+      });
+    });
   }
 
   private async handleFanoutMessage(message: SyncFanoutMessage): Promise<void> {

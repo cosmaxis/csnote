@@ -647,10 +647,10 @@ export function createApp(options: CreateAppOptions = {}) {
       'SHARED_STATE_STORE=postgres requested but no database is configured; falling back to in-memory single-instance state.'
     );
   }
-  const sharedLimiter = (windowMs: number, maxRequests: number) =>
+  const sharedLimiter = (windowMs: number, maxRequests: number, scope: string) =>
     useSharedState
       ? new FallbackRateLimiter(
-          new PgFixedWindowRateLimiter({ windowMs, maxRequests }),
+          new PgFixedWindowRateLimiter({ windowMs, maxRequests, scope }),
           new InMemoryRateLimiterAdapter({ windowMs, maxRequests })
         )
       : undefined;
@@ -669,13 +669,13 @@ export function createApp(options: CreateAppOptions = {}) {
     windowMs: 60_000,
     maxRequests: options.generalApiMaxRequests ?? 240,
     scope: 'api',
-    limiter: sharedLimiter(60_000, options.generalApiMaxRequests ?? 240),
+    limiter: sharedLimiter(60_000, options.generalApiMaxRequests ?? 240, 'api'),
   });
   const aiApiLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
     maxRequests: options.aiApiMaxRequests ?? 40,
     scope: 'ai',
-    limiter: sharedLimiter(60_000, options.aiApiMaxRequests ?? 40),
+    limiter: sharedLimiter(60_000, options.aiApiMaxRequests ?? 40, 'ai'),
   });
   // Server-side AI keys are shared by every account, so one account must not be able to spend
   // them from many addresses at once.
@@ -684,25 +684,25 @@ export function createApp(options: CreateAppOptions = {}) {
     maxRequests: options.aiUserMaxRequests ?? 30,
     scope: 'ai-user',
     keyFn: (req) => (req as AuthRequest).user?.uid,
-    limiter: sharedLimiter(60_000, options.aiUserMaxRequests ?? 30),
+    limiter: sharedLimiter(60_000, options.aiUserMaxRequests ?? 30, 'ai-user'),
   });
   const starknetLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
     maxRequests: options.starknetMaxRequests ?? 60,
     scope: 'starknet',
-    limiter: sharedLimiter(60_000, options.starknetMaxRequests ?? 60),
+    limiter: sharedLimiter(60_000, options.starknetMaxRequests ?? 60, 'starknet'),
   });
   const shareLookupLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
     maxRequests: options.shareLookupMaxRequests ?? 40,
     scope: 'otp-share',
-    limiter: sharedLimiter(60_000, options.shareLookupMaxRequests ?? 40),
+    limiter: sharedLimiter(60_000, options.shareLookupMaxRequests ?? 40, 'otp-share'),
   });
   const shareUnlockLimiter = createRateLimitMiddleware({
     windowMs: 15 * 60_000,
     maxRequests: options.shareUnlockMaxRequests ?? 15,
     scope: 'otp-share-unlock',
-    limiter: sharedLimiter(15 * 60_000, options.shareUnlockMaxRequests ?? 15),
+    limiter: sharedLimiter(15 * 60_000, options.shareUnlockMaxRequests ?? 15, 'otp-share-unlock'),
   });
   const shareFailedAttempts: AttemptTracker =
     options.attemptTracker ??

@@ -231,6 +231,33 @@ test('PgSyncBus rejects invalid channel names', () => {
   assert.throws(() => new PgSyncBus({ channel: 'bad;channel' }), /Invalid sync fan-out channel/);
 });
 
+test('PgSyncBus deduplicates reconnect timers and never leaks duplicate listeners', async () => {
+  const clients: FakePgClient[] = [];
+  const bus = new PgSyncBus({
+    clientFactory: () => {
+      const client = new FakePgClient();
+      clients.push(client);
+      return client as never;
+    },
+    notify: async () => undefined,
+  });
+  await bus.connect();
+  assert.equal(clients.length, 1);
+
+  // A dropped connection emits both error and end; only one reconnect may be armed.
+  clients[0].emit('error', new Error('connection reset'));
+  clients[0].emit('end');
+  await waitFor(() => clients.length === 2, 4000);
+  await delay(2200);
+  assert.equal(clients.length, 2, 'exactly one replacement client may be created');
+
+  // The first listener must be ended when the replacement takes over.
+  assert.equal(clients[0].ended, true);
+
+  await bus.close();
+  assert.equal(clients[1].ended, true);
+});
+
 /* -------------------- unit: cross-replica realtime fan-out (fake bus) -------------------- */
 
 function createCrosswiredBusPair(): [SyncFanoutBus, SyncFanoutBus] {
@@ -340,6 +367,69 @@ test('devices on different replicas receive each other\'s note events via fan-ou
   bobOnB.ws.close();
 });
 
+test('fan-out processes events per user in arrival order, so a delete is never overtaken by a stale hydrated upsert', async (t) => {
+  const verify = async (token: string) => ({ uid: token });
+  const hubA = new RealtimeSyncHub({ verifyIdToken: verify });
+  const hubB = new RealtimeSyncHub({ verifyIdToken: verify });
+  t.after(() => {
+    hubA.closeAll();
+    hubB.closeAll();
+  });
+
+  const [busA, busB] = createCrosswiredBusPair();
+  hubA.attachFanoutBus(busA, {});
+  // The resolver simulates slow database/blob hydration: the delete needs no hydration, so
+  // without per-user serialization it would broadcast first and the stale upsert would win.
+  hubB.attachFanoutBus(busB, {
+    resolveNote: async () => {
+      await delay(150);
+      return { id: 'note-ord', title: 'stale hydrated copy', version: 5 };
+    },
+  });
+
+  const serverB = http.createServer();
+  hubB.attachToHttpServer(serverB, { exclusive: true });
+  await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    serverB.closeAllConnections();
+    serverB.close();
+  });
+  const portB = (serverB.address() as AddressInfo).port;
+
+  const ws = new WebSocket(`ws://127.0.0.1:${portB}/ws/sync`);
+  const messages: Array<Record<string, unknown>> = [];
+  ws.on('message', (raw) => messages.push(JSON.parse(String(raw))));
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', resolve);
+    ws.once('error', reject);
+  });
+  ws.send(JSON.stringify({ type: 'auth', token: 'alice', deviceId: 'alice-b' }));
+  await waitFor(() => messages.some((m) => m.type === 'sync:ready'));
+
+  // Upsert immediately followed by a delete: clients must observe them in that order, never
+  // the reverse (a reversed delivery would resurrect the deleted note).
+  hubA.broadcastToUser('alice', {
+    type: 'note:upserted',
+    originDeviceId: 'alice-a',
+    payload: { id: 'note-ord' },
+    serverTime: 2000,
+  });
+  hubA.broadcastToUser('alice', {
+    type: 'note:deleted',
+    originDeviceId: 'alice-a',
+    payload: { id: 'note-ord' },
+    serverTime: 2001,
+  });
+
+  await waitFor(() => messages.some((m) => m.type === 'note:deleted'));
+  await delay(300);
+  const ordering = messages
+    .filter((m) => m.type === 'note:upserted' || m.type === 'note:deleted')
+    .map((m) => m.type);
+  assert.deepEqual(ordering, ['note:upserted', 'note:deleted'], `delivery order: ${ordering.join(',')}`);
+  ws.close();
+});
+
 /* ------------------------- integration: PostgreSQL backends ------------------------- */
 
 test('PgAttemptTracker shares OTP lockouts across replicas and survives reset semantics', { skip: pgSkip }, async () => {
@@ -360,6 +450,46 @@ test('PgAttemptTracker shares OTP lockouts across replicas and survives reset se
   await replicaB.reset(shareId);
   assert.equal((await replicaA.peek(shareId)).allowed, true);
   await replicaA.reset(shareId);
+});
+
+test('PgAttemptTracker retryAfterSec stays within the window, never a bigint-concatenated blowup', { skip: pgSkip }, async () => {
+  const shareId = `share-${runId}-retryafter`;
+  const windowMs = 15 * 60_000;
+  const tracker = new PgAttemptTracker({ windowMs, maxAttempts: 1 });
+  await tracker.reset(shareId);
+  await tracker.record(shareId);
+  const denied = await tracker.peek(shareId);
+  assert.equal(denied.allowed, false);
+  assert.ok(denied.retryAfterSec >= 1, `retryAfterSec=${denied.retryAfterSec}`);
+  assert.ok(
+    denied.retryAfterSec <= windowMs / 1000,
+    `retryAfterSec must be bounded by the window: got ${denied.retryAfterSec}s`
+  );
+  await tracker.reset(shareId);
+});
+
+test('PgFixedWindowRateLimiter cleanup never deletes active counters of longer-window scopes', { skip: pgSkip }, async () => {
+  const identity = `rlx-${runId}`;
+  const longKey = `otp-share-unlock:${identity}`;
+  const shortKey = `api:${identity}`;
+  const unlockLimiter = new PgFixedWindowRateLimiter({ windowMs: 15 * 60_000, maxRequests: 1, scope: 'otp-share-unlock' });
+  const apiLimiter = new PgFixedWindowRateLimiter({ windowMs: 60_000, maxRequests: 1000, scope: 'api' });
+
+  // The unlock limiter has a 15-minute window: one request consumes the whole budget.
+  assert.equal((await unlockLimiter.check(longKey)).allowed, true);
+  assert.equal((await unlockLimiter.check(longKey)).allowed, false);
+
+  // The 60-second api limiter's opportunistic cleanup runs on its first check. Before the fix
+  // it swept every older row — including the still-active 15-minute counter above.
+  await apiLimiter.check(shortKey);
+  await delay(20);
+  await apiLimiter.check(shortKey);
+
+  assert.equal(
+    (await unlockLimiter.check(longKey)).allowed,
+    false,
+    'the 15-minute unlock counter must survive the 60-second limiter cleanup'
+  );
 });
 
 test('PgFixedWindowRateLimiter shares counters across replicas', { skip: pgSkip }, async () => {

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, eq, gt, like, lt, sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { createPool, db } from '../db/index.ts';
 import { buildPgPoolConfig } from '../db/config.ts';
@@ -75,7 +75,9 @@ export class PgAttemptTracker implements AttemptTracker {
       .where(and(eq(otpShareAttemptEvents.shareId, key), gt(otpShareAttemptEvents.attemptedAtMs, cutoff)));
     const count = row?.count ?? 0;
     if (count >= this.maxAttempts) {
-      const oldest = row?.oldest ?? now;
+      // node-postgres returns bigint aggregates as strings; the annotation above only types
+      // the value, so convert explicitly before arithmetic.
+      const oldest = row?.oldest !== null && row?.oldest !== undefined ? Number(row.oldest) : now;
       return {
         allowed: false,
         remaining: 0,
@@ -134,11 +136,16 @@ export class InMemoryRateLimiterAdapter implements AsyncRateLimiter {
 export class PgFixedWindowRateLimiter implements AsyncRateLimiter {
   private readonly windowMs: number;
   private readonly maxRequests: number;
+  private readonly scopePrefix: string | null;
   private lastCleanupAt = 0;
 
-  constructor(options: { windowMs: number; maxRequests: number }) {
+  constructor(options: { windowMs: number; maxRequests: number; scope?: string }) {
     this.windowMs = options.windowMs;
     this.maxRequests = options.maxRequests;
+    if (options.scope !== undefined && !/^[a-z0-9-]+$/.test(options.scope)) {
+      throw new Error(`Invalid rate-limit scope "${options.scope}": expected lowercase slug characters.`);
+    }
+    this.scopePrefix = options.scope ? `${options.scope}:` : null;
   }
 
   public async check(key: string, now = Date.now()): Promise<RateLimitCheckResult> {
@@ -155,9 +162,18 @@ export class PgFixedWindowRateLimiter implements AsyncRateLimiter {
 
     if (now - this.lastCleanupAt > this.windowMs * 2) {
       this.lastCleanupAt = now;
+      // Cleanup is scoped to this limiter's own key prefix: every scope uses a single window
+      // length, so rows older than its current window start are dead. An unscoped sweep would
+      // delete the still-active counters of longer-window scopes (e.g. otp-share-unlock).
+      const cleanupFilter = this.scopePrefix
+        ? and(
+            like(rateLimitWindows.bucketKey, `${this.scopePrefix}%`),
+            lt(rateLimitWindows.windowStartMs, windowStart)
+          )
+        : lt(rateLimitWindows.windowStartMs, windowStart);
       void db
         .delete(rateLimitWindows)
-        .where(lt(rateLimitWindows.windowStartMs, windowStart))
+        .where(cleanupFilter)
         .catch((err) => console.error('Rate-limit window cleanup failed:', err));
     }
 
@@ -279,13 +295,26 @@ export class PgSyncBus {
       if (!this.closed) this.scheduleReconnect();
     });
 
-    await client.connect();
+    try {
+      await client.connect();
+    } catch (err) {
+      await client.end().catch(() => undefined);
+      throw err;
+    }
     if (this.closed) {
       await client.end().catch(() => undefined);
       return;
     }
     await client.query(`LISTEN ${this.channel}`);
+    // A replacement must never leave the earlier listener open: two live clients would both
+    // dispatch every notification, and close() can only release the most recent one.
+    const previous = this.client;
     this.client = client;
+    if (previous && previous !== client) {
+      // Strip handlers before ending: the deliberate end must not re-arm the reconnect loop.
+      previous.removeAllListeners();
+      await previous.end().catch(() => undefined);
+    }
   }
 
   private dispatch(raw: string): void {
@@ -307,12 +336,16 @@ export class PgSyncBus {
   }
 
   private reconnectAttempts = 0;
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
 
   private scheduleReconnect(): void {
-    if (this.closed || this.connecting) return;
+    // Both 'error' and 'end' fire for one dropped connection; without deduplication each would
+    // arm its own timer and competing reconnects would leak duplicate listeners.
+    if (this.closed || this.connecting || this.reconnectTimer) return;
     const delayMs = Math.min(10_000, 500 * 2 ** this.reconnectAttempts);
     this.reconnectAttempts += 1;
-    const timer = setTimeout(() => {
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
       void this.connect()
         .then(() => {
           this.reconnectAttempts = 0;
@@ -322,11 +355,15 @@ export class PgSyncBus {
           this.scheduleReconnect();
         });
     }, delayMs);
-    timer.unref();
+    this.reconnectTimer.unref();
   }
 
   public async close(): Promise<void> {
     this.closed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
     const client = this.client;
     this.client = undefined;
     if (client) {
