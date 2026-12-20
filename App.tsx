@@ -39,8 +39,10 @@ import {
 import { LattisSearchEngine } from './core/lattisSearch';
 import {
   buildStarknetMerkleBatch,
+  computeCanonicalNoteDigest,
   generatePqWorkspaceKeyPair,
   sealNoteWithPqVault,
+  unsealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
 } from './core/pqVault';
 import {
@@ -62,6 +64,8 @@ import {
 } from './core/syncOutbox';
 import { TRASH_RETENTION_MS } from './core/trashRetention';
 import {
+  exportWorkspaceKeyBackup,
+  installWorkspaceKeyBackup,
   loadWorkspaceKeyPair,
   rotateWorkspaceKeyPair,
   subscribeToWorkspaceKeyChanges,
@@ -127,10 +131,10 @@ import { VaultStrkConsole } from './components/VaultStrkConsole';
 import { CommandSearchModal } from './components/CommandSearchModal';
 import { CaptureModal } from './components/CaptureModal';
 import {
-  AccountModal,
   OtpShareModal,
   OtpUnlockModal,
 } from './components/AccountShareModals';
+import { AccountModal } from './components/AccountModal';
 import { AiSettingsModal } from './components/AiSettingsModal';
 import { AiSetupDialog } from './components/AiSetupDialog';
 import { TrashView } from './components/TrashView';
@@ -2473,6 +2477,57 @@ function LattisWorkspaceApp() {
     }
   };
 
+  // Zero-knowledge encrypted backup: the passphrase and plaintext keys never leave this device.
+  const handleExportKeyBackup = useCallback(
+    async (passphrase: string) => {
+      if (!keyPair) throw new Error('The workspace key is unavailable.');
+      const json = await exportWorkspaceKeyBackup(keyPair, passphrase);
+      return { json, keyId: keyPair.keyId };
+    },
+    [keyPair]
+  );
+
+  const handleImportKeyBackup = useCallback(
+    async (bundleJson: string, passphrase: string) => {
+      if (!keyPair) throw new Error('The workspace key is unavailable.');
+      const imported = await installWorkspaceKeyBackup(bundleJson, passphrase, keyPair.keyId);
+      // The original key is present again: re-decrypt notes that arrived locked from other devices.
+      const lockedNotes = notesRef.current.filter(
+        (n) => n.security.locked && n.security.sealed && n.security.cipherPayload
+      );
+      const recovered = new Map<string, Note>();
+      for (const note of lockedNotes) {
+        try {
+          const clear = await unsealNoteWithPqVault(note.security, imported);
+          const decrypted: Note = {
+            ...note,
+            title: clear.title,
+            content: clear.content,
+            summary: clear.summary,
+            tags: clear.tags,
+            category: Object.values(NoteCategory).includes(clear.category as NoteCategory)
+              ? (clear.category as NoteCategory)
+              : NoteCategory.UNCATEGORIZED,
+            security: { ...note.security, locked: undefined },
+          };
+          decrypted.security = {
+            ...decrypted.security,
+            contentDigest: await computeCanonicalNoteDigest(decrypted),
+          };
+          recovered.set(note.id, decrypted);
+        } catch {
+          // Sealed under a different key than the imported backup; stays locked.
+        }
+      }
+      if (recovered.size > 0) {
+        setNotes((prev) => prev.map((n) => recovered.get(n.id) ?? n));
+      }
+      setKeyPair(imported);
+      return { keyId: imported.keyId, recoveredCount: recovered.size };
+    },
+    [keyPair]
+  );
+
   const handleConnectSepoliaWallet = async () => {
     try {
       const connected = await connectSepoliaBrowserWallet();
@@ -3356,6 +3411,7 @@ function LattisWorkspaceApp() {
           !note.security.locked && pendingSealedUploads.get(`${account.uid}:${note.id}`) === note.updatedAt
         ))}
         pqKeyFingerprint={keyPair?.publicKeyFingerprint || 'Initializing…'}
+        pqKeyAvailable={Boolean(keyPair)}
         activeShares={activeShares}
         authBusy={authBusy}
         authError={authError}
@@ -3364,6 +3420,8 @@ function LattisWorkspaceApp() {
         onSyncNow={() => void handleSyncAllToCloud()}
         onRevokeShare={(s) => void handleRevokeShare(s)}
         onTestUnlockShare={(shareId) => setUnlockShareId(shareId)}
+        onExportKeyBackup={handleExportKeyBackup}
+        onImportKeyBackup={handleImportKeyBackup}
       />
 
       <OtpShareModal

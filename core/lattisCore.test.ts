@@ -8,6 +8,7 @@ import {
   parseSearchQuery,
 } from './lattisSearch';
 import {
+  base64ToBytes,
   buildStarknetMerkleBatch,
   generatePqWorkspaceKeyPair,
   isNoteEligibleForStarknetBatch,
@@ -15,6 +16,14 @@ import {
   unsealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
 } from './pqVault';
+import {
+  exportPqKeyBackup,
+  importPqKeyBackup,
+  PQ_KEY_BACKUP_PBKDF2_ITERATIONS,
+  PQ_KEY_BACKUP_VERSION,
+  PqKeyBackupError,
+  validateBackupPassphrase,
+} from './pqKeyBackup';
 import { computeWordDiff } from './diffUtils';
 import { createSeedNotes } from './seedWorkspace';
 import { NoteSaveQueue } from './noteSaveQueue';
@@ -145,6 +154,127 @@ test('a locked note cannot be verified or added to a new integrity batch', async
   const mixed = [sealed, { ...locked, id: 'locked' }, { ...note, id: 'unsealed', security: { sealed: false } }];
   assert.equal(mixed.filter(isNoteEligibleForStarknetBatch).length, 1);
   assert.equal((await buildStarknetMerkleBatch(mixed, true)).leafCount, 1);
+});
+
+test('PQ key backup round-trips export/import without leaking plaintext key material', async () => {
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const passphrase = 'X9!correct-horse-battery-staple';
+
+  const bundleJson = await exportPqKeyBackup(keyPair, passphrase);
+  const envelope = JSON.parse(bundleJson);
+
+  assert.equal(envelope.version, PQ_KEY_BACKUP_VERSION);
+  assert.equal(envelope.keyId, keyPair.keyId);
+  assert.equal(envelope.publicKeyFingerprint, keyPair.publicKeyFingerprint);
+  assert.equal(envelope.kdf.name, 'PBKDF2');
+  assert.equal(envelope.kdf.hash, 'SHA-256');
+  assert.ok(envelope.kdf.iterations >= 600_000);
+  assert.equal(envelope.kdf.iterations, PQ_KEY_BACKUP_PBKDF2_ITERATIONS);
+  assert.equal(base64ToBytes(envelope.salt).length, 16);
+  assert.equal(base64ToBytes(envelope.iv).length, 12);
+  assert.ok(base64ToBytes(envelope.ciphertext).length > 16);
+
+  // The bundle must never carry plaintext key material.
+  assert.ok(!bundleJson.includes(keyPair.kemSecretKeyBase64!));
+  assert.ok(!bundleJson.includes(keyPair.slhSecretKeyHex!));
+  assert.ok(!bundleJson.includes(keyPair.secretSeedHex));
+  assert.ok(!bundleJson.includes(keyPair.kemPublicKeyBase64!));
+
+  const imported = await importPqKeyBackup(bundleJson, passphrase);
+  assert.deepEqual(imported, keyPair);
+});
+
+test('PQ key backup rejects a wrong passphrase with an actionable error', async () => {
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const bundleJson = await exportPqKeyBackup(keyPair, 'X9!correct-horse-battery-staple');
+
+  const failure = await importPqKeyBackup(bundleJson, 'X9!wrong-horse-battery-staple').catch((e) => e);
+  assert.ok(failure instanceof PqKeyBackupError);
+  assert.equal(failure.code, 'wrong-passphrase');
+  assert.match(failure.message, /passphrase is incorrect or the backup file was tampered with/);
+});
+
+test('PQ key backup rejects tampered ciphertext via the GCM authentication tag', async () => {
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const passphrase = 'X9!correct-horse-battery-staple';
+  const envelope = JSON.parse(await exportPqKeyBackup(keyPair, passphrase));
+
+  // Flip one base64 character in the ciphertext body, keeping the alphabet valid.
+  const at = 12;
+  const original = envelope.ciphertext[at];
+  envelope.ciphertext =
+    envelope.ciphertext.slice(0, at) + (original === 'A' ? 'B' : 'A') + envelope.ciphertext.slice(at + 1);
+
+  const failure = await importPqKeyBackup(JSON.stringify(envelope), passphrase).catch((e) => e);
+  assert.ok(failure instanceof PqKeyBackupError);
+  assert.equal(failure.code, 'wrong-passphrase');
+
+  // Truncating away the authentication tag is a malformed bundle, not a decrypt failure.
+  envelope.ciphertext = Buffer.from(base64ToBytes(envelope.ciphertext).subarray(0, 8)).toString('base64');
+  const truncated = await importPqKeyBackup(JSON.stringify(envelope), passphrase).catch((e) => e);
+  assert.ok(truncated instanceof PqKeyBackupError);
+  assert.equal(truncated.code, 'malformed');
+});
+
+test('PQ key backup rejects malformed bundles, foreign versions, and weakened KDF parameters', async () => {
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const passphrase = 'X9!correct-horse-battery-staple';
+  const envelope = JSON.parse(await exportPqKeyBackup(keyPair, passphrase));
+
+  const expectCode = async (bundle: string, code: string) => {
+    const failure = await importPqKeyBackup(bundle, passphrase).catch((e) => e);
+    assert.ok(failure instanceof PqKeyBackupError, `expected PqKeyBackupError for ${code}`);
+    assert.equal(failure.code, code);
+  };
+
+  await expectCode('this is not json', 'malformed');
+  await expectCode('42', 'malformed');
+  await expectCode(JSON.stringify({ version: PQ_KEY_BACKUP_VERSION }), 'malformed');
+  await expectCode(JSON.stringify({ ...envelope, version: 'lattis-pq-key-backup-v0' }), 'unsupported-version');
+  await expectCode(
+    JSON.stringify({ ...envelope, kdf: { ...envelope.kdf, iterations: 100_000 } }),
+    'weak-kdf'
+  );
+  await expectCode(
+    JSON.stringify({ ...envelope, kdf: { ...envelope.kdf, hash: 'SHA-1' } }),
+    'weak-kdf'
+  );
+  await expectCode(
+    JSON.stringify({ ...envelope, salt: Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]).toString('base64') }),
+    'malformed'
+  );
+  await expectCode(JSON.stringify({ ...envelope, publicKeyFingerprint: 'not-a-fingerprint' }), 'malformed');
+});
+
+test('PQ key backup detects an envelope/payload key mismatch after decryption', async () => {
+  const keyPair = await generatePqWorkspaceKeyPair();
+  const otherKeyPair = await generatePqWorkspaceKeyPair();
+  const passphrase = 'X9!correct-horse-battery-staple';
+  const envelope = JSON.parse(await exportPqKeyBackup(keyPair, passphrase));
+
+  // Grafting another key's identity onto the envelope must fail after decryption.
+  envelope.keyId = otherKeyPair.keyId;
+  envelope.publicKeyFingerprint = otherKeyPair.publicKeyFingerprint;
+  const failure = await importPqKeyBackup(JSON.stringify(envelope), passphrase).catch((e) => e);
+  assert.ok(failure instanceof PqKeyBackupError);
+  assert.equal(failure.code, 'key-mismatch');
+});
+
+test('PQ key backup refuses weak passphrases and incomplete keypairs at export', async () => {
+  const keyPair = await generatePqWorkspaceKeyPair();
+
+  assert.ok(validateBackupPassphrase('short1!A') !== null);
+  assert.ok(validateBackupPassphrase('alllowercaseletters') !== null);
+  assert.equal(validateBackupPassphrase('X9!correct-horse-battery-staple'), null);
+
+  const weak = await exportPqKeyBackup(keyPair, 'short').catch((e) => e);
+  assert.ok(weak instanceof PqKeyBackupError);
+  assert.equal(weak.code, 'weak-passphrase');
+
+  const legacyKeyPair = { ...keyPair, kemSecretKeyBase64: undefined };
+  const incomplete = await exportPqKeyBackup(legacyKeyPair, 'X9!correct-horse-battery-staple').catch((e) => e);
+  assert.ok(incomplete instanceof PqKeyBackupError);
+  assert.equal(incomplete.code, 'invalid-key');
 });
 
 test('computeWordDiff accurately detects grammar edits', () => {
