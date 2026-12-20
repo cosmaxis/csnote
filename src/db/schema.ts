@@ -104,6 +104,26 @@ export const blobObjects = pgTable(
   (table) => [index('blob_objects_owner_idx').on(table.ownerUid)]
 );
 
+export const otpShareAttemptEvents = pgTable(
+  'otp_share_attempt_events',
+  {
+    id: serial('id').primaryKey(),
+    shareId: text('share_id').notNull(),
+    attemptedAtMs: bigint('attempted_at_ms', { mode: 'number' }).notNull(),
+  },
+  (table) => [index('otp_share_attempt_events_share_idx').on(table.shareId, table.attemptedAtMs)]
+);
+
+export const rateLimitWindows = pgTable(
+  'rate_limit_windows',
+  {
+    bucketKey: text('bucket_key').notNull(),
+    windowStartMs: bigint('window_start_ms', { mode: 'number' }).notNull(),
+    requestCount: integer('request_count').notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.bucketKey, table.windowStartMs] })]
+);
+
 export const starknetBatches = pgTable(
   'starknet_batches',
   {

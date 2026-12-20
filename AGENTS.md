@@ -21,5 +21,5 @@ The PostgreSQL tests need a disposable database owned by the connecting user (th
 - Every `/api/notes` read is paged. Anything that needs the whole workspace must follow `nextCursor`.
 - Read the clock outside React state updaters: they can run twice, and the `updatedAt` handed to cloud sync must be the one stored in state.
 - Cloud downloads go through the shared download tracker in `App.tsx` so a note deleted during a download is not re-added from its snapshot.
-- Rate limits, OTP lockouts, and WebSocket rooms live in process memory: the server is single-instance.
+- By default rate limits, OTP lockouts, and WebSocket rooms live in process memory (single-instance). `SHARED_STATE_STORE=postgres` opts into the PostgreSQL-backed shared state in `src/lib/sharedState.ts`: fixed-window shared rate counters, durable OTP lockouts, and LISTEN/NOTIFY fan-out of slim sync events (never full note bodies — receiving replicas rehydrate rows from the shared database).
 - The production Content-Security-Policy lives in `src/middleware/security.ts`. A new external script, frame, or API origin must be added there, and inline scripts are not allowed.

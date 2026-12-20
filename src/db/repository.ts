@@ -310,6 +310,25 @@ export async function listNotesForUid(
   }
 }
 
+// Full single-note read used by cross-replica realtime fan-out: the receiving replica
+// rehydrates the row from the shared database instead of trusting the bus payload.
+export async function getNoteForUid(uid: string, noteId: string) {
+  try {
+    const safeId = noteId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const [row] = await db
+      .select()
+      .from(notes)
+      .innerJoin(users, eq(notes.userId, users.id))
+      .where(and(eq(users.uid, uid), eq(notes.id, safeId)))
+      .limit(1);
+    if (!row) return null;
+    return await hydrateNoteRowForDownload(uid, row.notes);
+  } catch (error) {
+    console.error('PostgreSQL getNoteForUid failed:', error);
+    throw new Error('Failed to load synced note. Please try again later.', { cause: error });
+  }
+}
+
 export async function upsertNoteForUid(
   uid: string,
   email: string,
@@ -808,6 +827,21 @@ export async function saveStarknetBatchPg(input: PersistedStarknetBatchInput) {
     }
     console.error('PostgreSQL saveStarknetBatchPg failed:', error);
     throw new Error('Failed to persist Starknet integrity batch.', { cause: error });
+  }
+}
+
+export async function getStarknetBatchPg(ownerUid: string, batchId: string) {
+  try {
+    const safeId = batchId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    const [row] = await db
+      .select()
+      .from(starknetBatches)
+      .where(and(eq(starknetBatches.batchId, safeId), eq(starknetBatches.ownerUid, ownerUid)))
+      .limit(1);
+    return row ?? null;
+  } catch (error) {
+    console.error('PostgreSQL getStarknetBatchPg failed:', error);
+    throw new Error('Failed to load Starknet integrity batch.', { cause: error });
   }
 }
 
