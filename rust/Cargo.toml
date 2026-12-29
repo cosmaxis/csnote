@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/lattis-core"]
+members = ["crates/lattis-core", "crates/lattis-cli"]
 
 [workspace.package]
 edition = "2021"
