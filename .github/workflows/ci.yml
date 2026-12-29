@@ -16,10 +16,7 @@ permissions:
 jobs:
   verify:
     name: Typecheck, Tests & Production Build
-    # The cosmaxis organization has no GitHub-hosted runners; jobs must select the self-hosted pool.
-    runs-on:
-      group: Default
-      labels: [self-hosted, Linux, ARM64, mac-server]
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     services:
       postgres:

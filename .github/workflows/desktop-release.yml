@@ -51,10 +51,7 @@ jobs:
             bundles: "deb"
             artifact-paths: |
               src-tauri/target/release/bundle/deb/*.deb
-    # The organization has no GitHub-hosted runners; select the self-hosted pool.
-    runs-on:
-      group: Default
-      labels: [self-hosted, mac-server, "${{ matrix.os-label }}", ARM64]
+    runs-on: ${{ matrix.os-label == 'macOS' && 'macos-26' || matrix.os-label == 'Windows' && 'windows-11-arm' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 90
     env:
       # Optional signing/notarization secrets. With none configured the job
@@ -153,9 +150,7 @@ jobs:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
-    runs-on:
-      group: Default
-      labels: [self-hosted, mac-server, Linux, ARM64]
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     permissions:
       contents: write
