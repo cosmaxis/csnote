@@ -1,0 +1,31 @@
+[package]
+name = "lattis-uniffi"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "UniFFI bindings over lattis-core for native iOS (SwiftUI) and Android (Kotlin/Compose) Lattis clients: PQ vault keys, ML-KEM-768 seal/unseal, encrypted backup export/import, BM25F/trigram search, sync v2 client types"
+
+[lib]
+name = "lattis_uniffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[features]
+# `cli` enables the uniffi-bindgen binary so `cargo test -p lattis-uniffi` can
+# regenerate the Swift/Kotlin bindings for the contract test without a native
+# Swift or Kotlin toolchain.
+default = ["cli"]
+cli = ["uniffi/cli"]
+
+[dependencies]
+lattis-core = { path = "../lattis-core" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.154"
+thiserror = "=2.0.17"
+argon2 = "=0.5.3"
+chacha20poly1305 = "=0.10.1"
+getrandom = "=0.4.4"
+uniffi = { version = "=0.33.0", features = ["bindgen"] }
