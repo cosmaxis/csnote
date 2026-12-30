@@ -31,6 +31,8 @@ export interface ConnectedStarknetWallet {
     leafCount: number,
     contractAddress: string
   ) => Promise<{ txHash: string }>;
+  /** SNIP-12 typed-data signature over the SNIP-29 outside-execution payload returned by the paymaster. */
+  signPaymasterTypedData?: (typedData: unknown) => Promise<{ signature: string[] }>;
 }
 
 interface InjectedStarknetWallet {
@@ -202,6 +204,18 @@ export async function connectSepoliaBrowserWallet(): Promise<ConnectedStarknetWa
 
       throw new Error(`${chosen.name} did not return a Starknet transaction hash.`);
     },
+    signPaymasterTypedData: async (typedData: unknown) => {
+      let signature: unknown;
+      if (typeof provider.account?.signMessage === 'function') {
+        signature = await provider.account.signMessage(typedData);
+      } else if (typeof provider.request === 'function') {
+        signature = await provider.request({ type: 'wallet_signTypedData', params: typedData });
+      }
+      if (!Array.isArray(signature) || signature.length === 0) {
+        throw new Error(`${chosen.name} did not return a typed-data signature.`);
+      }
+      return { signature: signature.map(String) };
+    },
   };
 }
 
@@ -261,7 +275,9 @@ export async function loadPersistedStarknetBatches(): Promise<StarknetIntegrityB
       typeof row.sepoliaBlockNumber === 'number' ? row.sepoliaBlockNumber : undefined,
     sepoliaBlockHash: typeof row.sepoliaBlockHash === 'string' ? row.sepoliaBlockHash : undefined,
     anchorMode:
-      row.anchorMode === 'sepolia_wallet_tx' ? 'sepolia_wallet_tx' : 'sepolia_block_bound',
+      row.anchorMode === 'sepolia_wallet_tx' || row.anchorMode === 'sepolia_paymaster_tx'
+        ? row.anchorMode
+        : 'sepolia_block_bound',
     explorerUrl: typeof row.explorerUrl === 'string' ? row.explorerUrl : undefined,
     pqSignatureAlg: typeof row.pqSignatureAlg === 'string' ? row.pqSignatureAlg : undefined,
     pqSignatureHex: typeof row.pqSignatureHex === 'string' ? row.pqSignatureHex : undefined,

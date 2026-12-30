@@ -56,6 +56,22 @@ import {
   getSepoliaTxReceipt,
   isValidStarknetHex,
 } from './src/lib/starknetRpc.ts';
+import {
+  buildPaymasterTransaction,
+  checkPaymasterAvailable,
+  executePaymasterTransaction,
+  getPaymasterStatus,
+  getPaymasterTrackingStatus,
+  resolveRegistryAddress,
+  validateAnchorOnlyCalls,
+  validateSignedOutsideExecutionCalls,
+  parsePaymasterBuildRequest,
+  parsePaymasterExecuteRequest,
+  parsePaymasterNetwork,
+  verifyRegistryRoot,
+  PaymasterError,
+  type PaymasterNetwork,
+} from './src/lib/starknetPaymaster.ts';
 import { isManagedAiAdmin, isManagedAiProvider } from './src/lib/aiAccess.ts';
 import { RealtimeSyncHub, type RealtimeSyncHubOptions } from './src/lib/realtimeHub.ts';
 import {
@@ -597,6 +613,16 @@ export interface CreateAppOptions {
   aiApiMaxRequests?: number;
   aiUserMaxRequests?: number;
   starknetMaxRequests?: number;
+  paymasterUserMaxRequests?: number;
+  /** Test seam: environment and fetch used for paymaster proxy calls (defaults to process.env/fetch). */
+  paymasterEnv?: Record<string, string | undefined>;
+  paymasterFetch?: typeof fetch;
+  paymasterVerifyRoot?: typeof verifyRegistryRoot;
+  /** Test seam: Starknet receipt lookup used to verify an accepted paymaster transaction executed. */
+  paymasterReceipt?: (
+    network: PaymasterNetwork,
+    txHash: string
+  ) => Promise<{ execution_status?: string; finality_status?: string } | null>;
   shareLookupMaxRequests?: number;
   shareUnlockMaxRequests?: number;
   shareFailedAttemptLimit?: number;
@@ -633,6 +659,11 @@ export function createApp(options: CreateAppOptions = {}) {
   );
 
   const authMiddleware: RequestHandler = options.authMiddleware ?? requireAuth;
+  const paymasterEnv = options.paymasterEnv ?? process.env;
+  // Leave undefined for the built-in fetch so callPaymasterRpc performs DNS resolution checks.
+  const paymasterFetch = options.paymasterFetch;
+  const paymasterVerifyRoot = options.paymasterVerifyRoot ?? verifyRegistryRoot;
+  const paymasterReceipt = options.paymasterReceipt;
   const saveOtpShare = options.otpShareDeps?.saveOtpShare ?? saveOtpSharePg;
   const getOtpShare = options.otpShareDeps?.getOtpShare ?? getOtpSharePg;
   const listOtpShares = options.otpShareDeps?.listOtpShares ?? listOtpSharesForUid;
@@ -692,6 +723,14 @@ export function createApp(options: CreateAppOptions = {}) {
     scope: 'starknet',
     limiter: sharedLimiter(60_000, options.starknetMaxRequests ?? 60, 'starknet'),
   });
+  // The paymaster endpoint is a shared, paid resource: limit per account, not only per address.
+  const paymasterUserLimiter = createRateLimitMiddleware({
+    windowMs: 60_000,
+    maxRequests: options.paymasterUserMaxRequests ?? 20,
+    scope: 'starknet-paymaster-user',
+    keyFn: (req) => (req as AuthRequest).user?.uid,
+    limiter: sharedLimiter(60_000, options.paymasterUserMaxRequests ?? 20, 'starknet-paymaster-user'),
+  });
   const shareLookupLimiter = createRateLimitMiddleware({
     windowMs: 60_000,
     maxRequests: options.shareLookupMaxRequests ?? 40,
@@ -727,6 +766,8 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use(express.json({ limit: '2mb' }));
   app.use('/api/ai', aiApiLimiter, authMiddleware, aiUserLimiter);
   app.use('/api/starknet', starknetLimiter);
+  app.use('/api/starknet/paymaster', authMiddleware);
+  app.use('/api/starknet/paymaster', paymasterUserLimiter);
 
   app.get('/api/health', async (_req, res) => {
     const r2 = getObjectStorageConfig();
@@ -842,6 +883,129 @@ export function createApp(options: CreateAppOptions = {}) {
       }
       const message = error instanceof Error ? error.message : 'Failed to save Starknet anchor.';
       res.status(500).json({ error: message });
+    }
+  });
+
+  /* ------------------------------------------------------------------------ */
+  /* SNIP-29 Paymaster proxy (gasless anchoring) & on-chain registry checks   */
+  /* ------------------------------------------------------------------------ */
+
+  const sendPaymasterError = (res: import('express').Response, error: unknown, fallback: string) => {
+    if (error instanceof PaymasterError) {
+      res.status(error.status).json({ error: error.message, code: error.code });
+      return;
+    }
+    const message = error instanceof Error ? error.message : fallback;
+    res.status(500).json({ error: message });
+  };
+
+  app.get('/api/starknet/paymaster/status', async (req: AuthRequest, res) => {
+    const network = parsePaymasterNetwork(req.query.network);
+    if (!network) {
+      res.status(400).json({ error: 'Unsupported paymaster network. Use sepolia or mainnet.' });
+      return;
+    }
+    const status = getPaymasterStatus(network, paymasterEnv);
+    let available = false;
+    let error: string | undefined;
+    if (status.configured) {
+      try {
+        available = (await checkPaymasterAvailable(network, { env: paymasterEnv, fetchImpl: paymasterFetch })).available;
+      } catch (err) {
+        error = err instanceof Error ? err.message : 'Paymaster is unavailable.';
+      }
+    }
+    res.json({
+      ...status,
+      available,
+      registryAddress: resolveRegistryAddress(network, paymasterEnv),
+      ...(error ? { error } : {}),
+    });
+  });
+
+  app.post('/api/starknet/paymaster/is-available', async (req: AuthRequest, res) => {
+    const network = parsePaymasterNetwork(req.body?.network);
+    if (!network) {
+      res.status(400).json({ error: 'Unsupported paymaster network. Use sepolia or mainnet.' });
+      return;
+    }
+    try {
+      const status = getPaymasterStatus(network, paymasterEnv);
+      const available = status.configured
+        ? (await checkPaymasterAvailable(network, { env: paymasterEnv, fetchImpl: paymasterFetch })).available
+        : false;
+      res.json({ ...status, available, registryAddress: resolveRegistryAddress(network, paymasterEnv) });
+    } catch (error) {
+      sendPaymasterError(res, error, 'Failed to check paymaster availability.');
+    }
+  });
+
+  app.post('/api/starknet/paymaster/build', async (req: AuthRequest, res) => {
+    try {
+      const request = parsePaymasterBuildRequest(req.body);
+      validateAnchorOnlyCalls(request.network, request.calls, paymasterEnv);
+      const built = await buildPaymasterTransaction(request, { env: paymasterEnv, fetchImpl: paymasterFetch });
+      res.json({
+        type: built.type,
+        typedData: built.typedData ?? null,
+        parameters: built.parameters ?? null,
+        fee: built.fee ?? null,
+      });
+    } catch (error) {
+      sendPaymasterError(res, error, 'Failed to build paymaster transaction.');
+    }
+  });
+
+  app.post('/api/starknet/paymaster/execute', async (req: AuthRequest, res) => {
+    try {
+      const request = parsePaymasterExecuteRequest(req.body);
+      validateSignedOutsideExecutionCalls(request.network, request.typedData, paymasterEnv);
+      const executed = await executePaymasterTransaction(request, { env: paymasterEnv, fetchImpl: paymasterFetch });
+      res.json(executed);
+    } catch (error) {
+      sendPaymasterError(res, error, 'Failed to execute paymaster transaction.');
+    }
+  });
+
+  app.post('/api/starknet/paymaster/tracking', async (req: AuthRequest, res) => {
+    const network = parsePaymasterNetwork(req.body?.network);
+    if (!network) {
+      res.status(400).json({ error: 'Unsupported paymaster network. Use sepolia or mainnet.' });
+      return;
+    }
+    try {
+      const trackingId = String(req.body?.trackingId || '').trim();
+      const result = await getPaymasterTrackingStatus(network, trackingId, {
+        env: paymasterEnv,
+        fetchImpl: paymasterFetch,
+        ...(paymasterReceipt ? { receiptCall: (txHash: string) => paymasterReceipt(network, txHash) } : {}),
+      });
+      res.json(result);
+    } catch (error) {
+      sendPaymasterError(res, error, 'Failed to read paymaster tracking status.');
+    }
+  });
+
+  app.get('/api/starknet/paymaster/verify-root', async (req: AuthRequest, res) => {
+    const network = parsePaymasterNetwork(req.query.network);
+    if (!network) {
+      res.status(400).json({ error: 'Unsupported paymaster network. Use sepolia or mainnet.' });
+      return;
+    }
+    const contractAddress = String(req.query.contractAddress || '').trim();
+    const merkleRoot = String(req.query.merkleRoot || '').trim();
+    const owner = String(req.query.owner || '').trim();
+    try {
+      const result = await paymasterVerifyRoot({
+        network,
+        contractAddress,
+        merkleRoot,
+        owner,
+        env: paymasterEnv,
+      });
+      res.json(result);
+    } catch (error) {
+      sendPaymasterError(res, error, 'Failed to verify the anchored root on-chain.');
     }
   });
 

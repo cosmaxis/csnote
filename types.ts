@@ -140,7 +140,12 @@ export interface StarknetIntegrityBatch {
   proofs: Record<string, StarknetMerkleProof>;
   sepoliaBlockNumber?: number;
   sepoliaBlockHash?: string;
-  anchorMode?: 'sepolia_wallet_tx' | 'sepolia_block_bound';
+  /** sepolia_wallet_tx = wallet or paymaster tx on Sepolia; sepolia_paymaster_tx = SNIP-29 paymaster tx; sepolia_block_bound = local SLH-DSA preview. */
+  anchorMode?: 'sepolia_wallet_tx' | 'sepolia_paymaster_tx' | 'sepolia_block_bound';
+  /** SNIP-29 paymaster tracking id while a sponsored anchor is waiting for confirmation. */
+  paymasterTrackingId?: string;
+  /** Paymaster anchor confirmation state: pending until tracking accepts and the receipt succeeds. */
+  paymasterAnchorStatus?: 'pending' | 'accepted' | 'dropped' | 'reverted';
   explorerUrl?: string;
   pqSignatureAlg?: string;
   pqSignatureHex?: string;
