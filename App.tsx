@@ -2986,26 +2986,22 @@ function LattisWorkspaceApp() {
   );
 
   // On load (after hydration settles), resume tracking for pending batches that were already in
-  // the workspace before this session. The batch IDs are captured at the first hydrated render
-  // and resumed only once, so a batch created by this session's own anchor handler (which polls
-  // it itself) is never picked up here.
-  const initialPendingIdsRef = useRef<string[] | null>(null);
+  // the workspace before this session. The batch IDs are captured and resumed in the same run
+  // (once), so a batch created later by this session's own anchor handler, which polls it
+  // itself, is never picked up here.
   const resumedPendingRef = useRef(false);
   useEffect(() => {
     if (!workspaceHydrated || resumedPendingRef.current) return;
-    if (initialPendingIdsRef.current === null) {
-      initialPendingIdsRef.current = batches
-        .filter((b) => b.anchorMode === 'sepolia_paymaster_tx' && b.paymasterAnchorStatus === 'pending' && b.paymasterTrackingId)
-        .map((b) => b.batchId);
-      return;
-    }
-    if (initialPendingIdsRef.current.length === 0) {
-      resumedPendingRef.current = true;
-      return;
-    }
     resumedPendingRef.current = true;
-    void resumePendingPaymasterAnchors(initialPendingIdsRef.current);
-  }, [batches, workspaceHydrated, resumePendingPaymasterAnchors]);
+    const initialPendingIds = batches
+      .filter((b) => b.anchorMode === 'sepolia_paymaster_tx' && b.paymasterAnchorStatus === 'pending' && b.paymasterTrackingId)
+      .map((b) => b.batchId);
+    if (initialPendingIds.length > 0) {
+      void resumePendingPaymasterAnchors(initialPendingIds);
+    }
+    // Intentionally run only on hydration; later batch list changes must not trigger resumption.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceHydrated]);
 
   const handleVerifyRegistryRoot = async (
     batch: StarknetIntegrityBatch
