@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Shield,
   ShieldCheck,
@@ -31,6 +31,11 @@ import {
 } from '../types';
 import { isNoteEligibleForStarknetBatch, ProofVerificationResult } from '../core/pqVault';
 import { SepoliaLiveStatus } from '../services/starknetSepolia';
+import {
+  fetchPaymasterStatus,
+  type PaymasterStatus,
+  type RegistryRootVerification,
+} from '../services/starknetPaymaster';
 import { formatRelativeTime } from './NoteStream';
 import { StarknetLogo } from './BrandIcons';
 
@@ -49,6 +54,10 @@ interface VaultStrkConsoleProps {
   onSealAllNotes: () => void;
   onRotateKeyPair: () => void;
   onAnchorStarknetBatch: () => void;
+  /** SNIP-29 Paymaster path: gasless anchor signed by the wallet and executed by the paymaster service. */
+  onAnchorViaPaymaster?: () => void;
+  /** Queries get_root_timestamp/get_root_leaf_count on the deployed LattisIntegrityRegistry. */
+  onVerifyRegistryRoot?: (batch: StarknetIntegrityBatch) => Promise<RegistryRootVerification>;
   onVerifyNoteProof: (
     note: Note,
     batch: StarknetIntegrityBatch,
@@ -86,6 +95,8 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
   onSealAllNotes,
   onRotateKeyPair,
   onAnchorStarknetBatch,
+  onAnchorViaPaymaster,
+  onVerifyRegistryRoot,
   onVerifyNoteProof,
   onTopUpStrk,
   onStakeStrk,
@@ -109,6 +120,42 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
   const [plainWordsReviewOpen, setPlainWordsReviewOpen] = useState(false);
   const [sepoliaAddrInput, setSepoliaAddrInput] = useState('');
   const [contractInput, setContractInput] = useState(registryContractAddress);
+  const [onChainRootResult, setOnChainRootResult] = useState<{
+    batchId: string;
+    result?: RegistryRootVerification;
+    error?: string;
+    checking: boolean;
+  } | null>(null);
+  const [paymasterStatus, setPaymasterStatus] = useState<PaymasterStatus | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchPaymasterStatus('sepolia')
+      .then((status) => {
+        if (!cancelled) setPaymasterStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) setPaymasterStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [wallet.walletConnected]);
+
+  const handleCheckRegistryRoot = async (batch: StarknetIntegrityBatch) => {
+    if (!onVerifyRegistryRoot) return;
+    setOnChainRootResult({ batchId: batch.batchId, checking: true });
+    try {
+      const result = await onVerifyRegistryRoot(batch);
+      setOnChainRootResult({ batchId: batch.batchId, result, checking: false });
+    } catch (err) {
+      setOnChainRootResult({
+        batchId: batch.batchId,
+        error: err instanceof Error ? err.message : 'On-chain registry lookup failed.',
+        checking: false,
+      });
+    }
+  };
 
   const sealedNotes = notes.filter((n) => n.security.sealed);
   const anchorableCount = sealedNotes.filter(isNoteEligibleForStarknetBatch).length;
@@ -168,7 +215,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
             </h1>
           </div>
           <p className="text-xs text-[var(--content-secondary)] mt-0.5">
-            Real NIST FIPS 203 ML-KEM-768 + FIPS 205 SLH-DSA local vault, live Starknet Sepolia RPC, and Plain Words TX clarity.
+            Real NIST FIPS 203 ML-KEM-768 + FIPS 205 SLH-DSA local vault, live Starknet Sepolia RPC, SNIP-29 paymaster proxy and Plain Words TX clarity.
           </p>
         </div>
 
@@ -211,6 +258,32 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
             )}
             Anchor Starknet Merkle Batch
           </button>
+
+          {onAnchorViaPaymaster && (
+            <button
+              type="button"
+              onClick={onAnchorViaPaymaster}
+              disabled={
+                isAnchoring ||
+                anchorableCount === 0 ||
+                !wallet.walletConnected ||
+                !registryContractAddress.trim()
+              }
+              title={
+                !wallet.walletConnected
+                  ? 'Connect a Starknet wallet first'
+                  : !registryContractAddress.trim()
+                    ? 'Set the deployed LattisIntegrityRegistry contract address first'
+                    : anchorableCount === 0
+                      ? 'Seal at least one note first'
+                      : 'Gasless anchoring through the server SNIP-29 paymaster proxy'
+              }
+              className="h-9 px-4 rounded-lg bg-[var(--status-success-muted)] hover:opacity-90 border border-[var(--status-success)]/30 text-xs font-semibold text-[var(--status-success)] inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <Coins className="w-3.5 h-3.5" />
+              Paymaster Gasless Anchor
+            </button>
+          )}
         </div>
       </header>
 
@@ -291,6 +364,14 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                   Optional · Deploy <code className="font-mono text-[10.5px] text-[var(--content-secondary)]">contracts/lattis_integrity_registry.cairo</code> for on-chain invoke
                 </span>
               )}
+              <span className="font-mono text-[10.5px] text-[var(--content-tertiary)]">
+                · SNIP-29 Paymaster:{' '}
+                {paymasterStatus?.configured
+                  ? paymasterStatus.available
+                    ? `Live (${paymasterStatus.endpointHost || 'configured'})`
+                    : 'configured but unavailable'
+                  : 'not configured — local SLH-DSA preview fallback'}
+              </span>
             </div>
 
             <form
@@ -366,11 +447,11 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                 <div className="text-[11px] text-[var(--content-tertiary)]">Exact Fee &amp; Paymaster</div>
                 <p className="mt-1 font-mono text-[var(--status-success)] font-semibold">
                   {wallet.stakedStrk >= 100
-                    ? '0.0000 STRK (SNIP-29 Sponsored)'
-                    : '0.0018 STRK (Direct Gas)'}
+                    ? 'Preview: 0.0000 STRK (SNIP-29 sponsored quote)'
+                    : 'Preview: 0.0018 STRK (direct gas quote)'}
                 </p>
                 <p className="mt-0.5 text-[11px] text-[var(--content-tertiary)]">
-                  No token transfer or allowance changes.
+                  Real gas is paid by the paymaster service when the Paymaster Gasless Anchor succeeds; this button records a local SLH-DSA preview unless a live on-chain tx hash is returned. Staking is a local preview, not a paymaster quota.
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-[var(--surface-base)] border border-[var(--border-subtle)]">
@@ -454,16 +535,14 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
 
           <div className="p-4 rounded-xl bg-[var(--surface-default)] border border-[var(--border-subtle)] cosmaxis-edge">
             <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--content-tertiary)]">
-              <span>STRK Staked · Paymaster</span>
-              <span className="font-mono text-[10px] text-[var(--content-tertiary)]">Preview</span>
+              <span>Paymaster Gas Sponsorship</span>
+              <span className="font-mono text-[10px] text-[var(--content-tertiary)]">Preview · UI only</span>
             </div>
             <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-[var(--content-primary)]">
               {wallet.stakedStrk.toFixed(1)} <span className="text-xs text-[var(--content-tertiary)]">STRK</span>
             </div>
-            <div className="mt-1 text-[11px] text-[var(--status-success)]">
-              {wallet.stakedStrk >= 100
-                ? 'SNIP-29 Gas Sponsored (Preview)'
-                : 'Stake 100 STRK to preview sponsorship'}
+            <div className="mt-1 text-[11px] text-[var(--content-tertiary)]">
+              Local preview of staked STRK. Actual sponsorship comes from the server SNIP-29 paymaster (paymaster_isAvailable) when you run Paymaster Gasless Anchor.
             </div>
           </div>
 
@@ -736,6 +815,24 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
               </span>
             )}
           </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span
+              className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold uppercase tracking-wide ${
+                wallet.walletConnected && registryContractAddress.trim()
+                  ? 'bg-[var(--status-success-muted)] text-[var(--status-success)]'
+                  : 'bg-[var(--accent-muted)] text-[var(--accent)]'
+              }`}
+            >
+              {wallet.walletConnected && registryContractAddress.trim()
+                ? 'Live On-Chain available · Wallet or SNIP-29 Paymaster'
+                : 'Local SLH-DSA Proof Preview only'}
+            </span>
+            <span className="text-[var(--content-tertiary)]">
+              {wallet.walletConnected && registryContractAddress.trim()
+                ? 'Anchoring submits anchor_merkle_root to the deployed registry (gas paid by the paymaster, or by the wallet with direct invoke).'
+                : 'Connect a Starknet wallet and set the registry contract to anchor on-chain; until then anchors stay local SLH-DSA Sepolia block-bound proofs.'}
+            </span>
+          </div>
 
           {!latestBatch ? (
             <div className="py-5 text-xs text-[var(--content-secondary)] space-y-2">
@@ -754,10 +851,27 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                 </div>
                 <div>
                   <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--content-tertiary)]">
-                    <span>
-                      {latestBatch.anchorMode === 'sepolia_wallet_tx'
-                        ? 'Starknet Sepolia On-Chain TX'
-                        : `Sepolia Block-Bound Receipt${latestBatch.sepoliaBlockNumber ? ` · #${latestBatch.sepoliaBlockNumber.toLocaleString()}` : ''}`}
+                    <span className="inline-flex items-center gap-1.5">
+                      {latestBatch.anchorMode === 'sepolia_paymaster_tx' ? (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--status-success-muted)] text-[var(--status-success)] font-mono text-[10px] uppercase tracking-wide">
+                          Live · On-chain (Paymaster)
+                        </span>
+                      ) : latestBatch.anchorMode === 'sepolia_wallet_tx' ? (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--status-success-muted)] text-[var(--status-success)] font-mono text-[10px] uppercase tracking-wide">
+                          Live · On-chain (Wallet)
+                        </span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--accent-muted)] text-[var(--accent)] font-mono text-[10px] uppercase tracking-wide">
+                          Local SLH-DSA Preview
+                        </span>
+                      )}
+                      <span>
+                        {latestBatch.anchorMode === 'sepolia_paymaster_tx'
+                          ? 'Gasless anchoring on Starknet Sepolia via SNIP-29 paymaster'
+                          : latestBatch.anchorMode === 'sepolia_wallet_tx'
+                            ? 'Starknet Sepolia On-Chain TX'
+                            : `Sepolia Block-Bound Receipt${latestBatch.sepoliaBlockNumber ? ` · #${latestBatch.sepoliaBlockNumber.toLocaleString()}` : ''} (not on-chain)`}
+                      </span>
                     </span>
                     {latestBatch.explorerUrl && (
                       <a
@@ -773,6 +887,56 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                   <div className="mt-0.5 font-mono text-[11.5px] text-[var(--content-secondary)] break-all">
                     {latestBatch.txHash}
                   </div>
+                </div>
+                <div className="md:col-span-2 pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--content-tertiary)]">
+                      On-chain registry proof: query <code className="font-mono">get_root_timestamp</code> on{' '}
+                      <code className="font-mono">LattisIntegrityRegistry</code>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!onVerifyRegistryRoot || !registryContractAddress.trim() || onChainRootResult?.checking}
+                      onClick={() => void handleCheckRegistryRoot(latestBatch)}
+                      className="h-8 px-3 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-primary)] inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      {onChainRootResult?.checking ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      )}
+                      Verify root on-chain
+                    </button>
+                  </div>
+                  {onChainRootResult && onChainRootResult.batchId === latestBatch.batchId && !onChainRootResult.checking && (
+                    <div
+                      role="status"
+                      className={`p-3 rounded-lg border text-xs space-y-1 ${
+                        onChainRootResult.error
+                          ? 'bg-[var(--status-danger-muted)] border-[var(--status-danger)]/30 text-[var(--status-danger)]'
+                          : onChainRootResult.result?.found
+                            ? 'bg-[var(--status-success-muted)] border-[var(--status-success)]/30 text-[var(--status-success)]'
+                            : 'bg-[var(--surface-raised)] border-[var(--border-default)] text-[var(--content-secondary)]'
+                      }`}
+                    >
+                      {onChainRootResult.error ? (
+                        <span>{onChainRootResult.error}</span>
+                      ) : onChainRootResult.result?.found ? (
+                        <>
+                          <div className="font-semibold">
+                            Root found on-chain · anchored at {new Date(onChainRootResult.result.anchoredAt * 1000).toLocaleString()} · {onChainRootResult.result.leafCount} leaves
+                          </div>
+                          <div className="font-mono text-[11px] break-all">
+                            {onChainRootResult.result.contractAddress} · {onChainRootResult.result.explorerUrl}
+                          </div>
+                        </>
+                      ) : (
+                        <span>
+                          This root is not anchored in the configured registry contract for {onChainRootResult.result?.owner || 'this account'} — this batch is a local SLH-DSA preview until a wallet or paymaster transaction anchors it.
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 {latestBatch.pqSignatureAlg && (
                   <div className="md:col-span-2 pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">

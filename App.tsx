@@ -40,6 +40,7 @@ import { LattisSearchEngine } from './core/lattisSearch';
 import {
   buildStarknetMerkleBatch,
   generatePqWorkspaceKeyPair,
+  isNoteEligibleForStarknetBatch,
   sealNoteWithPqVault,
   verifyNoteAgainstStarknetBatch,
 } from './core/pqVault';
@@ -127,6 +128,16 @@ import {
   getClientDeviceId,
   RealtimeSyncClient,
 } from './services/realtimeSync';
+import {
+  ANCHOR_MERKLE_ROOT_SELECTOR,
+  buildPaymasterTransaction,
+  executePaymasterTransaction,
+  fetchPaymasterStatus,
+  merkleRootToFelt,
+  verifyRegistryRootOnChain,
+  type PaymasterNetwork,
+  type RegistryRootVerification,
+} from './services/starknetPaymaster';
 import { Sidebar, CosmaxisMark } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
 import { NoteStream } from './components/NoteStream';
@@ -2685,6 +2696,119 @@ function LattisWorkspaceApp() {
     }
   };
 
+  // SNIP-29 Paymaster path: the paymaster service pays gas, the wallet signs the outside-execution
+  // typed data returned by paymaster_buildTransaction, and the server proxy executes it. Falls back
+  // to the local SLH-DSA preview when the paymaster is not configured or the wallet cancels.
+  const handleAnchorViaPaymaster = async () => {
+    setIsAnchoring(true);
+    try {
+      const walletConnection = connectedStarknetWalletRef.current;
+      const network: PaymasterNetwork = 'sepolia';
+      if (!walletConnection?.address || !walletConnection.signPaymasterTypedData) {
+        showToast('Connect a Starknet wallet to sign the SNIP-29 outside-execution payload.', 'warning');
+        return;
+      }
+      const paymasterStatus = await fetchPaymasterStatus(network).catch(() => null);
+      if (!paymasterStatus?.configured) {
+        showToast('SNIP-29 paymaster is not configured on the server; use the local SLH-DSA preview.', 'warning');
+        return;
+      }
+      if (!paymasterStatus.available) {
+        showToast('SNIP-29 paymaster is not available for Sepolia right now; use the wallet or local preview.', 'warning');
+        return;
+      }
+      const contractAddress = (registryContractAddress.trim() || paymasterStatus.registryAddress || '').trim();
+      if (!contractAddress) {
+        showToast('Set the deployed LattisIntegrityRegistry contract address first.', 'warning');
+        return;
+      }
+      const liveTip = await fetchSepoliaNetworkStatus(true).catch(() => sepoliaStatus);
+      if (liveTip) setSepoliaStatus(liveTip);
+      const eligible = activeNotes.filter(isNoteEligibleForStarknetBatch);
+      if (eligible.length === 0) {
+        showToast('Seal at least one note before anchoring.', 'warning');
+        return;
+      }
+      const preview = await buildStarknetMerkleBatch(eligible, false, {
+        keyPair,
+        sepoliaBlockNumber: liveTip?.blockNumber ?? undefined,
+        sepoliaBlockHash: liveTip?.blockHash ?? undefined,
+        signerAddress: walletConnection.address,
+      });
+      const built = await buildPaymasterTransaction({
+        network,
+        userAddress: walletConnection.address,
+        calls: [
+          {
+            to: contractAddress,
+            selector: ANCHOR_MERKLE_ROOT_SELECTOR,
+            calldata: [merkleRootToFelt(preview.merkleRoot), String(preview.leafCount)],
+          },
+        ],
+        feeMode: { mode: 'sponsored' },
+      });
+      if (!built.typedData) {
+        showToast('Paymaster build response did not include typed data to sign.', 'warning');
+        return;
+      }
+      const { signature } = await walletConnection.signPaymasterTypedData(built.typedData);
+      const executed = await executePaymasterTransaction({
+        network,
+        userAddress: walletConnection.address,
+        typedData: built.typedData,
+        signature,
+        parameters: built.parameters ?? undefined,
+      });
+      const batch = await buildStarknetMerkleBatch(eligible, true, {
+        keyPair,
+        sepoliaBlockNumber: liveTip?.blockNumber ?? undefined,
+        sepoliaBlockHash: liveTip?.blockHash ?? undefined,
+        onChainTxHash: executed.transactionHash,
+        paymasterSponsored: true,
+        signerAddress: walletConnection.address,
+      });
+      setBatches((prev) => [batch, ...prev]);
+      setNotes((prev) =>
+        prev.map((n) =>
+          batch.proofs[n.id]
+            ? { ...n, security: { ...n.security, merkleBatchId: batch.batchId } }
+            : n
+        )
+      );
+      if (account?.emailVerified) {
+        persistStarknetBatchToCloud(batch, deviceIdRef.current).catch(() => {
+          // Local copy remains intact if offline
+        });
+      }
+      debitStrkCompute(
+        'merkle_anchor',
+        0,
+        `SNIP-29 Paymaster Merkle Anchor (${batch.leafCount} notes · ${executed.transactionHash.slice(0, 12)}…)`,
+        true
+      );
+      showToast(
+        `Paymaster anchored ${batch.leafCount} notes gasless on Sepolia (${executed.transactionHash.slice(0, 12)}…)`
+      );
+    } catch (err: unknown) {
+      showToast(
+        `${err instanceof Error ? err.message : 'Paymaster anchoring failed.'} — kept the local SLH-DSA preview.`,
+        'warning'
+      );
+    } finally {
+      setIsAnchoring(false);
+    }
+  };
+
+  const handleVerifyRegistryRoot = async (
+    batch: StarknetIntegrityBatch
+  ): Promise<RegistryRootVerification> => {
+    const contractAddress = registryContractAddress.trim();
+    const owner = batch.signerAddress || wallet.accountAddress || '';
+    if (!contractAddress) throw new Error('Set the deployed LattisIntegrityRegistry contract address first.');
+    if (!owner) throw new Error('Connect the wallet that anchored this batch to look up its on-chain root.');
+    return verifyRegistryRootOnChain({ network: 'sepolia', contractAddress, merkleRoot: batch.merkleRoot, owner });
+  };
+
   const handleVerifyNoteProof = async (
     note: Note,
     batch: StarknetIntegrityBatch,
@@ -3200,6 +3324,8 @@ function LattisWorkspaceApp() {
                   onSealAllNotes={() => void handleSealAllNotes()}
                   onRotateKeyPair={() => void handleRotateKeyPair()}
                   onAnchorStarknetBatch={() => void handleAnchorStarknetBatch()}
+                  onAnchorViaPaymaster={() => void handleAnchorViaPaymaster()}
+                  onVerifyRegistryRoot={handleVerifyRegistryRoot}
                   onVerifyNoteProof={handleVerifyNoteProof}
                   onTopUpStrk={handleTopUpStrk}
                   onStakeStrk={handleStakeStrk}

@@ -311,6 +311,8 @@ export interface BuildBatchOptions {
   sepoliaBlockHash?: string;
   onChainTxHash?: string;
   signerAddress?: string;
+  /** True when onChainTxHash came from a SNIP-29 paymaster execution (gasless anchor). */
+  paymasterSponsored?: boolean;
 }
 
 export function isNoteEligibleForStarknetBatch(note: Note): boolean {
@@ -404,8 +406,10 @@ export async function buildStarknetMerkleBatch(
 
   const hasWalletTx = Boolean(options.onChainTxHash && options.onChainTxHash.startsWith('0x'));
   const txHash = hasWalletTx ? options.onChainTxHash! : `0x0${commitmentDigest.slice(0, 62)}`;
-  const anchorMode: 'sepolia_wallet_tx' | 'sepolia_block_bound' = hasWalletTx
-    ? 'sepolia_wallet_tx'
+  const anchorMode: 'sepolia_wallet_tx' | 'sepolia_paymaster_tx' | 'sepolia_block_bound' = hasWalletTx
+    ? options.paymasterSponsored
+      ? 'sepolia_paymaster_tx'
+      : 'sepolia_wallet_tx'
     : 'sepolia_block_bound';
   const explorerUrl = hasWalletTx
     ? `https://sepolia.voyager.online/tx/${txHash}`

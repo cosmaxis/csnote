@@ -140,7 +140,8 @@ export interface StarknetIntegrityBatch {
   proofs: Record<string, StarknetMerkleProof>;
   sepoliaBlockNumber?: number;
   sepoliaBlockHash?: string;
-  anchorMode?: 'sepolia_wallet_tx' | 'sepolia_block_bound';
+  /** sepolia_wallet_tx = wallet or paymaster tx on Sepolia; sepolia_paymaster_tx = SNIP-29 paymaster tx; sepolia_block_bound = local SLH-DSA preview. */
+  anchorMode?: 'sepolia_wallet_tx' | 'sepolia_paymaster_tx' | 'sepolia_block_bound';
   explorerUrl?: string;
   pqSignatureAlg?: string;
   pqSignatureHex?: string;

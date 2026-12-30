@@ -159,7 +159,7 @@ export class RealtimeSyncClient {
               sepoliaBlockHash:
                 typeof r.sepoliaBlockHash === 'string' ? r.sepoliaBlockHash : undefined,
               anchorMode:
-                r.anchorMode === 'sepolia_wallet_tx' ? 'sepolia_wallet_tx' : 'sepolia_block_bound',
+                r.anchorMode === 'sepolia_wallet_tx' || r.anchorMode === 'sepolia_paymaster_tx' ? r.anchorMode : 'sepolia_block_bound',
               explorerUrl: typeof r.explorerUrl === 'string' ? r.explorerUrl : undefined,
               pqSignatureAlg: typeof r.pqSignatureAlg === 'string' ? r.pqSignatureAlg : undefined,
               pqSignatureHex: typeof r.pqSignatureHex === 'string' ? r.pqSignatureHex : undefined,

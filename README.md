@@ -120,6 +120,15 @@ COSMAXIS_ADMIN_EMAILS=
 # Optional Starknet Sepolia custom JSON-RPC endpoint
 STARKNET_SEPOLIA_RPC_URL=
 
+# SNIP-29 paymaster proxy (server-side only, never exposed to the browser)
+STARKNET_PAYMASTER_SEPOLIA_URL=
+STARKNET_PAYMASTER_SEPOLIA_API_KEY=
+STARKNET_PAYMASTER_MAINNET_URL=
+STARKNET_PAYMASTER_MAINNET_API_KEY=
+STARKNET_PAYMASTER_ALLOWED_HOSTS=
+STARKNET_SEPOLIA_REGISTRY_ADDRESS=
+STARKNET_MAINNET_REGISTRY_ADDRESS=
+
 # Optional Cloudflare R2 / S3 object storage (>16KB note blob tiering)
 R2_ENDPOINT=
 R2_BUCKET=
@@ -148,6 +157,7 @@ docker run -d --env-file .env -p 3000:3000 csnote
 - **Reverse proxy**: terminate TLS in front of the app, forward WebSocket upgrades for `/ws/sync`, and set `TRUST_PROXY` to the number of proxy hops. Without it, every user behind the proxy shares one rate-limit budget. The app does not compress responses; enable gzip or Brotli at the proxy or CDN.
 - **Sign-in**: add the public hostname to the Firebase project's authorized domains, or Google sign-in fails with `auth/unauthorized-domain`.
 - **Embedding**: production responses send a Content-Security-Policy that only allows same-origin framing. Set `FRAME_ANCESTORS` to allow other origins.
+- **SNIP-29 Paymaster (gasless anchoring)**: set `STARKNET_PAYMASTER_<NETWORK>_URL` (HTTPS only), optional `STARKNET_PAYMASTER_<NETWORK>_API_KEY` and the deployed registry address `STARKNET_<NETWORK>_REGISTRY_ADDRESS`. The browser calls the authenticated proxy `/api/starknet/paymaster/*` (status, is-available, build, execute, tracking, verify-root); the server validates the request, limits it per account (20/min), refuses non-registry or non-`anchor_merkle_root` calls, and forwards SNIP-29 `paymaster_isAvailable` / `paymaster_buildTransaction` / `paymaster_executeTransaction` to the allowlisted endpoint. Keys stay in the server environment and are never returned to the browser. Unset means the Vault console labels anchors as a local SLH-DSA preview. `verify-root` calls `get_root_timestamp` / `get_root_leaf_count` on the registry so the UI can confirm an anchored root on-chain. Paymaster signing uses standard SNIP-12 typed-data signing from the connected wallet and the registry's `anchor_merkle_root(merkle_root, leaf_count)` entry point; post-quantum account abstraction (a custom Cairo account contract) is not part of this proxy.
 - **Scaling**: run one instance. Rate limits, OTP lockouts, and WebSocket fan-out are held in process memory, so additional replicas would not share them.
 - **Rollback**: redeploy the previous image. Migrations are not reversed automatically, so review any a release added before rolling back past it.
 

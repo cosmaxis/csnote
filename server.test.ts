@@ -956,3 +956,513 @@ test('Cosmaxis Managed AI is restricted to verified admins and never accepts cli
   assert.equal(adminUnconfiguredJson.error.includes('OMNIROUTE_API_KEY'), false);
 });
 
+
+/* -------------------------------------------------------------------------- */
+/* SNIP-29 Paymaster proxy                                                    */
+/* -------------------------------------------------------------------------- */
+
+const TEST_REGISTRY = '0x123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const TEST_ACCOUNT = '0x00000000000000000000000000000000000000000000000000000000000000aa';
+const TEST_ANCHOR_SELECTOR = '0x2f884f4b11b56b146f394fed518119711d753876ae0f837fe1da5abdeae3871';
+const TEST_ROOT_FELT = '0xf884f4b11b56b146f394fed518119711d753876ae0f837fe1da5abdeae3871';
+const OTHER_CONTRACT = '0x0badbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbad';
+const TEST_PAYMASTER_URL = 'https://paymaster.example.test/rpc';
+const TEST_SEPOLIA_CHAIN = '0x534e5f5345504f4c4941';
+
+interface RecordedPaymasterCall {
+  url: string;
+  headers: Record<string, string>;
+  body: { jsonrpc: string; id: number; method: string; params: unknown[] };
+}
+
+function makePaymasterFetch(
+  handler: (call: RecordedPaymasterCall) => { status?: number; json?: unknown; text?: string; headers?: Record<string, string> }
+) {
+  const calls: RecordedPaymasterCall[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers).forEach((v, k) => {
+      headers[k] = v;
+    });
+    const body = JSON.parse(String(init?.body || '{}'));
+    const call: RecordedPaymasterCall = { url, headers, body };
+    calls.push(call);
+    const reply = handler(call);
+    const status = reply.status ?? 200;
+    const text = reply.text ?? JSON.stringify(reply.json ?? {});
+    return new Response(text, { status, headers: reply.headers });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+const paymasterEnv = {
+  STARKNET_PAYMASTER_SEPOLIA_URL: TEST_PAYMASTER_URL,
+  STARKNET_PAYMASTER_SEPOLIA_API_KEY: 'pm-secret-key',
+  STARKNET_SEPOLIA_REGISTRY_ADDRESS: TEST_REGISTRY,
+};
+
+test('paymaster routes require authentication and never expose the API key', async (t) => {
+  const { fetchImpl, calls } = makePaymasterFetch((call) => {
+    if (call.body.method === 'paymaster_isAvailable') return { json: { jsonrpc: '2.0', id: 1, result: true } };
+    return { json: { jsonrpc: '2.0', id: 1, result: {} } };
+  });
+  const { app } = createApp({
+    authMiddleware: fakeAuth,
+    paymasterEnv,
+    paymasterFetch: fetchImpl,
+  });
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+
+  for (const [method, path, body] of [
+    ['GET', '/api/starknet/paymaster/status', undefined],
+    ['POST', '/api/starknet/paymaster/is-available', { network: 'sepolia' }],
+    ['POST', '/api/starknet/paymaster/build', { network: 'sepolia' }],
+    ['POST', '/api/starknet/paymaster/execute', { network: 'sepolia' }],
+    ['POST', '/api/starknet/paymaster/tracking', { network: 'sepolia', trackingId: '0x1' }],
+    ['GET', '/api/starknet/paymaster/verify-root', undefined],
+  ] as const) {
+    const res = await fetch(`${srv.baseUrl}${path}`, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    assert.equal(res.status, 401, `${method} ${path} must require auth`);
+  }
+
+  const status = await fetch(`${srv.baseUrl}/api/starknet/paymaster/status`, { headers: { 'x-test-uid': 'alice' } });
+  assert.equal(status.status, 200);
+  const statusText = await status.text();
+  assert.equal(statusText.includes('pm-secret-key'), false);
+  const statusJson = JSON.parse(statusText) as {
+    configured: boolean;
+    available: boolean;
+    endpointHost: string;
+    hasApiKey: boolean;
+    registryAddress: string;
+  };
+  assert.equal(statusJson.configured, true);
+  assert.equal(statusJson.available, true);
+  assert.equal(statusJson.hasApiKey, true);
+  assert.equal(statusJson.endpointHost, 'paymaster.example.test');
+  assert.equal(statusJson.registryAddress, TEST_REGISTRY);
+
+  // The API key goes to the paymaster endpoint only as a Bearer header.
+  const avail = calls.find((c) => c.body.method === 'paymaster_isAvailable');
+  assert.ok(avail);
+  assert.equal(avail.url, TEST_PAYMASTER_URL);
+  assert.equal(avail.headers.authorization, 'Bearer pm-secret-key');
+});
+
+test('paymaster build validates requests, enforces anchor-only calls, and forwards SNIP-29 params', async (t) => {
+  const { fetchImpl, calls } = makePaymasterFetch((call) => {
+    if (call.body.method === 'paymaster_buildTransaction') {
+      return {
+        json: {
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            type: 'invoke',
+            typed_data: {
+              types: { OutsideExecution: [] },
+              primaryType: 'OutsideExecution',
+              domain: { name: 'Account.execute_from_outside', version: '2', chainId: TEST_SEPOLIA_CHAIN },
+              message: {},
+            },
+            parameters: { version: '0x1', fee_mode: { mode: 'sponsored' } },
+            fee: { estimated_fee_in_strk: '0x0' },
+          },
+        },
+      };
+    }
+    return { json: { jsonrpc: '2.0', id: 1, result: true } };
+  });
+  const { app } = createApp({ authMiddleware: fakeAuth, paymasterEnv, paymasterFetch: fetchImpl, paymasterUserMaxRequests: 200 });
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+
+  const build = (body: unknown) =>
+    fetch(`${srv.baseUrl}/api/starknet/paymaster/build`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+      body: JSON.stringify(body),
+    });
+
+  const validCall = { to: TEST_REGISTRY, selector: TEST_ANCHOR_SELECTOR, calldata: [TEST_ROOT_FELT, '0x2'] };
+  const valid = { network: 'sepolia', userAddress: TEST_ACCOUNT, calls: [validCall], feeMode: { mode: 'sponsored' } };
+
+  const invalidBodies: Array<[string, unknown]> = [
+    ['non-object body', [1, 2, 3]],
+    ['unknown network', { ...valid, network: 'goerli' }],
+    ['bad user address', { ...valid, userAddress: '0xzz' }],
+    ['empty calls', { ...valid, calls: [] }],
+    ['too many calls', { ...valid, calls: Array.from({ length: 17 }, () => validCall) }],
+    ['bad call target', { ...valid, calls: [{ ...validCall, to: '0xzz' }] }],
+    ['bad selector', { ...valid, calls: [{ ...validCall, selector: 'anchor_merkle_root' }] }],
+    ['bad calldata felt', { ...valid, calls: [{ ...validCall, calldata: ['0x1', 'not-a-felt'] }] }],
+    ['bad fee mode', { ...valid, feeMode: { mode: 'cheap' } }],
+    ['default without gas token', { ...valid, feeMode: { mode: 'default' } }],
+    ['bad time bounds', { ...valid, timeBounds: { executeAfter: 100, executeBefore: 50 } }],
+    ['deploy transaction type', { network: 'sepolia', transaction: { type: 'deploy' }, parameters: {} }],
+    ['unsupported parameters version', { ...valid, parameters: { version: '0x2' } }],
+    // SSRF-adjacent client input: an endpoint URL must never be accepted from the body.
+    ['client-supplied endpoint url', { ...valid, endpoint: 'http://127.0.0.1:8545' }],
+  ];
+  for (const [label, body] of invalidBodies) {
+    const res = await build(body);
+    assert.equal(res.status, 400, `${label} should be rejected with 400, got ${res.status}`);
+  }
+
+  // Non-registry calls are refused: the proxy only sponsors LattisIntegrityRegistry anchors.
+  for (const [calls, expectedCode] of [
+    [[{ ...validCall, to: OTHER_CONTRACT }], 'PAYMASTER_CALL_NOT_ALLOWED'],
+    [[{ ...validCall, selector: '0x1234' }], 'PAYMASTER_CALL_NOT_ALLOWED'],
+    [[{ ...validCall, calldata: ['0x0', '0x1'] }], 'INVALID_CALLS'],
+    [[{ ...validCall, calldata: [TEST_ROOT_FELT, '0x0'] }], 'INVALID_CALLS'],
+    [[{ ...validCall, calldata: [TEST_ROOT_FELT] }], 'PAYMASTER_CALL_NOT_ALLOWED'],
+    [[{ ...validCall, calldata: [TEST_ROOT_FELT, '0x100000000'] }], 'INVALID_CALLS'],
+  ] as Array<[Array<Record<string, unknown>>, string]>) {
+    const res = await build({ ...valid, calls });
+    assert.equal(res.status, 400, `call ${JSON.stringify(calls).slice(0, 90)} should be refused`);
+    const body = (await res.json()) as { code?: string };
+    assert.equal(body.code, expectedCode, JSON.stringify(calls).slice(0, 90));
+  }
+  // The request is validated before any outbound paymaster call is made.
+  assert.equal(calls.length, 0);
+
+  const ok = await build(valid);
+  assert.equal(ok.status, 200);
+  const okJson = (await ok.json()) as {
+    type: string;
+    typedData: { domain: { chainId: string } } | null;
+    parameters: { fee_mode: { mode: string } } | null;
+  };
+  assert.equal(okJson.type, 'invoke');
+  assert.equal(okJson.typedData?.domain.chainId, TEST_SEPOLIA_CHAIN);
+  assert.equal(okJson.parameters?.fee_mode.mode, 'sponsored');
+  assert.equal(calls.length, 1);
+  const forwarded = calls[0];
+  assert.equal(forwarded.body.method, 'paymaster_buildTransaction');
+  assert.deepEqual(forwarded.body.params, [
+    {
+      type: 'invoke',
+      invoke: { user_address: TEST_ACCOUNT, calls: [validCall] },
+    },
+    { version: '0x1', fee_mode: { mode: 'sponsored' } },
+  ]);
+
+  // Raw SNIP-29 params shape is accepted too.
+  const raw = await build({
+    network: 'sepolia',
+    transaction: { type: 'invoke', invoke: { user_address: TEST_ACCOUNT, calls: [validCall] } },
+    parameters: { version: '0x1', fee_mode: { mode: 'sponsored' } },
+  });
+  assert.equal(raw.status, 200);
+  assert.deepEqual(calls[1].body.params, forwarded.body.params);
+
+  // A paymaster error is relayed as 502 without leaking internals.
+  const failing = makePaymasterFetch(() => ({
+    json: { jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'sponsorship denied' } },
+  }));
+  const { app: failApp } = createApp({ authMiddleware: fakeAuth, paymasterEnv, paymasterFetch: failing.fetchImpl });
+  const failSrv = await listenEphemeral(failApp);
+  t.after(() => failSrv.close());
+  const failRes = await fetch(`${failSrv.baseUrl}/api/starknet/paymaster/build`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+    body: JSON.stringify(valid),
+  });
+  assert.equal(failRes.status, 502);
+  const failJson = (await failRes.json()) as { code: string; error: string };
+  assert.equal(failJson.code, 'PAYMASTER_RPC_ERROR');
+  assert.equal(failJson.error.includes('pm-secret-key'), false);
+
+  // Unconfigured paymaster fails closed with 503.
+  const { app: unconfApp } = createApp({ authMiddleware: fakeAuth, paymasterEnv: { STARKNET_SEPOLIA_REGISTRY_ADDRESS: TEST_REGISTRY } });
+  const unconfSrv = await listenEphemeral(unconfApp);
+  t.after(() => unconfSrv.close());
+  const unconfRes = await fetch(`${unconfSrv.baseUrl}/api/starknet/paymaster/build`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+    body: JSON.stringify(valid),
+  });
+  assert.equal(unconfRes.status, 503);
+  assert.equal(((await unconfRes.json()) as { code: string }).code, 'PAYMASTER_UNCONFIGURED');
+});
+
+test('paymaster execute validates signature and typed data chain, and returns tx hash + tracking id', async (t) => {
+  const { fetchImpl, calls } = makePaymasterFetch((call) => {
+    if (call.body.method === 'paymaster_executeTransaction') {
+      return {
+        json: {
+          jsonrpc: '2.0',
+          id: 1,
+          result: { transaction_hash: '0xabc123', tracking_id: '0x7abc1' },
+        },
+      };
+    }
+    if (call.body.method === 'paymaster_trackingIdToLatestHash') {
+      return {
+        json: { jsonrpc: '2.0', id: 1, result: { transaction_hash: '0xabc123', status: 'accepted' } },
+      };
+    }
+    return { json: { jsonrpc: '2.0', id: 1, result: true } };
+  });
+  const { app } = createApp({ authMiddleware: fakeAuth, paymasterEnv, paymasterFetch: fetchImpl, paymasterUserMaxRequests: 200 });
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+
+  const execute = (body: unknown, uid = 'alice') =>
+    fetch(`${srv.baseUrl}/api/starknet/paymaster/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-uid': uid },
+      body: JSON.stringify(body),
+    });
+
+  const typedData = {
+    types: { OutsideExecution: [] },
+    primaryType: 'OutsideExecution',
+    domain: { name: 'Account.execute_from_outside', version: '2', chainId: TEST_SEPOLIA_CHAIN },
+    message: {},
+  };
+  const valid = { network: 'sepolia', userAddress: TEST_ACCOUNT, typedData, signature: ['0x1', '0x2'] };
+
+  for (const [label, body] of [
+    ['missing signature', { ...valid, signature: [] }],
+    ['bad signature felt', { ...valid, signature: ['0x1', 'sig'] }],
+    ['missing typed data', { ...valid, typedData: null }],
+    ['typed data without domain', { ...valid, typedData: { types: {}, primaryType: 'X' } }],
+    ['chain mismatch', { ...valid, typedData: { ...typedData, domain: { ...typedData.domain, chainId: '0x534e5f4d41494e' } } }],
+    ['bad user address', { ...valid, userAddress: 'nope' }],
+  ] as Array<[string, unknown]>) {
+    const res = await execute(body);
+    assert.equal(res.status, 400, `${label} should be 400`);
+  }
+  assert.equal(calls.length, 0);
+
+  const ok = await execute(valid);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { transactionHash: '0xabc123', trackingId: '0x7abc1', network: 'sepolia' });
+  assert.equal(calls[0].body.method, 'paymaster_executeTransaction');
+  assert.deepEqual(calls[0].body.params[0], {
+    type: 'invoke',
+    invoke: { user_address: TEST_ACCOUNT, typed_data: typedData, signature: ['0x1', '0x2'] },
+  });
+  assert.deepEqual(calls[0].body.params[1], { version: '0x1' });
+
+  const tracking = await fetch(`${srv.baseUrl}/api/starknet/paymaster/tracking`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+    body: JSON.stringify({ network: 'sepolia', trackingId: '0x7abc1' }),
+  });
+  assert.equal(tracking.status, 200);
+  assert.deepEqual(await tracking.json(), {
+    transactionHash: '0xabc123',
+    status: 'accepted',
+    network: 'sepolia',
+  });
+
+  const badTracking = await fetch(`${srv.baseUrl}/api/starknet/paymaster/tracking`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+    body: JSON.stringify({ network: 'sepolia', trackingId: 'not a felt' }),
+  });
+  assert.equal(badTracking.status, 400);
+});
+
+test('paymaster proxy is rate limited per account, not only per address', async (t) => {
+  const { fetchImpl } = makePaymasterFetch(() => ({ json: { jsonrpc: '2.0', id: 1, result: true } }));
+  const { app } = createApp({
+    authMiddleware: fakeAuth,
+    paymasterEnv,
+    paymasterFetch: fetchImpl,
+    paymasterUserMaxRequests: 2,
+    generalApiMaxRequests: 100,
+    starknetMaxRequests: 100,
+  });
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+
+  const avail = (uid: string) =>
+    fetch(`${srv.baseUrl}/api/starknet/paymaster/is-available`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-uid': uid },
+      body: JSON.stringify({ network: 'sepolia' }),
+    });
+
+  assert.equal((await avail('alice')).status, 200);
+  assert.equal((await avail('alice')).status, 200);
+  const limited = await avail('alice');
+  assert.equal(limited.status, 429);
+  assert.match(((await limited.json()) as { error: string }).error, /starknet-paymaster-user/);
+  // Another account from the same address keeps its own budget.
+  assert.equal((await avail('bob')).status, 200);
+});
+
+test('paymaster endpoint allowlist rejects non-HTTPS, private and unlisted hosts', async (t) => {
+  const { fetchImpl, calls } = makePaymasterFetch(() => ({ json: { jsonrpc: '2.0', id: 1, result: true } }));
+  const badEnvs: Array<[string, Record<string, string>]> = [
+    ['http url', { STARKNET_PAYMASTER_SEPOLIA_URL: 'http://paymaster.example.test/rpc' }],
+    ['embedded credentials', { STARKNET_PAYMASTER_SEPOLIA_URL: 'https://user:pass@paymaster.example.test/rpc' }],
+    ['localhost', { STARKNET_PAYMASTER_SEPOLIA_URL: 'https://localhost:8545' }],
+    ['loopback ip', { STARKNET_PAYMASTER_SEPOLIA_URL: 'https://127.0.0.1/rpc' }],
+    ['link-local metadata ip', { STARKNET_PAYMASTER_SEPOLIA_URL: 'https://169.254.169.254/latest/meta-data' }],
+    ['private ip', { STARKNET_PAYMASTER_SEPOLIA_URL: 'https://10.0.0.5/rpc' }],
+    ['ipv6 loopback', { STARKNET_PAYMASTER_SEPOLIA_URL: 'https://[::1]/rpc' }],
+    ['.internal suffix', { STARKNET_PAYMASTER_SEPOLIA_URL: 'https://rpc.internal/rpc' }],
+    [
+      'host not on allowlist',
+      {
+        STARKNET_PAYMASTER_SEPOLIA_URL: 'https://paymaster.example.test/rpc',
+        STARKNET_PAYMASTER_ALLOWED_HOSTS: 'other.example.test',
+      },
+    ],
+  ];
+  for (const [label, env] of badEnvs) {
+    const { app } = createApp({ authMiddleware: fakeAuth, paymasterEnv: env, paymasterFetch: fetchImpl });
+    const srv = await listenEphemeral(app);
+    const res = await fetch(`${srv.baseUrl}/api/starknet/paymaster/is-available`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+      body: JSON.stringify({ network: 'sepolia' }),
+    });
+    await srv.close();
+    assert.equal(res.status, 200, label);
+    const json = (await res.json()) as { configured: boolean; available: boolean };
+    assert.equal(json.configured, false, `${label} must be treated as unconfigured`);
+    assert.equal(json.available, false, label);
+  }
+  assert.equal(calls.length, 0, 'no outbound call may be made to a rejected endpoint');
+});
+
+test('paymaster RPC refuses redirects and oversized responses', async (t) => {
+  const redirecting = makePaymasterFetch(() => ({ status: 302, text: '', headers: { location: 'https://evil.example.test/' } }));
+  const { app: redirectApp } = createApp({ authMiddleware: fakeAuth, paymasterEnv, paymasterFetch: redirecting.fetchImpl });
+  const redirectSrv = await listenEphemeral(redirectApp);
+  t.after(() => redirectSrv.close());
+  const redirectRes = await fetch(`${redirectSrv.baseUrl}/api/starknet/paymaster/is-available`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+    body: JSON.stringify({ network: 'sepolia' }),
+  });
+  // The proxy refuses to follow the redirect and reports a bad gateway.
+  assert.equal(redirectRes.status, 502);
+  const redirectJson = (await redirectRes.json()) as { code: string; error: string };
+  assert.equal(redirectJson.code, 'PAYMASTER_REDIRECT');
+  assert.equal(redirecting.calls.length, 1);
+
+  const huge = makePaymasterFetch(() => ({ status: 200, text: 'x'.repeat(600 * 1024) }));
+  const { app: hugeApp } = createApp({ authMiddleware: fakeAuth, paymasterEnv, paymasterFetch: huge.fetchImpl });
+  const hugeSrv = await listenEphemeral(hugeApp);
+  t.after(() => hugeSrv.close());
+  const hugeRes = await fetch(`${hugeSrv.baseUrl}/api/starknet/paymaster/is-available`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+    body: JSON.stringify({ network: 'sepolia' }),
+  });
+  assert.equal(hugeRes.status, 502);
+  assert.equal(((await hugeRes.json()) as { code: string }).code, 'PAYMASTER_TOO_LARGE');
+});
+
+test('paymaster verify-root queries get_root_timestamp and get_root_leaf_count on the registry', async (t) => {
+  const rpcCalls: Array<{ method: string; params: unknown }> = [];
+  const { app } = createApp({
+    authMiddleware: fakeAuth,
+    paymasterEnv,
+    paymasterUserMaxRequests: 200,
+    paymasterVerifyRoot: (params) =>
+      // Reuse the real verifier, only replacing the Starknet RPC transport with an in-process fake.
+      (async () => {
+        const mod = await import('./src/lib/starknetPaymaster.ts');
+        return mod.verifyRegistryRoot({
+          ...params,
+          rpcCall: async <T>(method: string, rpcParams: unknown) => {
+            rpcCalls.push({ method, params: rpcParams });
+            const req = (rpcParams as { request: { entry_point_selector: string; calldata: string[] } }).request;
+            if (req.entry_point_selector === '0x186f3593cdf6b3ebda2d5af49c7820f212cadc47c1768bdd73951372cc70e60') {
+              // get_root_timestamp -> u64 as [low, high]
+              return ['0x69000000', '0x0'] as T;
+            }
+            if (req.entry_point_selector === '0x3e5d1964b75859c72c5ec8b4e1437cfb7e180e40f2be7c726ecfda235fe00ff') {
+              // get_root_leaf_count -> u32
+              return ['0x3'] as T;
+            }
+            throw new Error('unexpected selector');
+          },
+        });
+      })(),
+  });
+  const srv = await listenEphemeral(app);
+  t.after(() => srv.close());
+
+  const query = new URLSearchParams({
+    network: 'sepolia',
+    contractAddress: TEST_REGISTRY,
+    merkleRoot: '0xf884f4b11b56b146f394fed518119711d753876ae0f837fe1da5abdeae3871',
+    owner: TEST_ACCOUNT,
+  });
+  const res = await fetch(`${srv.baseUrl}/api/starknet/paymaster/verify-root?${query.toString()}`, {
+    headers: { 'x-test-uid': 'alice' },
+  });
+  assert.equal(res.status, 200);
+  const json = (await res.json()) as {
+    found: boolean;
+    anchoredAt: number;
+    leafCount: number;
+    feltRoot: string;
+    owner: string;
+    contractAddress: string;
+    explorerUrl: string;
+    merkleRoot: string;
+  };
+  assert.equal(json.found, true);
+  assert.equal(json.anchoredAt, 0x69000000);
+  assert.equal(json.leafCount, 3);
+  // SHA-256 hex is truncated to 248 bits for the registry felt252 (canonical, no leading zeros).
+  assert.equal(json.feltRoot, `0x${'f884f4b11b56b146f394fed518119711d753876ae0f837fe1da5abdeae3871'.slice(0, 62).replace(/^0+/, '')}`);
+  assert.equal(json.contractAddress, TEST_REGISTRY);
+  assert.equal(json.owner, '0xaa');
+  assert.equal(json.explorerUrl, `https://sepolia.voyager.online/contract/${TEST_REGISTRY}`);
+
+  assert.equal(rpcCalls.length, 2);
+  for (const c of rpcCalls) {
+    assert.equal(c.method, 'starknet_call');
+    const params = c.params as {
+      request: { contract_address: string; entry_point_selector: string; calldata: string[] };
+      block_id: string;
+    };
+    assert.equal(params.request.contract_address, TEST_REGISTRY);
+    assert.equal(params.request.calldata[0], '0xaa');
+    assert.equal(params.request.calldata[1], json.feltRoot);
+    assert.equal(params.block_id, 'latest');
+  }
+
+  // Invalid inputs are rejected before any RPC call.
+  const before = rpcCalls.length;
+  for (const [label, q] of [
+    ['missing merkleRoot', new URLSearchParams({ network: 'sepolia', contractAddress: TEST_REGISTRY, owner: TEST_ACCOUNT })],
+    ['short merkleRoot', new URLSearchParams({ network: 'sepolia', contractAddress: TEST_REGISTRY, merkleRoot: '0xabc', owner: TEST_ACCOUNT })],
+    ['bad contract', new URLSearchParams({ network: 'sepolia', contractAddress: '0xzz', merkleRoot: json.merkleRoot, owner: TEST_ACCOUNT })],
+    ['missing owner', new URLSearchParams({ network: 'sepolia', contractAddress: TEST_REGISTRY, merkleRoot: json.merkleRoot })],
+    ['bad network', new URLSearchParams({ network: 'goerli', contractAddress: TEST_REGISTRY, merkleRoot: json.merkleRoot, owner: TEST_ACCOUNT })],
+  ] as Array<[string, URLSearchParams]>) {
+    const bad = await fetch(`${srv.baseUrl}/api/starknet/paymaster/verify-root?${q.toString()}`, {
+      headers: { 'x-test-uid': 'alice' },
+    });
+    assert.equal(bad.status, 400, `${label} should be 400, got ${bad.status}`);
+  }
+  assert.equal(rpcCalls.length, before);
+
+  // An absent root (zero timestamp/leaf count) is reported as not found.
+  const mod = await import('./src/lib/starknetPaymaster.ts');
+  const absent = await mod.verifyRegistryRoot({
+    network: 'sepolia',
+    contractAddress: TEST_REGISTRY,
+    merkleRoot: '0x' + 'ab'.repeat(32),
+    owner: TEST_ACCOUNT,
+    rpcCall: async <T>() => ['0x0'] as T,
+  });
+  assert.equal(absent.found, false);
+  assert.equal(absent.leafCount, 0);
+});
