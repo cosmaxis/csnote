@@ -1,0 +1,7 @@
+module lattis_uniffiFFI {
+    header "lattis_uniffiFFI.h"
+    export *
+    use "Darwin"
+    use "_Builtin_stdbool"
+    use "_Builtin_stdint"
+}

@@ -1,0 +1,9 @@
+[bindings.kotlin]
+package_name = "com.cosmaxis.lattis.uniffi"
+cdylib_name = "lattis_uniffi"
+
+[bindings.swift]
+module_name = "LattisUniffi"
+ffi_module_name = "lattis_uniffiFFI"
+ffi_module_filename = "lattis_uniffiFFI"
+cdylib_name = "lattis_uniffi"
