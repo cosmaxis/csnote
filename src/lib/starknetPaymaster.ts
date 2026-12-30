@@ -147,7 +147,8 @@ export function resolvePaymasterEndpoint(
         : !/^(::1?$|::ffff:|f[cd]|fe[89ab]|ff|2001:0?db8|2002:)/i.test(host);
     if (!okay) return { url: '', configured: false, source: envName };
   }
-  const normalized = `${parsed.origin}${parsed.pathname}`;
+  // Keep configured query parameters (some paymasters carry auth/routing there).
+  const normalized = `${parsed.origin}${parsed.pathname}${parsed.search}`;
   return { url: normalized, configured: true, source: envName };
 }
 
@@ -500,9 +501,10 @@ export function toSnip29BuildParams(req: PaymasterBuildRequest): {
         : { mode: 'default', gas_token: req.feeMode.gasToken },
   };
   if (req.timeBounds) {
+    // SNIP-29 TIMESTAMP is NUMERIC: a decimal string, not a JSON number.
     parameters.time_bounds = {
-      execute_after: req.timeBounds.executeAfter,
-      execute_before: req.timeBounds.executeBefore,
+      execute_after: String(req.timeBounds.executeAfter),
+      execute_before: String(req.timeBounds.executeBefore),
     };
   }
   return {
@@ -846,7 +848,19 @@ async function callStarknetRpcForNetwork<T>(
   if (custom) {
     try {
       const parsed = new URL(custom);
-      if (parsed.protocol === 'https:' && !isPrivateOrReservedIp(parsed.hostname)) {
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      // Accept hostname-based endpoints too: only reject literal IPs and local names here; the
+      // request itself is resolved by fetch. Malformed URLs are ignored in favour of the defaults.
+      const isIpLiteral = net.isIP(host) !== 0;
+      if (
+        parsed.protocol === 'https:' &&
+        !parsed.username &&
+        !parsed.password &&
+        host &&
+        !host.endsWith('.local') &&
+        host !== 'localhost' &&
+        !(isIpLiteral && isPrivateOrReservedIp(host))
+      ) {
         endpoints.push(parsed.toString());
       }
     } catch {

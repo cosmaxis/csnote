@@ -142,6 +142,10 @@ export interface StarknetIntegrityBatch {
   sepoliaBlockHash?: string;
   /** sepolia_wallet_tx = wallet or paymaster tx on Sepolia; sepolia_paymaster_tx = SNIP-29 paymaster tx; sepolia_block_bound = local SLH-DSA preview. */
   anchorMode?: 'sepolia_wallet_tx' | 'sepolia_paymaster_tx' | 'sepolia_block_bound';
+  /** SNIP-29 paymaster tracking id while a sponsored anchor is waiting for confirmation. */
+  paymasterTrackingId?: string;
+  /** Paymaster anchor confirmation state: pending until tracking reports accepted. */
+  paymasterAnchorStatus?: 'pending' | 'accepted' | 'dropped';
   explorerUrl?: string;
   pqSignatureAlg?: string;
   pqSignatureHex?: string;

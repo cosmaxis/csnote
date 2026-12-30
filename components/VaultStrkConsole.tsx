@@ -852,7 +852,17 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                 <div>
                   <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--content-tertiary)]">
                     <span className="inline-flex items-center gap-1.5">
-                      {latestBatch.anchorMode === 'sepolia_paymaster_tx' ? (
+                      {latestBatch.anchorMode === 'sepolia_paymaster_tx' &&
+                      latestBatch.paymasterAnchorStatus === 'pending' ? (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--accent-muted)] text-[var(--accent)] font-mono text-[10px] uppercase tracking-wide">
+                          Pending · Paymaster Confirmation
+                        </span>
+                      ) : latestBatch.anchorMode === 'sepolia_paymaster_tx' &&
+                        latestBatch.paymasterAnchorStatus === 'dropped' ? (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--status-danger-muted)] text-[var(--status-danger)] font-mono text-[10px] uppercase tracking-wide">
+                          Dropped · Not On-Chain
+                        </span>
+                      ) : latestBatch.anchorMode === 'sepolia_paymaster_tx' ? (
                         <span className="px-1.5 py-0.5 rounded bg-[var(--status-success-muted)] text-[var(--status-success)] font-mono text-[10px] uppercase tracking-wide">
                           Live · On-chain (Paymaster)
                         </span>
@@ -866,11 +876,17 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                         </span>
                       )}
                       <span>
-                        {latestBatch.anchorMode === 'sepolia_paymaster_tx'
-                          ? 'Gasless anchoring on Starknet Sepolia via SNIP-29 paymaster'
-                          : latestBatch.anchorMode === 'sepolia_wallet_tx'
-                            ? 'Starknet Sepolia On-Chain TX'
-                            : `Sepolia Block-Bound Receipt${latestBatch.sepoliaBlockNumber ? ` · #${latestBatch.sepoliaBlockNumber.toLocaleString()}` : ''} (not on-chain)`}
+                        {latestBatch.anchorMode === 'sepolia_paymaster_tx' &&
+                        latestBatch.paymasterAnchorStatus === 'pending'
+                          ? `Waiting for SNIP-29 paymaster tracking confirmation${latestBatch.paymasterTrackingId ? ` (${latestBatch.paymasterTrackingId.slice(0, 14)}…)` : ''}`
+                          : latestBatch.anchorMode === 'sepolia_paymaster_tx' &&
+                              latestBatch.paymasterAnchorStatus === 'dropped'
+                            ? 'Paymaster reported the transaction dropped; this root is not on-chain (local SLH-DSA proof retained)'
+                            : latestBatch.anchorMode === 'sepolia_paymaster_tx'
+                              ? `Gasless anchoring on ${latestBatch.network} via SNIP-29 paymaster`
+                              : latestBatch.anchorMode === 'sepolia_wallet_tx'
+                                ? `${latestBatch.network} On-Chain TX`
+                                : `${latestBatch.network} Block-Bound Receipt${latestBatch.sepoliaBlockNumber ? ` · #${latestBatch.sepoliaBlockNumber.toLocaleString()}` : ''} (not on-chain)`}
                       </span>
                     </span>
                     {latestBatch.explorerUrl && (

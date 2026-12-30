@@ -104,6 +104,14 @@ test('paymaster endpoint allowlist', () => {
   });
   assert.equal(listed.configured, true);
 
+  // Query parameters used for auth/routing must survive normalization.
+  const withQuery = resolvePaymasterEndpoint('sepolia', {
+    STARKNET_PAYMASTER_SEPOLIA_URL: 'https://paymaster.example.test/rpc?api-key=test&network=sepolia',
+  });
+  assert.equal(withQuery.configured, true);
+  assert.equal(withQuery.url, 'https://paymaster.example.test/rpc?api-key=test&network=sepolia');
+  assert.equal(getPaymasterStatus('sepolia', { STARKNET_PAYMASTER_SEPOLIA_URL: 'https://paymaster.example.test/rpc?api-key=test' }).endpointHost, 'paymaster.example.test');
+
   // Mainnet and Sepolia are separate configuration slots.
   assert.equal(resolvePaymasterEndpoint('mainnet', SEPOLIA_ENV).configured, false);
   assert.equal(resolvePaymasterApiKey('sepolia', SEPOLIA_ENV), 'secret');
@@ -161,7 +169,7 @@ test('SNIP-29 build request parsing (flat and raw JSON-RPC shapes)', () => {
     parameters: {
       version: '0x1',
       fee_mode: { mode: 'sponsored' },
-      time_bounds: { execute_after: 100, execute_before: 200 },
+      time_bounds: { execute_after: '100', execute_before: '200' },
     },
   });
 
@@ -523,5 +531,36 @@ test('execute policy validates signed outside-execution calls against the regist
   assert.equal(leafCountToFelt(0xffffffff), '0xffffffff');
   for (const bad of [0, -1, 1.5, 0x100000000, Number.NaN]) {
     assert.throws(() => leafCountToFelt(bad), /leaf_count/i);
+  }
+});
+
+test('verifyRegistryRoot accepts a hostname-based custom RPC endpoint with query params', async () => {
+  const originalFetch = globalThis.fetch;
+  const seen: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    seen.push(url);
+    const body = JSON.parse(String(init?.body || '{}')) as { params?: { request?: { entry_point_selector?: string } } };
+    const selector = body.params?.request?.entry_point_selector;
+    const result =
+      selector === '0x186f3593cdf6b3ebda2d5af49c7820f212cadc47c1768bdd73951372cc70e60'
+        ? ['0x69000000', '0x0']
+        : ['0x2'];
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const res = await verifyRegistryRoot({
+      network: 'sepolia',
+      contractAddress: REGISTRY,
+      merkleRoot: '0x' + 'ab'.repeat(32),
+      owner: ACCOUNT,
+      env: { STARKNET_SEPOLIA_RPC_URL: 'https://custom-rpc.example/api-key?network=sepolia' },
+    });
+    assert.equal(res.found, true);
+    assert.equal(res.leafCount, 2);
+    assert.equal(seen.length, 2);
+    assert.ok(seen.every((u) => u === 'https://custom-rpc.example/api-key?network=sepolia'), seen.join(','));
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
