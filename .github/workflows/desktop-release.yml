@@ -1,8 +1,7 @@
 name: Desktop Release
 
 # Manual dispatch and desktop-* tags only. This workflow never runs on normal
-# branch pushes, so it cannot interfere with ci.yml on the shared runner pool.
-# All runners are Apple Silicon (ARM64); there are no x64 guests in the pool.
+# branch pushes. All jobs use standard GitHub-hosted ARM64 runners.
 on:
   workflow_dispatch:
     inputs:
