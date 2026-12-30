@@ -1228,10 +1228,12 @@ pub fn apply_sync_download(
     // rejects writes to tombstoned ids with 410 Gone until the 90-day window
     // ends (mirrors `removeTombstonedNotes` in `core/noteSync.ts`).
     let mut removed: Vec<String> = Vec::new();
+    let mut tombstoned_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for tombstone in &page.tombstones {
         if is_tombstone_expired(tombstone.deleted_at_ms, now_ms) {
             continue;
         }
+        tombstoned_ids.insert(tombstone.id.clone());
         let before = remaining.len();
         remaining.retain(|note| note.id != tombstone.id);
         if remaining.len() != before {
@@ -1282,6 +1284,12 @@ pub fn apply_sync_download(
     // `merge_remote_note` in `lattis-cli` and `mergeRemoteNoteIdempotent` in
     // `core/noteSync.ts`).
     for note in remote {
+        // The server's note and tombstone queries run concurrently, so a page
+        // can carry a snapshot of a note that was permanently deleted in
+        // between; an active tombstone always wins over the snapshot.
+        if tombstoned_ids.contains(&note.id) {
+            continue;
+        }
         if let Some(deleted_at) = note.deleted_at {
             if deleted_at <= trash_cutoff {
                 continue;
@@ -1365,6 +1373,7 @@ fn merge_remote_note(local: &Note, remote: Note) -> Note {
         if remote_body_unavailable {
             merged.sync_version = local.sync_version;
             merged.sync_account_uid = local.sync_account_uid.clone();
+            merged.sync_content_incomplete = local.sync_content_incomplete;
         }
         return merged;
     }
@@ -1767,6 +1776,49 @@ mod tests {
         let replaced_notes: Vec<Note> = serde_json::from_str(&replaced.remaining_notes_json).unwrap();
         assert_eq!(replaced_notes[0].title, "Server v6");
         assert_eq!(replaced_notes[0].sync_version, Some(6));
+    }
+
+    #[test]
+    fn apply_sync_download_tombstone_wins_over_a_snapshot_in_the_same_page() {
+        let now = 1_700_000_000_000i64;
+        let local = make_note("doomed", "Doomed", "body");
+        let page = serde_json::json!({
+            "notes": [{
+                "id": "doomed", "title": "Doomed", "content": "body", "summary": "",
+                "category": "Uncategorized", "tags": [], "pinned": false,
+                "createdAt": "2023-11-14T22:13:20.000Z", "updatedAt": "2023-11-14T22:13:20.000Z",
+                "version": 7, "sealed": false, "aiStatus": "organized"
+            }],
+            "tombstones": [{"id": "doomed", "deletedAt": "2023-12-29T00:00:00.000Z"}]
+        });
+        let result = apply_sync_download(note_json(&[local]), page.to_string(), now).unwrap();
+        let remaining: Vec<Note> = serde_json::from_str(&result.remaining_notes_json).unwrap();
+        assert!(remaining.iter().all(|note| note.id != "doomed"), "tombstoned note must not be resurrected");
+        assert!(result.removed_ids.contains(&"doomed".to_string()));
+    }
+
+    #[test]
+    fn apply_sync_download_keeps_complete_local_body_across_repeated_unavailable_rows() {
+        let now = 1_700_000_000_000i64;
+        let mut local = make_note("n1", "Complete", "full body");
+        local.sync_version = Some(2);
+        let unavailable_page = serde_json::json!({
+            "notes": [{
+                "id": "n1", "title": "Complete", "content": "", "summary": "",
+                "category": "Uncategorized", "tags": [], "pinned": false,
+                "createdAt": "2023-11-14T22:13:20.000Z", "updatedAt": "2023-11-14T22:13:20.000Z",
+                "version": 3, "sealed": false, "contentUnavailable": true, "aiStatus": "organized"
+            }]
+        });
+        let first = apply_sync_download(note_json(&[local]), unavailable_page.to_string(), now).unwrap();
+        let after_first: Vec<Note> = serde_json::from_str(&first.remaining_notes_json).unwrap();
+        assert_eq!(after_first[0].content, "full body");
+        assert_eq!(after_first[0].sync_version, Some(2));
+        assert_ne!(after_first[0].sync_content_incomplete, Some(true));
+        // A second download of the same unavailable revision must keep the body too.
+        let second = apply_sync_download(first.remaining_notes_json, unavailable_page.to_string(), now).unwrap();
+        let after_second: Vec<Note> = serde_json::from_str(&second.remaining_notes_json).unwrap();
+        assert_eq!(after_second[0].content, "full body");
     }
 
     #[test]
