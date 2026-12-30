@@ -1209,7 +1209,14 @@ test('paymaster execute validates signature and typed data chain, and returns tx
     }
     return { json: { jsonrpc: '2.0', id: 1, result: true } };
   });
-  const { app } = createApp({ authMiddleware: fakeAuth, paymasterEnv, paymasterFetch: fetchImpl, paymasterUserMaxRequests: 200 });
+  let receiptStatus = 'SUCCEEDED';
+  const { app } = createApp({
+    authMiddleware: fakeAuth,
+    paymasterEnv,
+    paymasterFetch: fetchImpl,
+    paymasterUserMaxRequests: 200,
+    paymasterReceipt: async () => ({ execution_status: receiptStatus, finality_status: 'ACCEPTED_ON_L2' }),
+  });
   const srv = await listenEphemeral(app);
   t.after(() => srv.close());
 
@@ -1292,7 +1299,21 @@ test('paymaster execute validates signature and typed data chain, and returns tx
     transactionHash: '0xabc123',
     status: 'accepted',
     network: 'sepolia',
+    executionStatus: 'SUCCEEDED',
+    finalityStatus: 'ACCEPTED_ON_L2',
   });
+  // A receipt that reverted is reported as REVERTED so the client never finalizes it as an anchor.
+  receiptStatus = 'REVERTED';
+  const revertedTracking = await fetch(`${srv.baseUrl}/api/starknet/paymaster/tracking`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-uid': 'alice' },
+    body: JSON.stringify({ network: 'sepolia', trackingId: '0x7abc1' }),
+  });
+  assert.equal(revertedTracking.status, 200);
+  const revertedBody: unknown = await revertedTracking.json();
+  assert.ok(revertedBody && typeof revertedBody === 'object' && 'executionStatus' in revertedBody);
+  assert.equal(revertedBody.executionStatus, 'REVERTED');
+  receiptStatus = 'SUCCEEDED';
 
   const badTracking = await fetch(`${srv.baseUrl}/api/starknet/paymaster/tracking`, {
     method: 'POST',

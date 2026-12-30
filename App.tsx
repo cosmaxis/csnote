@@ -2802,6 +2802,13 @@ function LattisWorkspaceApp() {
         );
         return;
       }
+      if (outcome === 'reverted') {
+        showToast(
+          'The anchor transaction was included but reverted on-chain; it was not recorded as an anchor. Retry with the current registry and inputs.',
+          'danger'
+        );
+        return;
+      }
       if (outcome !== 'accepted') {
         showToast(
           trackingErrors > 0
@@ -2870,7 +2877,7 @@ function LattisWorkspaceApp() {
       attempts = 15
     ): Promise<{
       batch: StarknetIntegrityBatch;
-      outcome: 'accepted' | 'dropped' | 'pending';
+      outcome: 'accepted' | 'dropped' | 'reverted' | 'pending';
       trackingErrors: number;
       skipped?: true;
     }> => {
@@ -2905,10 +2912,16 @@ function LattisWorkspaceApp() {
                 : `https://sepolia.voyager.online/tx/${hash}`,
             };
           }
-          if (tracked.status === 'accepted') {
+          if (tracked.status === 'accepted' && tracked.executionStatus === 'SUCCEEDED') {
             current = { ...current, paymasterAnchorStatus: 'accepted' };
             return { batch: current, outcome: 'accepted', trackingErrors };
           }
+          if (tracked.status === 'accepted' && tracked.executionStatus === 'REVERTED') {
+            current = { ...current, paymasterAnchorStatus: 'reverted' };
+            return { batch: current, outcome: 'reverted', trackingErrors };
+          }
+          // Accepted on L2 without a successful receipt yet: keep polling; never finalize on
+          // acceptance alone.
           if (tracked.status === 'dropped') {
             current = { ...current, paymasterAnchorStatus: 'dropped' };
             return { batch: current, outcome: 'dropped', trackingErrors };
@@ -2955,6 +2968,11 @@ function LattisWorkspaceApp() {
           showToast(
             'Paymaster reported a pending anchor transaction dropped; it was not recorded as on-chain. You can retry.',
             'warning'
+          );
+        } else if (outcome === 'reverted') {
+          showToast(
+            'A pending anchor transaction was included but reverted on-chain; it is not an anchor. Retry with the current registry and inputs.',
+            'danger'
           );
         } else if (trackingErrors > 0) {
           showToast(

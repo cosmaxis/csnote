@@ -372,8 +372,30 @@ test('paymaster client calls the SNIP-29 methods with bearer auth and validates 
   );
   assert.deepEqual(exec, { transactionHash: '0xabc', trackingId: '0x77', network: 'sepolia' });
 
-  const tracked = await getPaymasterTrackingStatus('sepolia', '0x77', opts);
-  assert.deepEqual(tracked, { transactionHash: '0xabc', status: 'accepted', network: 'sepolia' });
+  const tracked = await getPaymasterTrackingStatus('sepolia', '0x77', {
+    ...opts,
+    receiptCall: async () => ({ execution_status: 'SUCCEEDED', finality_status: 'ACCEPTED_ON_L2' }),
+  });
+  assert.deepEqual(tracked, {
+    transactionHash: '0xabc',
+    status: 'accepted',
+    network: 'sepolia',
+    executionStatus: 'SUCCEEDED',
+    finalityStatus: 'ACCEPTED_ON_L2',
+  });
+  // Tracking acceptance alone is not success: a missing/reverted receipt is distinguishable.
+  const reverted = await getPaymasterTrackingStatus('sepolia', '0x77', {
+    ...opts,
+    receiptCall: async () => ({ execution_status: 'REVERTED' }),
+  });
+  assert.equal(reverted.executionStatus, 'REVERTED');
+  const noReceipt = await getPaymasterTrackingStatus('sepolia', '0x77', {
+    ...opts,
+    receiptCall: async () => {
+      throw new Error('receipt not available');
+    },
+  });
+  assert.equal(noReceipt.executionStatus, undefined);
 
   // Unconfigured network fails closed with 503.
   await assert.rejects(

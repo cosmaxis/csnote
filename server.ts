@@ -70,6 +70,7 @@ import {
   parsePaymasterNetwork,
   verifyRegistryRoot,
   PaymasterError,
+  type PaymasterNetwork,
 } from './src/lib/starknetPaymaster.ts';
 import { isManagedAiAdmin, isManagedAiProvider } from './src/lib/aiAccess.ts';
 import { RealtimeSyncHub, type RealtimeSyncHubOptions } from './src/lib/realtimeHub.ts';
@@ -617,6 +618,11 @@ export interface CreateAppOptions {
   paymasterEnv?: Record<string, string | undefined>;
   paymasterFetch?: typeof fetch;
   paymasterVerifyRoot?: typeof verifyRegistryRoot;
+  /** Test seam: Starknet receipt lookup used to verify an accepted paymaster transaction executed. */
+  paymasterReceipt?: (
+    network: PaymasterNetwork,
+    txHash: string
+  ) => Promise<{ execution_status?: string; finality_status?: string } | null>;
   shareLookupMaxRequests?: number;
   shareUnlockMaxRequests?: number;
   shareFailedAttemptLimit?: number;
@@ -657,6 +663,7 @@ export function createApp(options: CreateAppOptions = {}) {
   // Leave undefined for the built-in fetch so callPaymasterRpc performs DNS resolution checks.
   const paymasterFetch = options.paymasterFetch;
   const paymasterVerifyRoot = options.paymasterVerifyRoot ?? verifyRegistryRoot;
+  const paymasterReceipt = options.paymasterReceipt;
   const saveOtpShare = options.otpShareDeps?.saveOtpShare ?? saveOtpSharePg;
   const getOtpShare = options.otpShareDeps?.getOtpShare ?? getOtpSharePg;
   const listOtpShares = options.otpShareDeps?.listOtpShares ?? listOtpSharesForUid;
@@ -968,7 +975,11 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     try {
       const trackingId = String(req.body?.trackingId || '').trim();
-      const result = await getPaymasterTrackingStatus(network, trackingId, { env: paymasterEnv, fetchImpl: paymasterFetch });
+      const result = await getPaymasterTrackingStatus(network, trackingId, {
+        env: paymasterEnv,
+        fetchImpl: paymasterFetch,
+        ...(paymasterReceipt ? { receiptCall: (txHash: string) => paymasterReceipt(network, txHash) } : {}),
+      });
       res.json(result);
     } catch (error) {
       sendPaymasterError(res, error, 'Failed to read paymaster tracking status.');

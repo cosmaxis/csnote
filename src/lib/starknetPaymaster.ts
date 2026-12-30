@@ -797,12 +797,25 @@ export interface PaymasterTrackingResult {
   transactionHash: string;
   status: 'active' | 'accepted' | 'dropped';
   network: PaymasterNetwork;
+  /**
+   * On-chain receipt verdict once tracking reports the transaction accepted. `undefined` when the
+   * receipt is not available yet (still pending or the receipt lookup failed); `SUCCEEDED` means
+   * the transaction executed without reverting; `REVERTED` means it was included but failed.
+   */
+  executionStatus?: 'SUCCEEDED' | 'REVERTED';
+  finalityStatus?: string;
 }
 
 export async function getPaymasterTrackingStatus(
   network: PaymasterNetwork,
   trackingId: string,
-  options: { env?: Record<string, string | undefined>; fetchImpl?: typeof fetch; dnsLookup?: (hostname: string) => Promise<LookupAddress[]> } = {}
+  options: {
+    env?: Record<string, string | undefined>;
+    fetchImpl?: typeof fetch;
+    dnsLookup?: (hostname: string) => Promise<LookupAddress[]>;
+    /** Receipt lookup (starknet_getTransactionReceipt); defaults to the network's Starknet RPC. */
+    receiptCall?: (txHash: string) => Promise<{ execution_status?: string; finality_status?: string } | null>;
+  } = {}
 ): Promise<PaymasterTrackingResult> {
   if (!isValidFelt(trackingId)) {
     throw new PaymasterError('trackingId must be a valid felt.', 400, 'INVALID_TRACKING_ID');
@@ -823,7 +836,30 @@ export async function getPaymasterTrackingStatus(
   ) {
     throw new PaymasterError('Paymaster tracking response is invalid.', 502, 'PAYMASTER_BAD_RESPONSE');
   }
-  return { transactionHash: result.transaction_hash, status, network };
+  const tracked: PaymasterTrackingResult = { transactionHash: result.transaction_hash, status, network };
+  // SNIP-29 `accepted` means L2 acceptance, not successful execution: read the Starknet receipt
+  // so a reverted anchor is never reported as confirmed. A missing/failed receipt leaves the
+  // verdict undefined and the batch stays pending for the next check.
+  if (status === 'accepted') {
+    try {
+      const receipt = await (options.receiptCall ?? ((hash: string) =>
+        callStarknetRpcForNetwork<{ execution_status?: string; finality_status?: string }>(
+          network,
+          'starknet_getTransactionReceipt',
+          { transaction_hash: hash },
+          options.env
+        )))(result.transaction_hash);
+      if (receipt?.execution_status === 'SUCCEEDED' || receipt?.execution_status === 'REVERTED') {
+        tracked.executionStatus = receipt.execution_status;
+      }
+      if (typeof receipt?.finality_status === 'string') {
+        tracked.finalityStatus = receipt.finality_status;
+      }
+    } catch {
+      // Receipt not indexable yet or RPC unavailable: keep the batch pending.
+    }
+  }
+  return tracked;
 }
 
 /* -------------------------------------------------------------------------- */

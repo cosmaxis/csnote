@@ -144,8 +144,8 @@ export interface StarknetIntegrityBatch {
   anchorMode?: 'sepolia_wallet_tx' | 'sepolia_paymaster_tx' | 'sepolia_block_bound';
   /** SNIP-29 paymaster tracking id while a sponsored anchor is waiting for confirmation. */
   paymasterTrackingId?: string;
-  /** Paymaster anchor confirmation state: pending until tracking reports accepted. */
-  paymasterAnchorStatus?: 'pending' | 'accepted' | 'dropped';
+  /** Paymaster anchor confirmation state: pending until tracking accepts and the receipt succeeds. */
+  paymasterAnchorStatus?: 'pending' | 'accepted' | 'dropped' | 'reverted';
   explorerUrl?: string;
   pqSignatureAlg?: string;
   pqSignatureHex?: string;

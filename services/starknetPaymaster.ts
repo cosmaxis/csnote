@@ -77,6 +77,9 @@ export interface PaymasterTrackingResult {
   transactionHash: string;
   status: 'active' | 'accepted' | 'dropped';
   network: PaymasterNetwork;
+  /** Receipt verdict for an accepted transaction; absent until a receipt is available. */
+  executionStatus?: 'SUCCEEDED' | 'REVERTED';
+  finalityStatus?: string;
 }
 
 async function requestJson<T>(
