@@ -3088,55 +3088,52 @@ public object FfiConverterTypeTombstone: FfiConverterRustBuffer<Tombstone> {
 /**
  * Errors crossing the FFI boundary. Messages are user-presentable and never
  * contain key material.
+ *
+ * Variants carry one `reason` field: UniFFI 0.33's Kotlin generator emits
+ * ambiguous `message` references for enum variants with a `message` field
+ * (`FfiConverterString.write(value.message, buf)` collides with
+ * `Throwable.message`), so the field is named `reason` instead.
  */
 sealed class LattisException: kotlin.Exception() {
     
     class InvalidInput(
         
-        val `message`: kotlin.String
+        val `reason`: kotlin.String
         ) : LattisException() {
         override val message
-            get() = "message=${ `message` }"
+            get() = "reason=${ `reason` }"
     }
     
     class Crypto(
         
-        val `message`: kotlin.String
+        val `reason`: kotlin.String
         ) : LattisException() {
         override val message
-            get() = "message=${ `message` }"
-    }
-    
-    class Vault(
-        
-        val `message`: kotlin.String
-        ) : LattisException() {
-        override val message
-            get() = "message=${ `message` }"
+            get() = "reason=${ `reason` }"
     }
     
     class Backup(
         
-        val `message`: kotlin.String
+        val `reason`: kotlin.String
         ) : LattisException() {
         override val message
-            get() = "message=${ `message` }"
+            get() = "reason=${ `reason` }"
     }
     
     class Sync(
         
-        val `message`: kotlin.String
+        val `reason`: kotlin.String
         ) : LattisException() {
         override val message
-            get() = "message=${ `message` }"
+            get() = "reason=${ `reason` }"
     }
     
     class Crdt(
         
-        val `message`: kotlin.String
+        val `reason`: kotlin.String
         ) : LattisException() {
         override val message
-            get() = "message=${ `message` }"
+            get() = "reason=${ `reason` }"
     }
     
 
@@ -3164,16 +3161,13 @@ public object FfiConverterTypeLattisError : FfiConverterRustBuffer<LattisExcepti
             2 -> LattisException.Crypto(
                 FfiConverterString.read(buf),
                 )
-            3 -> LattisException.Vault(
+            3 -> LattisException.Backup(
                 FfiConverterString.read(buf),
                 )
-            4 -> LattisException.Backup(
+            4 -> LattisException.Sync(
                 FfiConverterString.read(buf),
                 )
-            5 -> LattisException.Sync(
-                FfiConverterString.read(buf),
-                )
-            6 -> LattisException.Crdt(
+            5 -> LattisException.Crdt(
                 FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
@@ -3185,32 +3179,27 @@ public object FfiConverterTypeLattisError : FfiConverterRustBuffer<LattisExcepti
             is LattisException.InvalidInput -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
-                + FfiConverterString.allocationSize(value.`message`)
+                + FfiConverterString.allocationSize(value.`reason`)
             )
             is LattisException.Crypto -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
-                + FfiConverterString.allocationSize(value.`message`)
-            )
-            is LattisException.Vault -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-                + FfiConverterString.allocationSize(value.`message`)
+                + FfiConverterString.allocationSize(value.`reason`)
             )
             is LattisException.Backup -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
-                + FfiConverterString.allocationSize(value.`message`)
+                + FfiConverterString.allocationSize(value.`reason`)
             )
             is LattisException.Sync -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
-                + FfiConverterString.allocationSize(value.`message`)
+                + FfiConverterString.allocationSize(value.`reason`)
             )
             is LattisException.Crdt -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
-                + FfiConverterString.allocationSize(value.`message`)
+                + FfiConverterString.allocationSize(value.`reason`)
             )
         }
     }
@@ -3219,32 +3208,27 @@ public object FfiConverterTypeLattisError : FfiConverterRustBuffer<LattisExcepti
         when(value) {
             is LattisException.InvalidInput -> {
                 buf.putInt(1)
-                FfiConverterString.write(value.`message`, buf)
+                FfiConverterString.write(value.`reason`, buf)
                 Unit
             }
             is LattisException.Crypto -> {
                 buf.putInt(2)
-                FfiConverterString.write(value.`message`, buf)
-                Unit
-            }
-            is LattisException.Vault -> {
-                buf.putInt(3)
-                FfiConverterString.write(value.`message`, buf)
+                FfiConverterString.write(value.`reason`, buf)
                 Unit
             }
             is LattisException.Backup -> {
-                buf.putInt(4)
-                FfiConverterString.write(value.`message`, buf)
+                buf.putInt(3)
+                FfiConverterString.write(value.`reason`, buf)
                 Unit
             }
             is LattisException.Sync -> {
-                buf.putInt(5)
-                FfiConverterString.write(value.`message`, buf)
+                buf.putInt(4)
+                FfiConverterString.write(value.`reason`, buf)
                 Unit
             }
             is LattisException.Crdt -> {
-                buf.putInt(6)
-                FfiConverterString.write(value.`message`, buf)
+                buf.putInt(5)
+                FfiConverterString.write(value.`reason`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

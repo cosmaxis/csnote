@@ -1984,23 +1984,26 @@ public func FfiConverterTypeTombstone_lift(_ buf: RustBuffer) throws -> Tombston
 /**
  * Errors crossing the FFI boundary. Messages are user-presentable and never
  * contain key material.
+ *
+ * Variants carry one `reason` field: UniFFI 0.33's Kotlin generator emits
+ * ambiguous `message` references for enum variants with a `message` field
+ * (`FfiConverterString.write(value.message, buf)` collides with
+ * `Throwable.message`), so the field is named `reason` instead.
  */
 public 
 enum LattisError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
     
     
-    case InvalidInput(message: String
+    case InvalidInput(reason: String
     )
-    case Crypto(message: String
+    case Crypto(reason: String
     )
-    case Vault(message: String
+    case Backup(reason: String
     )
-    case Backup(message: String
+    case Sync(reason: String
     )
-    case Sync(message: String
-    )
-    case Crdt(message: String
+    case Crdt(reason: String
     )
 
     
@@ -2032,22 +2035,19 @@ public struct FfiConverterTypeLattisError: FfiConverterRustBuffer {
 
         
         case 1: return .InvalidInput(
-            message: try FfiConverterString.read(from: &buf)
+            reason: try FfiConverterString.read(from: &buf)
             )
         case 2: return .Crypto(
-            message: try FfiConverterString.read(from: &buf)
+            reason: try FfiConverterString.read(from: &buf)
             )
-        case 3: return .Vault(
-            message: try FfiConverterString.read(from: &buf)
+        case 3: return .Backup(
+            reason: try FfiConverterString.read(from: &buf)
             )
-        case 4: return .Backup(
-            message: try FfiConverterString.read(from: &buf)
+        case 4: return .Sync(
+            reason: try FfiConverterString.read(from: &buf)
             )
-        case 5: return .Sync(
-            message: try FfiConverterString.read(from: &buf)
-            )
-        case 6: return .Crdt(
-            message: try FfiConverterString.read(from: &buf)
+        case 5: return .Crdt(
+            reason: try FfiConverterString.read(from: &buf)
             )
 
          default: throw UniffiInternalError.unexpectedEnumCase
@@ -2061,34 +2061,29 @@ public struct FfiConverterTypeLattisError: FfiConverterRustBuffer {
 
         
         
-        case let .InvalidInput(message):
+        case let .InvalidInput(reason):
             writeInt(&buf, Int32(1))
-            FfiConverterString.write(message, into: &buf)
+            FfiConverterString.write(reason, into: &buf)
             
         
-        case let .Crypto(message):
+        case let .Crypto(reason):
             writeInt(&buf, Int32(2))
-            FfiConverterString.write(message, into: &buf)
+            FfiConverterString.write(reason, into: &buf)
             
         
-        case let .Vault(message):
+        case let .Backup(reason):
             writeInt(&buf, Int32(3))
-            FfiConverterString.write(message, into: &buf)
+            FfiConverterString.write(reason, into: &buf)
             
         
-        case let .Backup(message):
+        case let .Sync(reason):
             writeInt(&buf, Int32(4))
-            FfiConverterString.write(message, into: &buf)
+            FfiConverterString.write(reason, into: &buf)
             
         
-        case let .Sync(message):
+        case let .Crdt(reason):
             writeInt(&buf, Int32(5))
-            FfiConverterString.write(message, into: &buf)
-            
-        
-        case let .Crdt(message):
-            writeInt(&buf, Int32(6))
-            FfiConverterString.write(message, into: &buf)
+            FfiConverterString.write(reason, into: &buf)
             
         }
     }

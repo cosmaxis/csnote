@@ -39,51 +39,46 @@ uniffi::setup_scaffolding!();
 
 /// Errors crossing the FFI boundary. Messages are user-presentable and never
 /// contain key material.
+///
+/// Variants carry one `reason` field: UniFFI 0.33's Kotlin generator emits
+/// ambiguous `message` references for enum variants with a `message` field
+/// (`FfiConverterString.write(value.message, buf)` collides with
+/// `Throwable.message`), so the field is named `reason` instead.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum LattisError {
-    #[error("{message}")]
-    InvalidInput { message: String },
-    #[error("{message}")]
-    Crypto { message: String },
-    #[error("{message}")]
-    Vault { message: String },
-    #[error("{message}")]
-    Backup { message: String },
-    #[error("{message}")]
-    Sync { message: String },
-    #[error("{message}")]
-    Crdt { message: String },
-}
-
-impl From<LattisError> for uniffi::UnexpectedUniFFICallbackError {
-    fn from(value: LattisError) -> Self {
-        Self {
-            reason: value.to_string(),
-        }
-    }
+    #[error("{reason}")]
+    InvalidInput { reason: String },
+    #[error("{reason}")]
+    Crypto { reason: String },
+    #[error("{reason}")]
+    Backup { reason: String },
+    #[error("{reason}")]
+    Sync { reason: String },
+    #[error("{reason}")]
+    Crdt { reason: String },
 }
 
 fn crypto_err(error: impl std::fmt::Display) -> LattisError {
     LattisError::Crypto {
-        message: error.to_string(),
+        reason: error.to_string(),
     }
 }
 
 fn parse_keypair(key_pair_json: &str) -> Result<PqKeyPairMeta, LattisError> {
     serde_json::from_str(key_pair_json).map_err(|error| LattisError::InvalidInput {
-        message: format!("Invalid PqKeyPairMeta JSON: {error}"),
+        reason: format!("Invalid PqKeyPairMeta JSON: {error}"),
     })
 }
 
 fn parse_note(note_json: &str) -> Result<Note, LattisError> {
     serde_json::from_str(note_json).map_err(|error| LattisError::InvalidInput {
-        message: format!("Invalid Note JSON: {error}"),
+        reason: format!("Invalid Note JSON: {error}"),
     })
 }
 
 fn parse_security(security_json: &str) -> Result<NoteSecurityMeta, LattisError> {
     serde_json::from_str(security_json).map_err(|error| LattisError::InvalidInput {
-        message: format!("Invalid NoteSecurityMeta JSON: {error}"),
+        reason: format!("Invalid NoteSecurityMeta JSON: {error}"),
     })
 }
 
@@ -212,7 +207,7 @@ impl SearchEngine {
     pub fn new(notes_json: String) -> Result<Arc<Self>, LattisError> {
         let notes: Vec<Note> = serde_json::from_str(&notes_json).map_err(|error| {
             LattisError::InvalidInput {
-                message: format!("Invalid notes JSON array: {error}"),
+                reason: format!("Invalid notes JSON array: {error}"),
             }
         })?;
         Ok(Arc::new(Self {
@@ -224,7 +219,7 @@ impl SearchEngine {
     pub fn rebuild(&self, notes_json: String) -> Result<(), LattisError> {
         let notes: Vec<Note> = serde_json::from_str(&notes_json).map_err(|error| {
             LattisError::InvalidInput {
-                message: format!("Invalid notes JSON array: {error}"),
+                reason: format!("Invalid notes JSON array: {error}"),
             }
         })?;
         self.inner
@@ -309,12 +304,12 @@ fn derive_backup_key(
 ) -> Result<[u8; BACKUP_KEY_LEN], LattisError> {
     if passphrase.chars().count() < 8 {
         return Err(LattisError::Backup {
-            message: "Backup passphrase must be at least 8 characters.".into(),
+            reason: "Backup passphrase must be at least 8 characters.".into(),
         });
     }
     let params = argon2::Params::new(m_cost, t_cost, p_cost, Some(BACKUP_KEY_LEN)).map_err(
         |error| LattisError::Backup {
-            message: format!("Invalid backup KDF parameters: {error}"),
+            reason: format!("Invalid backup KDF parameters: {error}"),
         },
     )?;
     let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
@@ -322,7 +317,7 @@ fn derive_backup_key(
     argon
         .hash_password_into(passphrase.as_bytes(), salt, &mut key)
         .map_err(|error| LattisError::Backup {
-            message: format!("Backup key derivation failed: {error}"),
+            reason: format!("Backup key derivation failed: {error}"),
         })?;
     Ok(key)
 }
@@ -344,21 +339,21 @@ pub fn export_backup(
     };
     let notes: Vec<Note> = serde_json::from_str(&notes_json).map_err(|error| {
         LattisError::InvalidInput {
-            message: format!("Invalid notes JSON array: {error}"),
+            reason: format!("Invalid notes JSON array: {error}"),
         }
     })?;
     let payload = BackupPayload { key_pair, notes };
     let plaintext = serde_json::to_vec(&payload).map_err(|error| LattisError::Backup {
-        message: format!("Backup payload serialization failed: {error}"),
+        reason: format!("Backup payload serialization failed: {error}"),
     })?;
 
     let mut salt = [0u8; BACKUP_SALT_LEN];
     let mut nonce = [0u8; BACKUP_NONCE_LEN];
     getrandom::fill(&mut salt).map_err(|error| LattisError::Backup {
-        message: format!("OS randomness unavailable: {error}"),
+        reason: format!("OS randomness unavailable: {error}"),
     })?;
     getrandom::fill(&mut nonce).map_err(|error| LattisError::Backup {
-        message: format!("OS randomness unavailable: {error}"),
+        reason: format!("OS randomness unavailable: {error}"),
     })?;
 
     let mut key = derive_backup_key(
@@ -378,7 +373,7 @@ pub fn export_backup(
             },
         )
         .map_err(|_| LattisError::Backup {
-            message: "Backup encryption failed.".into(),
+            reason: "Backup encryption failed.".into(),
         })?;
     key.fill(0);
 
@@ -394,7 +389,7 @@ pub fn export_backup(
         ciphertext: pq::bytes_to_base64(&ciphertext),
     };
     serde_json::to_string(&envelope).map_err(|error| LattisError::Backup {
-        message: format!("Backup envelope serialization failed: {error}"),
+        reason: format!("Backup envelope serialization failed: {error}"),
     })
 }
 
@@ -404,31 +399,31 @@ pub fn export_backup(
 pub fn import_backup(passphrase: String, envelope_json: String) -> Result<BackupContents, LattisError> {
     let envelope: BackupEnvelope = serde_json::from_str(&envelope_json).map_err(|error| {
         LattisError::Backup {
-            message: format!("Invalid backup envelope: {error}"),
+            reason: format!("Invalid backup envelope: {error}"),
         }
     })?;
     if envelope.format != BACKUP_FORMAT || envelope.version != 1 {
         return Err(LattisError::Backup {
-            message: "Unsupported backup format or version.".into(),
+            reason: "Unsupported backup format or version.".into(),
         });
     }
     if envelope.kdf != "argon2id" {
         return Err(LattisError::Backup {
-            message: "Unsupported backup key derivation.".into(),
+            reason: "Unsupported backup key derivation.".into(),
         });
     }
     let salt = pq::base64_to_bytes(&envelope.salt).map_err(|error| LattisError::Backup {
-        message: error.to_string(),
+        reason: error.to_string(),
     })?;
     let nonce = pq::base64_to_bytes(&envelope.nonce).map_err(|error| LattisError::Backup {
-        message: error.to_string(),
+        reason: error.to_string(),
     })?;
     let ciphertext = pq::base64_to_bytes(&envelope.ciphertext).map_err(|error| LattisError::Backup {
-        message: error.to_string(),
+        reason: error.to_string(),
     })?;
     if nonce.len() != BACKUP_NONCE_LEN {
         return Err(LattisError::Backup {
-            message: "Backup nonce has the wrong length.".into(),
+            reason: "Backup nonce has the wrong length.".into(),
         });
     }
     let mut key = derive_backup_key(
@@ -448,24 +443,24 @@ pub fn import_backup(passphrase: String, envelope_json: String) -> Result<Backup
             },
         )
         .map_err(|_| LattisError::Backup {
-            message: "Backup passphrase is wrong or the file is corrupt.".into(),
+            reason: "Backup passphrase is wrong or the file is corrupt.".into(),
         })?;
     key.fill(0);
     let payload: BackupPayload = serde_json::from_slice(&plaintext).map_err(|error| {
         LattisError::Backup {
-            message: format!("Backup payload is invalid: {error}"),
+            reason: format!("Backup payload is invalid: {error}"),
         }
     })?;
     let key_pair_json = match payload.key_pair {
         Some(key_pair) => Some(
             serde_json::to_string(&key_pair).map_err(|error| LattisError::Backup {
-                message: format!("Key pair serialization failed: {error}"),
+                reason: format!("Key pair serialization failed: {error}"),
             })?,
         ),
         None => None,
     };
     let notes_json = serde_json::to_string(&payload.notes).map_err(|error| LattisError::Backup {
-        message: format!("Notes serialization failed: {error}"),
+        reason: format!("Notes serialization failed: {error}"),
     })?;
     Ok(BackupContents {
         key_pair_json,
@@ -502,7 +497,7 @@ impl CrdtDoc {
         NoteCrdtDoc::new(peer_id)
             .map(|inner| Arc::new(Self { inner }))
             .map_err(|error| LattisError::Crdt {
-                message: error.to_string(),
+                reason: error.to_string(),
             })
     }
 
@@ -533,7 +528,7 @@ impl CrdtDoc {
         )
         .map(|inner| Arc::new(Self { inner }))
         .map_err(|error| LattisError::Crdt {
-            message: error.to_string(),
+            reason: error.to_string(),
         })
     }
 
@@ -550,7 +545,7 @@ impl CrdtDoc {
         self.inner
             .set_content(&content)
             .map_err(|error| LattisError::Crdt {
-                message: error.to_string(),
+                reason: error.to_string(),
             })
     }
 
@@ -562,7 +557,7 @@ impl CrdtDoc {
         self.inner
             .set_title(&title)
             .map_err(|error| LattisError::Crdt {
-                message: error.to_string(),
+                reason: error.to_string(),
             })
     }
 
@@ -574,7 +569,7 @@ impl CrdtDoc {
         self.inner
             .set_pinned(pinned)
             .map_err(|error| LattisError::Crdt {
-                message: error.to_string(),
+                reason: error.to_string(),
             })
     }
 
@@ -587,7 +582,7 @@ impl CrdtDoc {
         self.inner
             .export_snapshot()
             .map_err(|error| LattisError::Crdt {
-                message: error.to_string(),
+                reason: error.to_string(),
             })
     }
 
@@ -596,7 +591,7 @@ impl CrdtDoc {
         self.inner
             .export_updates()
             .map_err(|error| LattisError::Crdt {
-                message: error.to_string(),
+                reason: error.to_string(),
             })
     }
 
@@ -605,7 +600,7 @@ impl CrdtDoc {
         self.inner
             .import(&bytes)
             .map_err(|error| LattisError::Crdt {
-                message: error.to_string(),
+                reason: error.to_string(),
             })
     }
 }
@@ -730,7 +725,7 @@ impl TombstoneRegistry {
     pub fn load_from_page(&self, tombstones_json: String) -> Result<(), LattisError> {
         let rows: Vec<PageTombstone> = serde_json::from_str(&tombstones_json).map_err(|error| {
             LattisError::Sync {
-                message: format!("Invalid tombstones JSON: {error}"),
+                reason: format!("Invalid tombstones JSON: {error}"),
             }
         })?;
         let mut guard = self.tombstones.lock().expect("tombstone lock poisoned");
@@ -855,11 +850,11 @@ pub fn apply_sync_download(
 ) -> Result<SyncPageResult, LattisError> {
     let local: Vec<Note> = serde_json::from_str(&local_notes_json).map_err(|error| {
         LattisError::InvalidInput {
-            message: format!("Invalid local notes JSON array: {error}"),
+            reason: format!("Invalid local notes JSON array: {error}"),
         }
     })?;
     let page: SyncPage = serde_json::from_str(&page_json).map_err(|error| LattisError::Sync {
-        message: format!("Invalid sync page JSON: {error}"),
+        reason: format!("Invalid sync page JSON: {error}"),
     })?;
 
     let mut removed: Vec<String> = Vec::new();
@@ -910,7 +905,7 @@ pub fn apply_sync_download(
     Ok(SyncPageResult {
         remaining_notes_json: serde_json::to_string(&remaining).map_err(|error| {
             LattisError::Sync {
-                message: format!("Notes serialization failed: {error}"),
+                reason: format!("Notes serialization failed: {error}"),
             }
         })?,
         removed_ids: removed,
