@@ -7,7 +7,8 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 
 /**
- * BiometricPrompt gate in front of the vault. The key pair itself stays in
+ * BiometricPrompt gate in front of the vault: strong biometrics with device-credential
+ * fallback on Android 11+, biometric-only prompt with a Cancel button on Android 8-10. The key pair itself stays in
  * [KeystorePQKeyStore]; this only decides whether the UI may read it at launch.
  */
 class BiometricUnlock(private val activity: FragmentActivity) {
@@ -16,12 +17,16 @@ class BiometricUnlock(private val activity: FragmentActivity) {
 
     /**
      * BIOMETRIC_STRONG | DEVICE_CREDENTIAL is only supported from Android 11
-     * (API 30); Android 9-10 (API 28-29) reject it in PromptInfo.Builder.build().
-     * On API 28-29 fall back to BIOMETRIC_WEAK, which BiometricPrompt supports
-     * together with the framework device-credential fallback.
+     * (API 30); Android 9-10 (API 28-29) reject that combination in
+     * PromptInfo.Builder.build(). On API 26-29 we therefore ask for a
+     * biometric-only prompt (BIOMETRIC_WEAK) and must supply a negative
+     * button, which AndroidX requires whenever device-credential is not
+     * enabled (otherwise build() throws).
      */
+    private fun usesDeviceCredential(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
     private fun supportedAuthenticators(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (usesDeviceCredential()) {
             BiometricManager.Authenticators.BIOMETRIC_STRONG or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL
         } else {
@@ -32,7 +37,7 @@ class BiometricUnlock(private val activity: FragmentActivity) {
         val manager = BiometricManager.from(activity)
         return when (manager.canAuthenticate(supportedAuthenticators())) {
             BiometricManager.BIOMETRIC_SUCCESS -> "biometrics"
-            else -> "device credential"
+            else -> if (usesDeviceCredential()) "device credential" else "device biometrics"
         }
     }
 
@@ -57,11 +62,15 @@ class BiometricUnlock(private val activity: FragmentActivity) {
             }
         )
         val info = try {
-            BiometricPrompt.PromptInfo.Builder()
+            val builder = BiometricPrompt.PromptInfo.Builder()
                 .setTitle("Unlock Lattis")
                 .setSubtitle("Authenticate to open your post-quantum vault")
                 .setAllowedAuthenticators(supportedAuthenticators())
-                .build()
+            if (!usesDeviceCredential()) {
+                // Required by AndroidX when DEVICE_CREDENTIAL is not enabled.
+                builder.setNegativeButtonText("Cancel")
+            }
+            builder.build()
         } catch (error: IllegalArgumentException) {
             onResult(false, "Biometric authentication is unavailable on this device.")
             return
