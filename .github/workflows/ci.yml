@@ -69,3 +69,77 @@ jobs:
             echo "ERROR: Environment secret file is tracked in git!"
             exit 1
           fi
+
+  mobile-bindings:
+    name: UniFFI Bindings (Rust tests, Kotlin typecheck)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Rust tests (lattis-uniffi unit + binding contract)
+        run: cargo test --manifest-path rust/Cargo.toml -p lattis-uniffi
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Kotlin compiler
+        run: |
+          curl -sSfL -o /tmp/kotlin-compiler.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.20/kotlin-compiler-2.1.20.zip
+          unzip -q /tmp/kotlin-compiler.zip -d "$RUNNER_TEMP/kotlin"
+          echo "$RUNNER_TEMP/kotlin/kotlinc/bin" >> "$GITHUB_PATH"
+
+      - name: Kotlin typecheck of the generated UniFFI bindings
+        run: |
+          curl -sSfL -o /tmp/jna.jar https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.14.0/jna-5.14.0.jar
+          kotlinc mobile/android/app/src/main/java/com/cosmaxis/lattis/uniffi/lattis_uniffi.kt \
+            -cp /tmp/jna.jar -d /tmp/lattis-uniffi-bindings.jar
+          echo "Kotlin bindings compiled"
+
+  mobile-ios-typecheck:
+    name: Swift Typecheck of the generated UniFFI bindings (macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Check the committed Swift bindings match the Rust sources
+        run: |
+          rust/crates/lattis-uniffi/scripts/generate-bindings.sh "$RUNNER_TEMP/uniffi-out"
+          diff -q "$RUNNER_TEMP/uniffi-out/LattisUniffi.swift" mobile/ios/LattisMobile/Generated/LattisUniffi.swift
+
+      - name: swiftc -typecheck the generated Swift bindings
+        run: |
+          # The C header module is exposed to Swift as a Clang module; the
+          # simulator SDK hunts `module.modulemap` next to the header.
+          cd mobile/ios/LattisMobile/Generated
+          mkdir -p build/lattis_uniffiFFI
+          cp lattis_uniffiFFI.h lattis_uniffiFFI.modulemap build/lattis_uniffiFFI/module.modulemap
+          xcrun --sdk iphonesimulator swiftc -typecheck -module-name LattisUniffi \
+            -I build -target arm64-apple-ios17.0-simulator LattisUniffi.swift
+          echo "Swift bindings typechecked"
+
+      - name: Parse-check the SwiftUI app shell sources
+        run: |
+          # The shell compiles against SwiftUI/UIKit/LAContext on Xcode; on CI
+          # we verify every shell source parses (the full compile gate needs
+          # the LattisFFI XCFramework from a macOS Rust build).
+          cd mobile/ios/LattisMobile
+          xcrun --sdk iphonesimulator swiftc -parse -target arm64-apple-ios17.0-simulator \
+            $(find . -name '*.swift' -not -path './Generated/*')
+          echo "SwiftUI shell parsed"

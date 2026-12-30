@@ -40,3 +40,10 @@ contracts/.snfoundry_cache/
 # Rust build output
 rust/target
 rust/pkg
+
+# Mobile native artifacts (built on macOS / with Android NDK)
+mobile/ios/LattisFFI.xcframework
+mobile/android/app/src/main/jniLibs
+mobile/android/.gradle
+mobile/android/build
+mobile/android/app/build
