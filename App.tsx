@@ -2770,14 +2770,16 @@ function LattisWorkspaceApp() {
         signature,
         parameters: built.parameters ?? undefined,
       });
-      const batch = await buildStarknetMerkleBatch(eligible, true, {
+      const builtBatch = await buildStarknetMerkleBatch(eligible, true, {
         keyPair,
-        sepoliaBlockNumber: liveTip?.blockNumber ?? undefined,
-        sepoliaBlockHash: liveTip?.blockHash ?? undefined,
+        sepoliaBlockNumber: network === 'sepolia' ? liveTip?.blockNumber ?? undefined : undefined,
+        sepoliaBlockHash: network === 'sepolia' ? liveTip?.blockHash ?? undefined : undefined,
         onChainTxHash: executed.transactionHash,
         paymasterSponsored: true,
         signerAddress: walletConnection.address,
       });
+      const batch: StarknetIntegrityBatch =
+        network === 'mainnet' ? { ...builtBatch, network: 'Starknet Mainnet' } : builtBatch;
       setBatches((prev) => [batch, ...prev]);
       setNotes((prev) =>
         prev.map((n) =>
@@ -2817,12 +2819,9 @@ function LattisWorkspaceApp() {
     const owner = batch.signerAddress || wallet.accountAddress || '';
     if (!contractAddress) throw new Error('Set the deployed LattisIntegrityRegistry contract address first.');
     if (!owner) throw new Error('Connect the wallet that anchored this batch to look up its on-chain root.');
-    const sepoliaStatus = await fetchPaymasterStatus('sepolia').catch(() => null);
-    let network: PaymasterNetwork = 'sepolia';
-    if (!sepoliaStatus?.configured) {
-      const mainnetStatus = await fetchPaymasterStatus('mainnet').catch(() => null);
-      if (mainnetStatus?.configured) network = 'mainnet';
-    }
+    // Use the chain recorded on the batch, independent of the current paymaster configuration.
+    const recordedNetwork = /mainnet/i.test(batch.network || '') && !/sepolia/i.test(batch.network || '') ? 'mainnet' : 'sepolia';
+    const network: PaymasterNetwork = recordedNetwork;
     return verifyRegistryRootOnChain({ network, contractAddress, merkleRoot: batch.merkleRoot, owner });
   };
 

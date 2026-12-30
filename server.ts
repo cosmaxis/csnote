@@ -654,7 +654,8 @@ export function createApp(options: CreateAppOptions = {}) {
 
   const authMiddleware: RequestHandler = options.authMiddleware ?? requireAuth;
   const paymasterEnv = options.paymasterEnv ?? process.env;
-  const paymasterFetch = options.paymasterFetch ?? fetch;
+  // Leave undefined for the built-in fetch so callPaymasterRpc performs DNS resolution checks.
+  const paymasterFetch = options.paymasterFetch;
   const paymasterVerifyRoot = options.paymasterVerifyRoot ?? verifyRegistryRoot;
   const saveOtpShare = options.otpShareDeps?.saveOtpShare ?? saveOtpSharePg;
   const getOtpShare = options.otpShareDeps?.getOtpShare ?? getOtpSharePg;
