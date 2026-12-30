@@ -10,7 +10,10 @@
  * Methods: paymaster_isAvailable, paymaster_buildTransaction, paymaster_executeTransaction,
  *          paymaster_getSupportedTokens, paymaster_trackingIdToLatestHash.
  */
+import dns from 'node:dns/promises';
+import type { LookupAddress } from 'node:dns';
 import net from 'node:net';
+import { isPrivateOrReservedIp } from './ssrf.ts';
 
 export type PaymasterNetwork = 'sepolia' | 'mainnet';
 
@@ -146,6 +149,38 @@ export function resolvePaymasterEndpoint(
   }
   const normalized = `${parsed.origin}${parsed.pathname}`;
   return { url: normalized, configured: true, source: envName };
+}
+
+/**
+ * Resolves a hostname and ensures every A/AAAA answer is public unicast. A hostname that
+ * resolves to loopback, private, link-local or metadata addresses is refused (defence in depth
+ * against DNS-based SSRF even though the endpoint is server-configured).
+ */
+export async function validateResolvedPaymasterHost(
+  hostname: string,
+  lookupFn: (hostname: string) => Promise<LookupAddress[]> = (h) => dns.lookup(h, { all: true, verbatim: true })
+): Promise<{ ok: true; addresses: LookupAddress[] } | { ok: false; reason: string }> {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(host) !== 0) {
+    return isPrivateOrReservedIp(host)
+      ? { ok: false, reason: 'Paymaster endpoint resolves to a blocked private or reserved IP address.' }
+      : { ok: true, addresses: [{ address: host, family: net.isIPv6(host) ? 6 : 4 }] };
+  }
+  let records: LookupAddress[];
+  try {
+    records = await lookupFn(host);
+  } catch {
+    return { ok: false, reason: 'Paymaster endpoint hostname could not be resolved.' };
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    return { ok: false, reason: 'Paymaster endpoint hostname did not resolve.' };
+  }
+  for (const record of records) {
+    if (!record?.address || isPrivateOrReservedIp(record.address)) {
+      return { ok: false, reason: 'Paymaster endpoint resolves to a blocked private or reserved IP address.' };
+    }
+  }
+  return { ok: true, addresses: records };
 }
 
 export function resolvePaymasterApiKey(
@@ -459,9 +494,12 @@ export function parsePaymasterExecuteRequest(body: unknown): PaymasterExecuteReq
   if (!td.types || typeof td.types !== 'object' || typeof td.primaryType !== 'string' || !td.domain || typeof td.domain !== 'object') {
     throw new PaymasterError('typedData must contain types, primaryType and domain.', 400, 'INVALID_TYPED_DATA');
   }
-  // The domain must target this network so a signed payload for another chain is not relayed.
-  const chainId = typeof td.domain.chainId === 'string' ? td.domain.chainId : '';
-  if (chainId && normalizeFeltHex(chainId) !== normalizeFeltHex(STARKNET_CHAIN_IDS[network])) {
+  // The domain must name this network so a signed payload for another chain is not relayed.
+  const chainId = typeof td.domain.chainId === 'string' ? td.domain.chainId.trim() : '';
+  if (!chainId) {
+    throw new PaymasterError('typedData.domain.chainId is required.', 400, 'INVALID_TYPED_DATA');
+  }
+  if (!isValidFelt(chainId) || normalizeFeltHex(chainId) !== normalizeFeltHex(STARKNET_CHAIN_IDS[network])) {
     throw new PaymasterError('typedData.domain.chainId does not match the selected Starknet network.', 400, 'CHAIN_MISMATCH');
   }
   const signatureRaw = b.signature;
@@ -520,6 +558,7 @@ export async function callPaymasterRpc<T>(
     env?: Record<string, string | undefined>;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
+    dnsLookup?: (hostname: string) => Promise<LookupAddress[]>;
   } = {}
 ): Promise<PaymasterRpcResponse<T>> {
   const env = options.env ?? process.env;
@@ -533,6 +572,14 @@ export async function callPaymasterRpc<T>(
   }
   const apiKey = resolvePaymasterApiKey(network, env);
   const fetchImpl = options.fetchImpl ?? fetch;
+  // Defence in depth: the endpoint is server-configured, but refuse a hostname that resolves
+  // to a private/loopback/metadata address (DNS-based SSRF).
+  if (!options.fetchImpl || options.dnsLookup) {
+    const resolved = await validateResolvedPaymasterHost(new URL(endpoint.url).hostname, options.dnsLookup);
+    if (resolved.ok === false) {
+      throw new PaymasterError(resolved.reason, 502, 'PAYMASTER_BLOCKED_HOST');
+    }
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? PAYMASTER_TIMEOUT_MS);
   const started = Date.now();
@@ -550,9 +597,28 @@ export async function callPaymasterRpc<T>(
       await resp.body?.cancel().catch(() => undefined);
       throw new PaymasterError('Paymaster endpoint returned a redirect; redirects are not allowed.', 502, 'PAYMASTER_REDIRECT');
     }
-    const text = await resp.text();
-    if (text.length > MAX_RESPONSE_BYTES) {
-      throw new PaymasterError('Paymaster response exceeded the size limit.', 502, 'PAYMASTER_TOO_LARGE');
+    // Stream the body with a byte cap so an oversized response is aborted before buffering it.
+    let text = '';
+    if (resp.body && typeof resp.body.getReader === 'function') {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_RESPONSE_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          throw new PaymasterError('Paymaster response exceeded the size limit.', 502, 'PAYMASTER_TOO_LARGE');
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } else {
+      text = await resp.text();
+      if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) {
+        throw new PaymasterError('Paymaster response exceeded the size limit.', 502, 'PAYMASTER_TOO_LARGE');
+      }
     }
     let json: { result?: T; error?: { code?: number; message?: string } };
     try {
@@ -586,7 +652,7 @@ export async function callPaymasterRpc<T>(
 
 export async function checkPaymasterAvailable(
   network: PaymasterNetwork,
-  options: { env?: Record<string, string | undefined>; fetchImpl?: typeof fetch } = {}
+  options: { env?: Record<string, string | undefined>; fetchImpl?: typeof fetch; dnsLookup?: (hostname: string) => Promise<LookupAddress[]> } = {}
 ): Promise<{ available: boolean; endpointHost: string | null }> {
   const rpc = await callPaymasterRpc<unknown>(network, 'paymaster_isAvailable', [], options);
   return { available: rpc.result === true, endpointHost: rpc.endpointHost };
@@ -594,7 +660,7 @@ export async function checkPaymasterAvailable(
 
 export async function buildPaymasterTransaction(
   req: PaymasterBuildRequest,
-  options: { env?: Record<string, string | undefined>; fetchImpl?: typeof fetch } = {}
+  options: { env?: Record<string, string | undefined>; fetchImpl?: typeof fetch; dnsLookup?: (hostname: string) => Promise<LookupAddress[]> } = {}
 ): Promise<PaymasterBuildResult> {
   const params = toSnip29BuildParams(req);
   const rpc = await callPaymasterRpc<Record<string, unknown>>(
@@ -626,7 +692,7 @@ export async function buildPaymasterTransaction(
 
 export async function executePaymasterTransaction(
   req: PaymasterExecuteRequest,
-  options: { env?: Record<string, string | undefined>; fetchImpl?: typeof fetch } = {}
+  options: { env?: Record<string, string | undefined>; fetchImpl?: typeof fetch; dnsLookup?: (hostname: string) => Promise<LookupAddress[]> } = {}
 ): Promise<PaymasterExecuteResult> {
   const params = toSnip29ExecuteParams(req);
   const rpc = await callPaymasterRpc<Record<string, unknown>>(
@@ -658,7 +724,7 @@ export interface PaymasterTrackingResult {
 export async function getPaymasterTrackingStatus(
   network: PaymasterNetwork,
   trackingId: string,
-  options: { env?: Record<string, string | undefined>; fetchImpl?: typeof fetch } = {}
+  options: { env?: Record<string, string | undefined>; fetchImpl?: typeof fetch; dnsLookup?: (hostname: string) => Promise<LookupAddress[]> } = {}
 ): Promise<PaymasterTrackingResult> {
   if (!isValidFelt(trackingId)) {
     throw new PaymasterError('trackingId must be a valid felt.', 400, 'INVALID_TRACKING_ID');
@@ -724,8 +790,15 @@ async function callStarknetRpcForNetwork<T>(
 ): Promise<T> {
   const endpoints: string[] = [];
   const custom = env[STARKNET_NETWORKS[network].rpcEnv]?.trim();
-  if (custom && custom.startsWith('https://') && !/^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[0-1])\.)/i.test(new URL(custom).hostname)) {
-    endpoints.push(custom);
+  if (custom) {
+    try {
+      const parsed = new URL(custom);
+      if (parsed.protocol === 'https:' && !isPrivateOrReservedIp(parsed.hostname)) {
+        endpoints.push(parsed.toString());
+      }
+    } catch {
+      // Ignore a malformed custom RPC URL and fall back to the public endpoints.
+    }
   }
   if (network === 'sepolia') {
     endpoints.push(

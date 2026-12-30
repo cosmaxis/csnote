@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ANCHOR_MERKLE_ROOT_SELECTOR,
+  validateResolvedPaymasterHost,
   buildPaymasterTransaction,
   executePaymasterTransaction,
   getPaymasterStatus,
@@ -403,4 +404,81 @@ test('verifyRegistryRoot maps contract getters to found/absent and rejects bad i
       label
     );
   }
+});
+
+test('DNS-resolved paymaster hostnames are rejected when they resolve to private or reserved IPs', async () => {
+  const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  const privateLookup = async () => [
+    { address: '93.184.216.34', family: 4 },
+    { address: '127.0.0.1', family: 4 },
+  ];
+  const metadataLookup = async () => [{ address: '169.254.169.254', family: 4 }];
+  const v6PrivateLookup = async () => [{ address: 'fd00::1', family: 6 }];
+  const failingLookup = async () => {
+    throw new Error('ENOTFOUND');
+  };
+
+  assert.equal((await validateResolvedPaymasterHost('paymaster.example.test', publicLookup)).ok, true);
+  assert.equal((await validateResolvedPaymasterHost('rebind.example.test', privateLookup)).ok, false);
+  assert.equal((await validateResolvedPaymasterHost('metadata.example.test', metadataLookup)).ok, false);
+  assert.equal((await validateResolvedPaymasterHost('ula.example.test', v6PrivateLookup)).ok, false);
+  assert.equal((await validateResolvedPaymasterHost('missing.example.test', failingLookup)).ok, false);
+  // IP literals are checked without DNS.
+  assert.equal((await validateResolvedPaymasterHost('127.0.0.1', publicLookup)).ok, false);
+  assert.equal((await validateResolvedPaymasterHost('::1', publicLookup)).ok, false);
+  assert.equal((await validateResolvedPaymasterHost('93.184.216.34', failingLookup)).ok, true);
+});
+
+test('paymaster RPC refuses a hostname that resolves to a private address and caps streamed responses', async () => {
+  const req = parsePaymasterBuildRequest({
+    network: 'sepolia',
+    userAddress: ACCOUNT,
+    calls: [anchorCall()],
+    feeMode: { mode: 'sponsored' },
+  });
+  const dnsPrivate = async () => [{ address: '127.0.0.1', family: 4 }];
+  let fetched = 0;
+  const fakeFetch = (async () => {
+    fetched += 1;
+    return new Response('{}', { status: 200 });
+  }) as unknown as typeof fetch;
+  await assert.rejects(
+    () => buildPaymasterTransaction(req, { env: SEPOLIA_ENV, fetchImpl: fakeFetch, dnsLookup: dnsPrivate }),
+    (e: unknown) => e instanceof PaymasterError && e.code === 'PAYMASTER_BLOCKED_HOST' && e.status === 502
+  );
+  assert.equal(fetched, 0, 'no request may be sent to a host resolving to a private address');
+
+  // A hostname resolving to a public address is allowed.
+  const dnsPublic = async () => [{ address: '93.184.216.34', family: 4 }];
+  const publicFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { type: 'invoke', typed_data: { types: {}, primaryType: 'OutsideExecution', domain: {} } },
+      }),
+      { status: 200 }
+    )) as unknown as typeof fetch;
+  const ok = await buildPaymasterTransaction(req, { env: SEPOLIA_ENV, fetchImpl: publicFetch, dnsLookup: dnsPublic });
+  assert.equal(ok.type, 'invoke');
+
+  // A streamed oversized response is aborted by the byte cap.
+  const bigChunk = new Uint8Array(100 * 1024).fill(0x78); // 'x'
+  let pulled = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled += 1;
+      if (pulled > 20) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bigChunk);
+    },
+  });
+  const hugeFetch = (async () => new Response(stream, { status: 200 })) as unknown as typeof fetch;
+  await assert.rejects(
+    () => buildPaymasterTransaction(req, { env: SEPOLIA_ENV, fetchImpl: hugeFetch }),
+    (e: unknown) => e instanceof PaymasterError && e.code === 'PAYMASTER_TOO_LARGE'
+  );
+  assert.ok(pulled <= 7, `should stop reading soon after 512 KiB (pulled ${pulled} chunks)`);
 });

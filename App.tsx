@@ -2703,18 +2703,28 @@ function LattisWorkspaceApp() {
     setIsAnchoring(true);
     try {
       const walletConnection = connectedStarknetWalletRef.current;
-      const network: PaymasterNetwork = 'sepolia';
       if (!walletConnection?.address || !walletConnection.signPaymasterTypedData) {
         showToast('Connect a Starknet wallet to sign the SNIP-29 outside-execution payload.', 'warning');
         return;
       }
-      const paymasterStatus = await fetchPaymasterStatus(network).catch(() => null);
+      // Pick the network from the server's paymaster status: use 'mainnet' when only Mainnet is
+      // configured, otherwise 'sepolia' (the default network for this app).
+      const sepoliaStatus = await fetchPaymasterStatus('sepolia').catch(() => null);
+      let network: PaymasterNetwork = 'sepolia';
+      let paymasterStatus = sepoliaStatus;
+      if (!sepoliaStatus?.configured) {
+        const mainnetStatus = await fetchPaymasterStatus('mainnet').catch(() => null);
+        if (mainnetStatus?.configured) {
+          network = 'mainnet';
+          paymasterStatus = mainnetStatus;
+        }
+      }
       if (!paymasterStatus?.configured) {
         showToast('SNIP-29 paymaster is not configured on the server; use the local SLH-DSA preview.', 'warning');
         return;
       }
       if (!paymasterStatus.available) {
-        showToast('SNIP-29 paymaster is not available for Sepolia right now; use the wallet or local preview.', 'warning');
+        showToast(`SNIP-29 paymaster is not available for ${network} right now; use the wallet or local preview.`, 'warning');
         return;
       }
       const contractAddress = (registryContractAddress.trim() || paymasterStatus.registryAddress || '').trim();
@@ -2806,7 +2816,13 @@ function LattisWorkspaceApp() {
     const owner = batch.signerAddress || wallet.accountAddress || '';
     if (!contractAddress) throw new Error('Set the deployed LattisIntegrityRegistry contract address first.');
     if (!owner) throw new Error('Connect the wallet that anchored this batch to look up its on-chain root.');
-    return verifyRegistryRootOnChain({ network: 'sepolia', contractAddress, merkleRoot: batch.merkleRoot, owner });
+    const sepoliaStatus = await fetchPaymasterStatus('sepolia').catch(() => null);
+    let network: PaymasterNetwork = 'sepolia';
+    if (!sepoliaStatus?.configured) {
+      const mainnetStatus = await fetchPaymasterStatus('mainnet').catch(() => null);
+      if (mainnetStatus?.configured) network = 'mainnet';
+    }
+    return verifyRegistryRootOnChain({ network, contractAddress, merkleRoot: batch.merkleRoot, owner });
   };
 
   const handleVerifyNoteProof = async (
