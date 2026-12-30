@@ -56,6 +56,8 @@ interface VaultStrkConsoleProps {
   onAnchorStarknetBatch: () => void;
   /** SNIP-29 Paymaster path: gasless anchor signed by the wallet and executed by the paymaster service. */
   onAnchorViaPaymaster?: () => void;
+  /** Re-checks SNIP-29 tracking for any batch left Pending after a reload or polling window. */
+  onRefreshPaymasterStatus?: () => void;
   /** Queries get_root_timestamp/get_root_leaf_count on the deployed LattisIntegrityRegistry. */
   onVerifyRegistryRoot?: (batch: StarknetIntegrityBatch) => Promise<RegistryRootVerification>;
   onVerifyNoteProof: (
@@ -96,6 +98,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
   onRotateKeyPair,
   onAnchorStarknetBatch,
   onAnchorViaPaymaster,
+  onRefreshPaymasterStatus,
   onVerifyRegistryRoot,
   onVerifyNoteProof,
   onTopUpStrk,
@@ -910,6 +913,19 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                       On-chain registry proof: query <code className="font-mono">get_root_timestamp</code> on{' '}
                       <code className="font-mono">LattisIntegrityRegistry</code>
                     </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                    {latestBatch.anchorMode === 'sepolia_paymaster_tx' &&
+                      latestBatch.paymasterAnchorStatus === 'pending' &&
+                      onRefreshPaymasterStatus && (
+                        <button
+                          type="button"
+                          onClick={onRefreshPaymasterStatus}
+                          className="h-8 px-3 rounded-lg bg-[var(--surface-raised)] hover:bg-[var(--surface-overlay)] border border-[var(--border-default)] text-xs font-medium text-[var(--content-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Loader2 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                          Refresh paymaster status
+                        </button>
+                      )}
                     <button
                       type="button"
                       disabled={!onVerifyRegistryRoot || !registryContractAddress.trim() || onChainRootResult?.checking}
@@ -923,6 +939,7 @@ export const VaultStrkConsole: React.FC<VaultStrkConsoleProps> = ({
                       )}
                       Verify root on-chain
                     </button>
+                    </div>
                   </div>
                   {onChainRootResult && onChainRootResult.batchId === latestBatch.batchId && !onChainRootResult.checking && (
                     <div

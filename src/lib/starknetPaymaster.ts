@@ -88,6 +88,26 @@ export function normalizeFeltHex(value: string): string {
   return `0x${body || '0'}`;
 }
 
+/** Starknet shortstring (e.g. SN_SEPOLIA) encoded as an ASCII hex felt, or null if invalid. */
+function shortStringToHex(value: string): string | null {
+  if (!/^[\x20-\x7e]{1,31}$/.test(value)) return null;
+  const hex = Array.from(value, (ch) => ch.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+  return `0x${hex}`;
+}
+
+/**
+ * Resolves typedData.domain.chainId, accepting either the hex felt or the SNIP-12 shortstring
+ * form (SN_SEPOLIA / SN_MAIN). Returns a canonical felt hex for comparison, or null if neither.
+ */
+export function normalizeChainId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (isValidFelt(trimmed)) return normalizeFeltHex(trimmed);
+  const hex = shortStringToHex(trimmed);
+  return hex ? normalizeFeltHex(hex) : null;
+}
+
 export function parsePaymasterNetwork(raw: unknown): PaymasterNetwork | null {
   if (raw === undefined || raw === null || raw === '') return 'sepolia';
   const value = String(raw).trim().toLowerCase();
@@ -550,11 +570,14 @@ export function parsePaymasterExecuteRequest(body: unknown): PaymasterExecuteReq
     throw new PaymasterError('typedData must contain types, primaryType and domain.', 400, 'INVALID_TYPED_DATA');
   }
   // The domain must name this network so a signed payload for another chain is not relayed.
-  const chainId = typeof td.domain.chainId === 'string' ? td.domain.chainId.trim() : '';
-  if (!chainId) {
+  // SNIP-12 allows the shortstring form (SN_SEPOLIA / SN_MAIN) as well as the hex felt; the
+  // original signed typedData is forwarded unchanged.
+  const rawChainId = td.domain.chainId;
+  if (typeof rawChainId !== 'string' || !rawChainId.trim()) {
     throw new PaymasterError('typedData.domain.chainId is required.', 400, 'INVALID_TYPED_DATA');
   }
-  if (!isValidFelt(chainId) || normalizeFeltHex(chainId) !== normalizeFeltHex(STARKNET_CHAIN_IDS[network])) {
+  const chainId = normalizeChainId(rawChainId);
+  if (!chainId || chainId !== normalizeFeltHex(STARKNET_CHAIN_IDS[network])) {
     throw new PaymasterError('typedData.domain.chainId does not match the selected Starknet network.', 400, 'CHAIN_MISMATCH');
   }
   const signatureRaw = b.signature;

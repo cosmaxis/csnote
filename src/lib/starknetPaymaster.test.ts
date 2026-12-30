@@ -271,6 +271,39 @@ test('SNIP-29 execute request parsing checks chain, signature, and typed data', 
       label
     );
   }
+
+  // SNIP-12 shortstring chain IDs are valid representations of the same chain, and the original
+  // signed typedData is forwarded unchanged.
+  for (const [chainId, network] of [['SN_SEPOLIA', 'sepolia'], ['SN_MAIN', 'mainnet']] as const) {
+    const body = {
+      network,
+      userAddress: ACCOUNT,
+      typedData: { ...typedData, domain: { ...typedData.domain, chainId } },
+      signature: ['0x1'],
+    };
+    const parsed = parsePaymasterExecuteRequest(body);
+    assert.equal(parsed.typedData.domain.chainId, chainId);
+    assert.equal(parsed.network, network);
+    const params = toSnip29ExecuteParams(parsed);
+    assert.equal(params.transaction.type, 'invoke');
+    const invoke = params.transaction.invoke;
+    assert.ok(invoke && typeof invoke === "object" && "typed_data" in invoke);
+    const forwarded = invoke.typed_data;
+    assert.ok(forwarded && typeof forwarded === "object" && "domain" in forwarded);
+    const domain = forwarded.domain;
+    assert.ok(domain && typeof domain === "object" && "chainId" in domain);
+    assert.equal(domain.chainId, chainId);
+  }
+  // Shortstring of the other chain is still rejected.
+  assert.throws(
+    () => parsePaymasterExecuteRequest({
+      network: 'sepolia',
+      userAddress: ACCOUNT,
+      typedData: { ...typedData, domain: { ...typedData.domain, chainId: 'SN_MAIN' } },
+      signature: ['0x1'],
+    }),
+    (e: unknown) => e instanceof PaymasterError && e.code === 'CHAIN_MISMATCH'
+  );
 });
 
 test('paymaster client calls the SNIP-29 methods with bearer auth and validates responses', async () => {

@@ -2771,10 +2771,6 @@ function LattisWorkspaceApp() {
         signature,
         parameters: built.parameters ?? undefined,
       });
-      const explorerFor = (txHash: string) =>
-        network === 'mainnet'
-          ? `https://voyager.online/tx/${txHash}`
-          : `https://sepolia.voyager.online/tx/${txHash}`;
       const builtBatch = await buildStarknetMerkleBatch(eligible, true, {
         keyPair,
         sepoliaBlockNumber: network === 'sepolia' ? liveTip?.blockNumber ?? undefined : undefined,
@@ -2785,94 +2781,39 @@ function LattisWorkspaceApp() {
       });
       // Keep the batch pending with its tracking id until paymaster_trackingIdToLatestHash accepts
       // the transaction; a dropped or replaced request must not be recorded as a live anchor.
-      let pendingBatch: StarknetIntegrityBatch = {
+      const createdBatch: StarknetIntegrityBatch = {
         ...builtBatch,
         ...(network === 'mainnet'
-          ? { network: 'Starknet Mainnet', explorerUrl: explorerFor(executed.transactionHash) }
+          ? { network: 'Starknet Mainnet', explorerUrl: `https://voyager.online/tx/${executed.transactionHash}` }
           : {}),
         paymasterTrackingId: executed.trackingId,
         paymasterAnchorStatus: 'pending',
       };
-      setBatches((prev) => [pendingBatch, ...prev]);
+      setBatches((prev) => [createdBatch, ...prev]);
 
-      let confirmed = false;
-      let dropped = false;
-      let trackingErrors = 0;
-      for (let attempt = 0; attempt < 15; attempt += 1) {
-        const delay = Promise.withResolvers<void>();
-        setTimeout(delay.resolve, 2000);
-        await delay.promise;
-        let tracked;
-        try {
-          tracked = await fetchPaymasterTracking(network, executed.trackingId);
-        } catch {
-          // Transient tracking failure: keep polling; if it never answers the batch stays pending.
-          trackingErrors += 1;
-          continue;
-        }
-        if (
-          tracked.transactionHash &&
-          tracked.transactionHash.toLowerCase() !== pendingBatch.txHash.toLowerCase()
-        ) {
-          const replacementHash = tracked.transactionHash;
-          pendingBatch = {
-            ...pendingBatch,
-            txHash: replacementHash,
-            explorerUrl: explorerFor(replacementHash),
-          };
-          setBatches((prev) => prev.map((b) => (b.batchId === pendingBatch.batchId ? pendingBatch : b)));
-        }
-        if (tracked.status === 'accepted') {
-          confirmed = true;
-          break;
-        }
-        if (tracked.status === 'dropped') {
-          dropped = true;
-          break;
-        }
+      const { batch: trackedBatch, outcome, trackingErrors } = await pollPaymasterTracking(createdBatch, 15);
+      if (trackedBatch.txHash !== createdBatch.txHash || trackedBatch.paymasterAnchorStatus !== createdBatch.paymasterAnchorStatus) {
+        setBatches((prev) => prev.map((b) => (b.batchId === trackedBatch.batchId ? trackedBatch : b)));
       }
-
-      if (dropped) {
-        pendingBatch = { ...pendingBatch, paymasterAnchorStatus: 'dropped' };
-        setBatches((prev) => prev.map((b) => (b.batchId === pendingBatch.batchId ? pendingBatch : b)));
+      if (outcome === 'dropped') {
         showToast(
           'Paymaster reported the anchor transaction dropped; it was not recorded as on-chain. You can retry.',
           'warning'
         );
         return;
       }
-      if (!confirmed) {
+      if (outcome !== 'accepted') {
         showToast(
-          trackingErrors === 15
-            ? 'Paymaster tracking could not be reached; the anchor stays marked Pending until tracking accepts it.'
-            : 'Paymaster anchor is still pending confirmation; it stays marked Pending until tracking accepts it.',
+          trackingErrors > 0
+            ? 'Paymaster tracking could not be reached; the anchor stays marked Pending and will be checked again on reload.'
+            : 'Paymaster anchor is still pending confirmation; it stays marked Pending and will be checked again on reload.',
           'warning'
         );
         return;
       }
-
-      pendingBatch = { ...pendingBatch, paymasterAnchorStatus: 'accepted' };
-      setBatches((prev) => prev.map((b) => (b.batchId === pendingBatch.batchId ? pendingBatch : b)));
-      setNotes((prev) =>
-        prev.map((n) =>
-          pendingBatch.proofs[n.id]
-            ? { ...n, security: { ...n.security, merkleBatchId: pendingBatch.batchId } }
-            : n
-        )
-      );
-      if (account?.emailVerified) {
-        persistStarknetBatchToCloud(pendingBatch, deviceIdRef.current).catch(() => {
-          // Local copy remains intact if offline
-        });
-      }
-      debitStrkCompute(
-        'merkle_anchor',
-        0,
-        `SNIP-29 Paymaster Merkle Anchor (${pendingBatch.leafCount} notes · ${pendingBatch.txHash.slice(0, 12)}…)`,
-        true
-      );
+      finalizePaymasterAnchor(trackedBatch);
       showToast(
-        `Paymaster confirmed ${pendingBatch.leafCount} notes gasless on ${network === 'mainnet' ? 'Starknet Mainnet' : 'Starknet Sepolia'} (${pendingBatch.txHash.slice(0, 12)}…)`
+        `Paymaster confirmed ${trackedBatch.leafCount} notes gasless on ${network === 'mainnet' ? 'Starknet Mainnet' : 'Starknet Sepolia'} (${trackedBatch.txHash.slice(0, 12)}…)`
       );
     } catch (err: unknown) {
       showToast(
@@ -2883,6 +2824,136 @@ function LattisWorkspaceApp() {
       setIsAnchoring(false);
     }
   };
+
+  // Batch network recorded on the batch itself ("Starknet Mainnet" vs the Sepolia default).
+  const recordedNetwork = (batch: StarknetIntegrityBatch): PaymasterNetwork =>
+    /mainnet/i.test(batch.network || '') && !/sepolia/i.test(batch.network || '')
+      ? 'mainnet'
+      : 'sepolia';
+
+  // Applies a confirmed paymaster anchor: links the batch's notes, persists to cloud and debits
+  // the (sponsored, zero-cost) compute ledger entry. Idempotent for a batch already accepted.
+  const finalizePaymasterAnchor = useCallback(
+    (confirmedBatch: StarknetIntegrityBatch) => {
+      setNotes((prev) =>
+        prev.map((n) =>
+          confirmedBatch.proofs[n.id]
+            ? { ...n, security: { ...n.security, merkleBatchId: confirmedBatch.batchId } }
+            : n
+        )
+      );
+      if (account?.emailVerified) {
+        persistStarknetBatchToCloud(confirmedBatch, deviceIdRef.current).catch(() => {
+          // Local copy remains intact if offline
+        });
+      }
+      debitStrkCompute(
+        'merkle_anchor',
+        0,
+        `SNIP-29 Paymaster Merkle Anchor (${confirmedBatch.leafCount} notes · ${confirmedBatch.txHash.slice(0, 12)}…)`,
+        true
+      );
+    },
+    [account?.emailVerified, debitStrkCompute]
+  );
+
+  // Polls SNIP-29 tracking for one pending batch until it is accepted, dropped, or the attempt
+  // budget runs out. Returns the updated batch and whether tracking answered at all.
+  const pollPaymasterTracking = useCallback(
+    async (
+      batch: StarknetIntegrityBatch,
+      attempts = 15
+    ): Promise<{ batch: StarknetIntegrityBatch; outcome: 'accepted' | 'dropped' | 'pending'; trackingErrors: number }> => {
+      const network = recordedNetwork(batch);
+      const trackingId = batch.paymasterTrackingId;
+      if (!trackingId) return { batch, outcome: 'pending', trackingErrors: 0 };
+      let current = batch;
+      let trackingErrors = 0;
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        const delay = Promise.withResolvers<void>();
+        setTimeout(delay.resolve, attempt === 0 ? 2000 : 3000);
+        await delay.promise;
+        let tracked;
+        try {
+          tracked = await fetchPaymasterTracking(network, trackingId);
+        } catch {
+          trackingErrors += 1;
+          continue;
+        }
+        if (tracked.transactionHash && tracked.transactionHash.toLowerCase() !== current.txHash.toLowerCase()) {
+          const hash = tracked.transactionHash;
+          current = {
+            ...current,
+            txHash: hash,
+            explorerUrl: network === 'mainnet'
+              ? `https://voyager.online/tx/${hash}`
+              : `https://sepolia.voyager.online/tx/${hash}`,
+          };
+        }
+        if (tracked.status === 'accepted') {
+          current = { ...current, paymasterAnchorStatus: 'accepted' };
+          return { batch: current, outcome: 'accepted', trackingErrors };
+        }
+        if (tracked.status === 'dropped') {
+          current = { ...current, paymasterAnchorStatus: 'dropped' };
+          return { batch: current, outcome: 'dropped', trackingErrors };
+        }
+      }
+      return { batch: current, outcome: 'pending', trackingErrors };
+    },
+    []
+  );
+
+  // Reconciles pending paymaster batches after a reload or when the console asks: resumes
+  // tracking for batches that were left Pending (polling window ended or the page reloaded)
+  // and finalizes any that tracking confirms. Never resubmits the transaction.
+  const resumePendingPaymasterAnchors = useCallback(
+    async (batchId?: string) => {
+      const pending = batchesRef.current.filter(
+        (b) =>
+          b.anchorMode === 'sepolia_paymaster_tx' &&
+          b.paymasterAnchorStatus === 'pending' &&
+          b.paymasterTrackingId &&
+          (!batchId || b.batchId === batchId)
+      );
+      for (const batch of pending) {
+        const { batch: updated, outcome, trackingErrors } = await pollPaymasterTracking(batch, 5);
+        const changed =
+          updated.paymasterAnchorStatus !== batch.paymasterAnchorStatus ||
+          updated.txHash !== batch.txHash ||
+          updated.explorerUrl !== batch.explorerUrl;
+        if (changed) {
+          setBatches((prev) => prev.map((b) => (b.batchId === updated.batchId ? updated : b)));
+        }
+        if (outcome === 'accepted') {
+          finalizePaymasterAnchor(updated);
+          showToast(
+            `Paymaster confirmed ${updated.leafCount} notes gasless on ${updated.network} (${updated.txHash.slice(0, 12)}…)`
+          );
+        } else if (outcome === 'dropped') {
+          showToast(
+            'Paymaster reported a pending anchor transaction dropped; it was not recorded as on-chain. You can retry.',
+            'warning'
+          );
+        } else if (trackingErrors > 0) {
+          showToast(
+            'Paymaster anchor is still pending confirmation; use Refresh paymaster status in the Vault console to check again.',
+            'warning'
+          );
+        }
+      }
+    },
+    [finalizePaymasterAnchor, pollPaymasterTracking, showToast]
+  );
+
+  // On load (and after hydration settles), resume tracking for any batch left Pending.
+  const resumedPendingRef = useRef(false);
+  useEffect(() => {
+    if (resumedPendingRef.current || !workspaceHydrated) return;
+    if (!batches.some((b) => b.anchorMode === 'sepolia_paymaster_tx' && b.paymasterAnchorStatus === 'pending')) return;
+    resumedPendingRef.current = true;
+    void resumePendingPaymasterAnchors();
+  }, [batches, workspaceHydrated, resumePendingPaymasterAnchors]);
 
   const handleVerifyRegistryRoot = async (
     batch: StarknetIntegrityBatch
@@ -3413,6 +3484,7 @@ function LattisWorkspaceApp() {
                   onRotateKeyPair={() => void handleRotateKeyPair()}
                   onAnchorStarknetBatch={() => void handleAnchorStarknetBatch()}
                   onAnchorViaPaymaster={() => void handleAnchorViaPaymaster()}
+                  onRefreshPaymasterStatus={() => void resumePendingPaymasterAnchors()}
                   onVerifyRegistryRoot={handleVerifyRegistryRoot}
                   onVerifyNoteProof={handleVerifyNoteProof}
                   onTopUpStrk={handleTopUpStrk}
