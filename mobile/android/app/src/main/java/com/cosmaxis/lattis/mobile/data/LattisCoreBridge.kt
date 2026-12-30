@@ -24,7 +24,8 @@ class LattisCoreBridge(context: Context) {
     private val keyStore = KeystorePQKeyStore(context)
 
     /** Loads the workspace key pair from the Android Keystore-backed store or
-     * generates and stores a fresh ML-KEM-768 + SLH-DSA key pair. */
+     * generates and stores a fresh ML-KEM-768 + SLH-DSA key pair. A read
+     * failure propagates instead of creating a new key over existing material. */
     fun loadOrCreateKeyPair(): String {
         keyStore.loadKeyPairJson()?.let { return it }
         val generated = generateVaultKeypair()

@@ -1025,7 +1025,10 @@ fn normalize_wire_note(row: &serde_json::Value, now_ms: i64) -> Result<Note, Lat
         Some("pending_review") => "pending_review",
         _ => "organized",
     };
-    let undecodable_sealed = sealed && envelope.is_none();
+    // A sealed row explicitly marked `legacyUnencrypted` carries readable
+    // plaintext (src/db/repository.ts `sealedRowForDownload`); only sealed rows
+    // without that marker and without a decodable envelope become placeholders.
+    let undecodable_sealed = sealed && envelope.is_none() && !legacy_unencrypted;
     let security = NoteSecurityMeta {
         sealed,
         locked: if !readable || undecodable_sealed { Some(true) } else { None },
@@ -1789,6 +1792,27 @@ mod tests {
         assert_eq!(remaining[0].id, "restored");
         assert!(result.removed_ids.contains(&"stale".to_string()));
         assert!(!result.removed_ids.contains(&"restored".to_string()));
+    }
+
+    #[test]
+    fn normalize_sync_page_keeps_legacy_unencrypted_plaintext_readable() {
+        let page = serde_json::json!({
+            "notes": [{
+                "id": "legacy-1", "title": "Legacy plaintext", "content": "still readable",
+                "summary": "s", "category": "Notes", "tags": ["old"], "pinned": false,
+                "createdAt": "2023-11-14T22:13:20.000Z", "updatedAt": "2023-11-14T22:13:20.000Z",
+                "version": 1, "sealed": true, "legacyUnencrypted": true, "aiStatus": "organized"
+            }]
+        });
+        let normalized = normalize_sync_page(page.to_string(), 1_700_000_000_000).unwrap();
+        let notes: Vec<Note> = serde_json::from_str(&normalized.notes_json).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Legacy plaintext");
+        assert_eq!(notes[0].content, "still readable");
+        assert_eq!(notes[0].summary, "s");
+        assert_eq!(notes[0].tags, vec!["old".to_string()]);
+        assert!(notes[0].security.sealed);
+        assert_ne!(notes[0].security.locked, Some(true));
     }
 
     #[test]

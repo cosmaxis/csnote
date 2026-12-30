@@ -44,19 +44,25 @@ class KeystorePQKeyStore(private val prefs: SharedPreferences) {
         return generator.generateKey()
     }
 
+    /**
+     * Returns the stored key pair JSON, or `null` only when no key pair has been
+     * stored yet. Read/decrypt failures are thrown instead of returning `null`
+     * so a transient Keystore error never makes the caller generate a fresh key
+     * and overwrite the existing key material.
+     */
     fun loadKeyPairJson(): String? {
         val stored = prefs.getString(KEY_PAIR_ENTRY, null) ?: return null
-        return try {
-            val blob = Base64.decode(stored, Base64.NO_WRAP)
-            val ivLength = blob[0].toInt()
-            val iv = blob.copyOfRange(1, 1 + ivLength)
-            val ciphertext = blob.copyOfRange(1 + ivLength, blob.size)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        } catch (error: Exception) {
-            null
+        val blob = Base64.decode(stored, Base64.NO_WRAP)
+        if (blob.isEmpty()) throw IllegalStateException("Stored Lattis key pair is empty")
+        val ivLength = blob[0].toInt()
+        if (ivLength <= 0 || 1 + ivLength >= blob.size) {
+            throw IllegalStateException("Stored Lattis key pair has an invalid envelope")
         }
+        val iv = blob.copyOfRange(1, 1 + ivLength)
+        val ciphertext = blob.copyOfRange(1 + ivLength, blob.size)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     }
 
     fun saveKeyPairJson(json: String) {
