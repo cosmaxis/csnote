@@ -57,11 +57,12 @@ cd mobile/android && ./gradlew assembleDebug
 
 ## What was verified on the Linux dev host
 
-- The committed `com/cosmaxis/lattis/uniffi/lattis_uniffi.kt` binding typechecks
-  and compiles with `kotlinc 2.1.20` (JVM 21) against JNA 5.14.0:
+- The committed `com/cosmaxis/lattis/uniffi/lattis_uniffi.kt` binding compiles
+  with `kotlinc 2.1.20` (JDK 21) against JNA 5.14.0:
   `kotlinc app/src/main/java/com/cosmaxis/lattis/uniffi/lattis_uniffi.kt -cp jna-5.14.0.jar -d out.jar`
-  -> success (also run by the `mobile-bindings` CI job).
-- NOT verified on this host: the Compose app shell (`app/src/main/java/.../mobile/`)
-  needs the Android SDK/Gradle toolchain, which is not installed here. The CI
-  job `mobile-android-typecheck` runs it on a runner with Android SDK once
-  available; until then Gradle build is unverified.
+  -> success, 0 errors. The `mobile-bindings` CI job runs the same command.
+- NOT verified on this host: the Kotlin + Jetpack Compose app shell
+  (`app/src/main/java/.../mobile/`) and the Gradle build. They need the Android
+  SDK (compileSdk 35), which is not installed on this Linux host. There is no
+  Android SDK CI job yet; add one (or run `./gradlew assembleDebug` on a machine
+  with the SDK) before treating the Android shell as compile-verified.

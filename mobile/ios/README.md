@@ -58,10 +58,18 @@ cd mobile/ios && xcodegen generate && open LattisMobile.xcodeproj
 
 ## What was verified on the Linux dev host
 
-- The committed `Generated/LattisUniffi.swift` + `lattis_uniffiFFI.h` are
-  generated from the current Rust sources and checked byte-for-byte by the
-  `bindings_contract` Rust test (`committed_mobile_bindings_match_the_generator`).
-- NOT verified on this host: Swift compilation (no Swift toolchain / Xcode on
-  Linux). The CI job `mobile-ios-typecheck` runs `swiftc -typecheck` on a
-  macOS runner for the Swift sources together with the generated bindings;
-  until a macOS run is recorded the Swift compile is unverified.
+- `Generated/LattisUniffi.swift` is regenerated from the current Rust sources and
+  byte-compared by the Rust `bindings_contract` test
+  (`committed_mobile_bindings_match_the_generator`, also run by `cargo test -p lattis-uniffi`).
+- `Generated/LattisUniffi.swift` passes `swiftc -typecheck` with Swift 6.0.3
+  for Linux against the generated C header exposed as a Clang module
+  (`lattis_uniffiFFI`); the only difference from the CI command is that the
+  Linux check drops the Apple-only `use "Darwin"` line from the modulemap.
+- All SwiftUI shell sources (`mobile/ios/LattisMobile/**/*.swift` except
+  `Generated/`) pass `swiftc -parse` (syntax check).
+- NOT verified on this host: full Swift compilation of the SwiftUI shell. It
+  imports Apple-only frameworks (SwiftUI, UIKit, Security, LocalAuthentication,
+  Foundation UI types) and links `LattisFFI.xcframework`, so it needs macOS +
+  Xcode. The `mobile-ios-typecheck` CI job (macos-15) typechecks the generated
+  bindings, diffs them against the committed copy, and parse-checks the shell;
+  the full app compile is still unverified until an Xcode build is recorded.
