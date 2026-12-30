@@ -12,6 +12,8 @@ import {
   parsePaymasterBuildRequest,
   parsePaymasterExecuteRequest,
   parsePaymasterNetwork,
+  leafCountToFelt,
+  validateSignedOutsideExecutionCalls,
   PaymasterError,
   resolvePaymasterApiKey,
   resolvePaymasterEndpoint,
@@ -481,4 +483,45 @@ test('paymaster RPC refuses a hostname that resolves to a private address and ca
     (e: unknown) => e instanceof PaymasterError && e.code === 'PAYMASTER_TOO_LARGE'
   );
   assert.ok(pulled <= 7, `should stop reading soon after 512 KiB (pulled ${pulled} chunks)`);
+});
+
+test('execute policy validates signed outside-execution calls against the registry', () => {
+  const call = anchorCall();
+  const v2TypedData = {
+    types: {},
+    primaryType: 'OutsideExecution',
+    domain: { chainId: STARKNET_CHAIN_IDS.sepolia },
+    message: { Calls: [{ To: call.to, Selector: call.selector, Calldata: call.calldata }] },
+  };
+  assert.deepEqual(validateSignedOutsideExecutionCalls('sepolia', v2TypedData, SEPOLIA_ENV), [call]);
+
+  const v1TypedData = {
+    types: {},
+    primaryType: 'OutsideExecution',
+    domain: { chainId: STARKNET_CHAIN_IDS.sepolia },
+    message: { calls: [{ to: call.to, selector: call.selector, calldata: call.calldata }] },
+  };
+  assert.deepEqual(validateSignedOutsideExecutionCalls('sepolia', v1TypedData, SEPOLIA_ENV), [call]);
+
+  const badTypedData = [
+    ['non-registry target', { message: { Calls: [{ To: '0x0badbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbad', Selector: call.selector, Calldata: call.calldata }] } }, 'PAYMASTER_CALL_NOT_ALLOWED'],
+    ['wrong selector', { message: { Calls: [{ To: call.to, Selector: '0x1234', Calldata: call.calldata }] } }, 'PAYMASTER_CALL_NOT_ALLOWED'],
+    ['wrong calldata', { message: { Calls: [{ To: call.to, Selector: call.selector, Calldata: ['0x0', '0x1'] }] } }, 'INVALID_CALLS'],
+    ['missing calls', { message: {} }, 'INVALID_TYPED_DATA'],
+    ['empty calls', { message: { Calls: [] } }, 'INVALID_TYPED_DATA'],
+  ] as Array<[string, { message: Record<string, unknown> }, string]>;
+  for (const [label, messageHolder, code] of badTypedData) {
+    assert.throws(
+      () => validateSignedOutsideExecutionCalls('sepolia', { ...v2TypedData, message: messageHolder.message }, SEPOLIA_ENV),
+      (e: unknown) => e instanceof PaymasterError && e.code === code,
+      label
+    );
+  }
+
+  assert.equal(leafCountToFelt(1), '0x1');
+  assert.equal(leafCountToFelt(255), '0xff');
+  assert.equal(leafCountToFelt(0xffffffff), '0xffffffff');
+  for (const bad of [0, -1, 1.5, 0x100000000, Number.NaN]) {
+    assert.throws(() => leafCountToFelt(bad), /leaf_count/i);
+  }
 });

@@ -269,6 +269,59 @@ export function validateAnchorOnlyCalls(
   }
 }
 
+/** Encodes a leaf count as a canonical Starknet felt hex (u32). */
+export function leafCountToFelt(leafCount: number): string {
+  if (!Number.isInteger(leafCount) || leafCount < 1 || leafCount > 0xffffffff) {
+    throw new PaymasterError('leaf_count must fit in a non-zero u32.', 400, 'INVALID_CALLS');
+  }
+  return `0x${leafCount.toString(16)}`;
+}
+
+interface SignedOutsideCall {
+  to?: unknown;
+  selector?: unknown;
+  calldata?: unknown;
+  To?: unknown;
+  Selector?: unknown;
+  Calldata?: unknown;
+}
+
+/**
+ * Applies the anchor-only policy to the calls inside a signed SNIP-29 outside-execution payload.
+ * `execute` cannot assume the payload came from our `/build`: a caller can sign any payload and
+ * post it directly, so restrict the embedded calls to the configured LattisIntegrityRegistry
+ * `anchor_merkle_root` entry point before the server forwards it to the paid paymaster.
+ */
+export function validateSignedOutsideExecutionCalls(
+  network: PaymasterNetwork,
+  typedData: PaymasterTypedData,
+  env: Record<string, string | undefined> = process.env
+): PaymasterCall[] {
+  const message = typedData && typeof typedData.message === 'object' && typedData.message !== null
+    ? (typedData.message as Record<string, unknown>)
+    : null;
+  const rawCalls = message ? (message.calls ?? message.Calls) : undefined;
+  if (!Array.isArray(rawCalls) || rawCalls.length === 0) {
+    throw new PaymasterError('typedData.message must contain the signed calls array.', 400, 'INVALID_TYPED_DATA');
+  }
+  const calls: PaymasterCall[] = rawCalls.map((raw, idx) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new PaymasterError(`Signed call ${idx} must be an object.`, 400, 'PAYMASTER_CALL_NOT_ALLOWED');
+    }
+    const c = raw as SignedOutsideCall;
+    return parseCall(
+      {
+        to: c.to ?? c.To,
+        selector: c.selector ?? c.Selector,
+        calldata: c.calldata ?? c.Calldata ?? [],
+      },
+      idx
+    );
+  });
+  validateAnchorOnlyCalls(network, calls, env);
+  return calls;
+}
+
 export interface PaymasterBuildRequest {
   network: PaymasterNetwork;
   userAddress: string;

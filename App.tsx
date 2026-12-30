@@ -133,6 +133,7 @@ import {
   buildPaymasterTransaction,
   executePaymasterTransaction,
   fetchPaymasterStatus,
+  leafCountToFelt,
   merkleRootToFelt,
   verifyRegistryRootOnChain,
   type PaymasterNetwork,
@@ -2752,7 +2753,7 @@ function LattisWorkspaceApp() {
           {
             to: contractAddress,
             selector: ANCHOR_MERKLE_ROOT_SELECTOR,
-            calldata: [merkleRootToFelt(preview.merkleRoot), String(preview.leafCount)],
+            calldata: [merkleRootToFelt(preview.merkleRoot), leafCountToFelt(preview.leafCount)],
           },
         ],
         feeMode: { mode: 'sponsored' },

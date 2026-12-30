@@ -64,6 +64,7 @@ import {
   getPaymasterTrackingStatus,
   resolveRegistryAddress,
   validateAnchorOnlyCalls,
+  validateSignedOutsideExecutionCalls,
   parsePaymasterBuildRequest,
   parsePaymasterExecuteRequest,
   parsePaymasterNetwork,
@@ -950,6 +951,7 @@ export function createApp(options: CreateAppOptions = {}) {
   app.post('/api/starknet/paymaster/execute', async (req: AuthRequest, res) => {
     try {
       const request = parsePaymasterExecuteRequest(req.body);
+      validateSignedOutsideExecutionCalls(request.network, request.typedData, paymasterEnv);
       const executed = await executePaymasterTransaction(request, { env: paymasterEnv, fetchImpl: paymasterFetch });
       res.json(executed);
     } catch (error) {

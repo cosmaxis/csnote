@@ -240,6 +240,14 @@ export function merkleRootToFelt(merkleRoot: string): string {
   return `0x${hex.slice(0, 62)}`;
 }
 
+/** Encodes a non-zero u32 leaf count as a canonical Starknet felt hex. */
+export function leafCountToFelt(leafCount: number): string {
+  if (!Number.isInteger(leafCount) || leafCount < 1 || leafCount > 0xffffffff) {
+    throw new PaymasterClientError('Leaf count must be a non-zero u32.', 400, 'INVALID_LEAF_COUNT');
+  }
+  return `0x${leafCount.toString(16)}`;
+}
+
 /** sn_keccak("anchor_merkle_root") in contracts/src/lattis_integrity_registry.cairo. */
 export const ANCHOR_MERKLE_ROOT_SELECTOR =
   '0x2f884f4b11b56b146f394fed518119711d753876ae0f837fe1da5abdeae3871';

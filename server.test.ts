@@ -1220,11 +1220,18 @@ test('paymaster execute validates signature and typed data chain, and returns tx
       body: JSON.stringify(body),
     });
 
+  const validCallShape = { to: TEST_REGISTRY, selector: TEST_ANCHOR_SELECTOR, calldata: [TEST_ROOT_FELT, '0x2'] };
   const typedData = {
     types: { OutsideExecution: [] },
     primaryType: 'OutsideExecution',
     domain: { name: 'Account.execute_from_outside', version: '2', chainId: TEST_SEPOLIA_CHAIN },
-    message: {},
+    message: {
+      Caller: TEST_ACCOUNT,
+      Nonce: '0x1',
+      'Execute After': '0x1',
+      'Execute Before': '0x2',
+      Calls: [{ To: validCallShape.to, Selector: validCallShape.selector, Calldata: validCallShape.calldata }],
+    },
   };
   const valid = { network: 'sepolia', userAddress: TEST_ACCOUNT, typedData, signature: ['0x1', '0x2'] };
 
@@ -1235,6 +1242,30 @@ test('paymaster execute validates signature and typed data chain, and returns tx
     ['typed data without domain', { ...valid, typedData: { types: {}, primaryType: 'X' } }],
     ['chain mismatch', { ...valid, typedData: { ...typedData, domain: { ...typedData.domain, chainId: '0x534e5f4d41494e' } } }],
     ['bad user address', { ...valid, userAddress: 'nope' }],
+    [
+      'signed call to non-registry contract',
+      {
+        ...valid,
+        typedData: {
+          ...typedData,
+          message: { ...typedData.message, Calls: [{ To: OTHER_CONTRACT, Selector: TEST_ANCHOR_SELECTOR, Calldata: validCallShape.calldata }] },
+        },
+      },
+    ],
+    [
+      'signed call with non-anchor selector',
+      {
+        ...valid,
+        typedData: {
+          ...typedData,
+          message: { ...typedData.message, Calls: [{ To: TEST_REGISTRY, Selector: '0x1234', Calldata: validCallShape.calldata }] },
+        },
+      },
+    ],
+    [
+      'signed typed data with no calls',
+      { ...valid, typedData: { ...typedData, message: { Caller: TEST_ACCOUNT } } },
+    ],
   ] as Array<[string, unknown]>) {
     const res = await execute(body);
     assert.equal(res.status, 400, `${label} should be 400`);
