@@ -2857,67 +2857,88 @@ function LattisWorkspaceApp() {
     [account?.emailVerified, debitStrkCompute]
   );
 
+  // In-flight tracking per batch, so the initial poll, the on-load resume and the manual refresh
+  // never poll the same tracking id concurrently (which would double-finalize or burn rate limit).
+  const trackingBatchesRef = useRef<Set<string>>(new Set());
+
   // Polls SNIP-29 tracking for one pending batch until it is accepted, dropped, or the attempt
-  // budget runs out. Returns the updated batch and whether tracking answered at all.
+  // budget runs out. Hidden when another poller already tracks this batch. Returns `skipped`
+  // in that case so callers know nothing was finalized by them.
   const pollPaymasterTracking = useCallback(
     async (
       batch: StarknetIntegrityBatch,
       attempts = 15
-    ): Promise<{ batch: StarknetIntegrityBatch; outcome: 'accepted' | 'dropped' | 'pending'; trackingErrors: number }> => {
+    ): Promise<{
+      batch: StarknetIntegrityBatch;
+      outcome: 'accepted' | 'dropped' | 'pending';
+      trackingErrors: number;
+      skipped?: true;
+    }> => {
       const network = recordedNetwork(batch);
       const trackingId = batch.paymasterTrackingId;
       if (!trackingId) return { batch, outcome: 'pending', trackingErrors: 0 };
+      if (trackingBatchesRef.current.has(batch.batchId)) {
+        return { batch, outcome: 'pending', trackingErrors: 0, skipped: true };
+      }
+      trackingBatchesRef.current.add(batch.batchId);
       let current = batch;
       let trackingErrors = 0;
-      for (let attempt = 0; attempt < attempts; attempt += 1) {
-        const delay = Promise.withResolvers<void>();
-        setTimeout(delay.resolve, attempt === 0 ? 2000 : 3000);
-        await delay.promise;
-        let tracked;
-        try {
-          tracked = await fetchPaymasterTracking(network, trackingId);
-        } catch {
-          trackingErrors += 1;
-          continue;
+      try {
+        for (let attempt = 0; attempt < attempts; attempt += 1) {
+          const delay = Promise.withResolvers<void>();
+          setTimeout(delay.resolve, attempt === 0 ? 2000 : 3000);
+          await delay.promise;
+          let tracked;
+          try {
+            tracked = await fetchPaymasterTracking(network, trackingId);
+          } catch {
+            trackingErrors += 1;
+            continue;
+          }
+          if (tracked.transactionHash && tracked.transactionHash.toLowerCase() !== current.txHash.toLowerCase()) {
+            const hash = tracked.transactionHash;
+            current = {
+              ...current,
+              txHash: hash,
+              explorerUrl: network === 'mainnet'
+                ? `https://voyager.online/tx/${hash}`
+                : `https://sepolia.voyager.online/tx/${hash}`,
+            };
+          }
+          if (tracked.status === 'accepted') {
+            current = { ...current, paymasterAnchorStatus: 'accepted' };
+            return { batch: current, outcome: 'accepted', trackingErrors };
+          }
+          if (tracked.status === 'dropped') {
+            current = { ...current, paymasterAnchorStatus: 'dropped' };
+            return { batch: current, outcome: 'dropped', trackingErrors };
+          }
         }
-        if (tracked.transactionHash && tracked.transactionHash.toLowerCase() !== current.txHash.toLowerCase()) {
-          const hash = tracked.transactionHash;
-          current = {
-            ...current,
-            txHash: hash,
-            explorerUrl: network === 'mainnet'
-              ? `https://voyager.online/tx/${hash}`
-              : `https://sepolia.voyager.online/tx/${hash}`,
-          };
-        }
-        if (tracked.status === 'accepted') {
-          current = { ...current, paymasterAnchorStatus: 'accepted' };
-          return { batch: current, outcome: 'accepted', trackingErrors };
-        }
-        if (tracked.status === 'dropped') {
-          current = { ...current, paymasterAnchorStatus: 'dropped' };
-          return { batch: current, outcome: 'dropped', trackingErrors };
-        }
+        return { batch: current, outcome: 'pending', trackingErrors };
+      } finally {
+        trackingBatchesRef.current.delete(batch.batchId);
       }
-      return { batch: current, outcome: 'pending', trackingErrors };
     },
     []
   );
 
   // Reconciles pending paymaster batches after a reload or when the console asks: resumes
   // tracking for batches that were left Pending (polling window ended or the page reloaded)
-  // and finalizes any that tracking confirms. Never resubmits the transaction.
+  // and finalizes any that tracking confirms. Never resubmits the transaction and never polls a
+  // batch another poller is already tracking.
   const resumePendingPaymasterAnchors = useCallback(
-    async (batchId?: string) => {
+    async (batchIds?: string[]) => {
+      const wanted = batchIds ? new Set(batchIds) : null;
       const pending = batchesRef.current.filter(
         (b) =>
           b.anchorMode === 'sepolia_paymaster_tx' &&
           b.paymasterAnchorStatus === 'pending' &&
           b.paymasterTrackingId &&
-          (!batchId || b.batchId === batchId)
+          (!wanted || wanted.has(b.batchId))
       );
       for (const batch of pending) {
-        const { batch: updated, outcome, trackingErrors } = await pollPaymasterTracking(batch, 5);
+        const { batch: updated, outcome, trackingErrors, skipped } = await pollPaymasterTracking(batch, 5);
+        if (skipped) continue;
         const changed =
           updated.paymasterAnchorStatus !== batch.paymasterAnchorStatus ||
           updated.txHash !== batch.txHash ||
@@ -2946,13 +2967,26 @@ function LattisWorkspaceApp() {
     [finalizePaymasterAnchor, pollPaymasterTracking, showToast]
   );
 
-  // On load (and after hydration settles), resume tracking for any batch left Pending.
+  // On load (after hydration settles), resume tracking for pending batches that were already in
+  // the workspace before this session. The batch IDs are captured at the first hydrated render
+  // and resumed only once, so a batch created by this session's own anchor handler (which polls
+  // it itself) is never picked up here.
+  const initialPendingIdsRef = useRef<string[] | null>(null);
   const resumedPendingRef = useRef(false);
   useEffect(() => {
-    if (resumedPendingRef.current || !workspaceHydrated) return;
-    if (!batches.some((b) => b.anchorMode === 'sepolia_paymaster_tx' && b.paymasterAnchorStatus === 'pending')) return;
+    if (!workspaceHydrated || resumedPendingRef.current) return;
+    if (initialPendingIdsRef.current === null) {
+      initialPendingIdsRef.current = batches
+        .filter((b) => b.anchorMode === 'sepolia_paymaster_tx' && b.paymasterAnchorStatus === 'pending' && b.paymasterTrackingId)
+        .map((b) => b.batchId);
+      return;
+    }
+    if (initialPendingIdsRef.current.length === 0) {
+      resumedPendingRef.current = true;
+      return;
+    }
     resumedPendingRef.current = true;
-    void resumePendingPaymasterAnchors();
+    void resumePendingPaymasterAnchors(initialPendingIdsRef.current);
   }, [batches, workspaceHydrated, resumePendingPaymasterAnchors]);
 
   const handleVerifyRegistryRoot = async (
