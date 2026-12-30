@@ -85,14 +85,12 @@ deviations:
 ## Release workflow
 
 `.github/workflows/desktop-release.yml` runs only on `workflow_dispatch` or
-`desktop-v*` tags. It builds on the org self-hosted ARM64 pool
-(`group: Default`, labels `[self-hosted, mac-server, <OS>, ARM64]`):
+`desktop-v*` tags. It builds on standard GitHub-hosted runners:
 
 - macOS: `.app` + `.dmg` (optional Apple signing/notarization when the
   `APPLE_*` org secrets exist; unsigned otherwise)
 - Windows ARM64: `.msi` + NSIS `.exe` (unsigned until a signing policy exists)
-- Linux ARM64: `.deb` (AppImage/x64 artifacts need x64 capacity the pool does
-  not have)
+- Linux ARM64: `.deb`
 
 `desktop-v1.2.3` tags inject version `1.2.3` via `tauri build --config` and
 publish a GitHub Release with all three platforms' artifacts.
@@ -105,13 +103,12 @@ Verified on macOS (cargo 1.96.0):
   This also validates `tauri.conf.json` and the capability permission
   identifiers, because `tauri-build` parses both in the build script.
 - `npm run check` — typecheck, tests and production build unaffected.
-- `.github/workflows/desktop-release.yml` parses and passes `actionlint`
-  (only the org-specific `mac-server` label notice, same as `ci.yml`).
+- `.github/workflows/desktop-release.yml` parses and passes `actionlint`.
 
 Not verified (needs a real desktop build environment / first dispatch):
 
 - `tauri build` end-to-end, bundling, and the produced artifacts.
 - Global hotkey, tray menu, keychain reads/writes at runtime.
-- Windows MSI/NSIS tooling on ARM64 guests and Linux `apt` dependency
-  availability in the pool.
+- Windows MSI/NSIS tooling and Linux `apt` dependency availability on the
+  hosted ARM64 images.
 - The Apple signing/notarization step (gated on secrets that do not exist yet).
