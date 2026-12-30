@@ -47,17 +47,26 @@ class LattisCoreBridge(context: Context) {
     fun unseal(note: Note): SealedPlaintext =
         unsealNote(note.security.toJson().toString(), loadOrCreateKeyPair())
 
-    /** Ranks `notes` with the Rust BM25F/trigram/fuzzy engine. */
+    /** Builds a Rust search index over `notes`; callers keep it while the note
+     * set is unchanged and destroy it when replacing it. */
+    fun createIndex(notes: List<Note>): SearchEngine = SearchEngine(Note.listToJson(notes))
+
+    /** Ranks `notes` with a one-off Rust BM25F/trigram/fuzzy index. */
     fun search(notes: List<Note>, query: String, limit: Int = 50): List<Note> {
-        val engine = SearchEngine(Note.listToJson(notes))
+        val engine = createIndex(notes)
         return try {
-            val result = JSONObject(engine.search(query, limit.toUInt()))
-            val hits = result.optJSONArray("hits") ?: return emptyList()
-            (0 until hits.length()).mapNotNull { index ->
-                hits.optJSONObject(index)?.optJSONObject("note")?.let { Note.fromJson(it) }
-            }
+            searchWithIndex(engine, query, limit)
         } finally {
             engine.destroy()
+        }
+    }
+
+    /** Runs `query` against a prebuilt [SearchEngine] (no re-index per keystroke). */
+    fun searchWithIndex(engine: SearchEngine, query: String, limit: Int = 50): List<Note> {
+        val result = JSONObject(engine.search(query, limit.toUInt()))
+        val hits = result.optJSONArray("hits") ?: return emptyList()
+        return (0 until hits.length()).mapNotNull { index ->
+            hits.optJSONObject(index)?.optJSONObject("note")?.let { Note.fromJson(it) }
         }
     }
 

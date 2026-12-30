@@ -8,6 +8,7 @@ struct RootView: View {
     @State private var showingBackup = false
     @State private var backupPassphrase = ""
     @State private var backupEnvelope = ""
+    @State private var importEnvelope = ""
     @State private var backupStatus = ""
     @State private var backupError = ""
     @State private var keyFingerprint = ""
@@ -61,17 +62,36 @@ struct RootView: View {
                     }
                     .disabled(backupPassphrase.count < 8)
                     if !backupEnvelope.isEmpty {
-                        Button("Paste envelope & import") {
-                            do {
-                                let notes = try LattisCoreBridge.importBackup(passphrase: backupPassphrase, envelopeJSON: backupEnvelope)
-                                store.notes = notes
-                                backupStatus = "Imported \(notes.count) notes"
-                                backupError = ""
-                            } catch {
-                                backupError = error.localizedDescription
+                        Text("Copy this envelope somewhere safe:").font(.caption).foregroundStyle(.secondary)
+                        TextEditor(text: $backupEnvelope)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(minHeight: 72)
+                            .textSelection(.enabled)
+                    }
+                    // Import from an external envelope (paste the export output
+                    // from another device, or the envelope exported above).
+                    TextEditor(text: $importEnvelope)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minHeight: 72)
+                        .overlay(alignment: .topLeading) {
+                            if importEnvelope.isEmpty {
+                                Text("Paste a backup envelope to import")
+                                    .font(.caption).foregroundStyle(.tertiary)
+                                    .padding(.top, 8).padding(.leading, 5)
+                                    .allowsHitTesting(false)
                             }
                         }
+                    Button("Import backup envelope") {
+                        do {
+                            let notes = try LattisCoreBridge.importBackup(passphrase: backupPassphrase, envelopeJSON: importEnvelope.trimmingCharacters(in: .whitespacesAndNewlines))
+                            store.notes = notes
+                            backupStatus = "Imported \(notes.count) notes"
+                            backupError = ""
+                        } catch {
+                            backupError = error.localizedDescription
+                        }
                     }
+                    .disabled(backupPassphrase.count < 8 || importEnvelope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if !backupStatus.isEmpty {
                         Text(backupStatus).font(.caption).foregroundStyle(.secondary)
                     }

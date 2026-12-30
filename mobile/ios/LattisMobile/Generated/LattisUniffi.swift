@@ -1176,9 +1176,10 @@ public protocol TombstoneRegistryProtocol: AnyObject, Sendable {
     
     /**
      * Replaces the registry with the tombstones from the first sync page
-     * (`tombstones_json`: JSON array of `{"id", "deletedAt"}` rows).
+     * (`normalize_sync_page` returns the typed `TombstoneEntry` list; entries
+     * with `kind == "expired_trash"` are ignored).
      */
-    func loadFromPage(tombstonesJson: String) throws 
+    func load(entries: [TombstoneEntry]) 
     
     /**
      * All tombstones, including expired ones (the server purges them).
@@ -1281,13 +1282,14 @@ open func isTombstoned(noteId: String, nowMs: Int64) -> Bool  {
     
     /**
      * Replaces the registry with the tombstones from the first sync page
-     * (`tombstones_json`: JSON array of `{"id", "deletedAt"}` rows).
+     * (`normalize_sync_page` returns the typed `TombstoneEntry` list; entries
+     * with `kind == "expired_trash"` are ignored).
      */
-open func loadFromPage(tombstonesJson: String)throws   {try rustCallWithError(FfiConverterTypeLattisError_lift) {
+open func load(entries: [TombstoneEntry])  {try! rustCall() {
         uniffiCallStatus in
-    uniffi_lattis_uniffi_fn_method_tombstoneregistry_load_from_page(
+    uniffi_lattis_uniffi_fn_method_tombstoneregistry_load(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(tombstonesJson),uniffiCallStatus
+        FfiConverterSequenceTypeTombstoneEntry.lower(entries),uniffiCallStatus
     )
 }
 }
@@ -1709,6 +1711,95 @@ public func FfiConverterTypeSyncConflict_lift(_ buf: RustBuffer) throws -> SyncC
 
 
 /**
+ * A downloaded `GET /api/notes` page after wire-to-local normalization.
+ */
+public struct SyncDownloadPage: Equatable, Hashable {
+    /**
+     * Normalized notes from this page (`Note` JSON array in the local shape).
+     */
+    public var notesJson: String
+    /**
+     * `expiredTrash` entries from the first page (empty on later pages).
+     */
+    public var expiredTrash: [TombstoneEntry]
+    /**
+     * `tombstones` entries from the first page (empty on later pages).
+     */
+    public var tombstones: [TombstoneEntry]
+    /**
+     * Cursor for the next page, `None` on the last page.
+     */
+    public var nextCursor: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Normalized notes from this page (`Note` JSON array in the local shape).
+         */notesJson: String, 
+        /**
+         * `expiredTrash` entries from the first page (empty on later pages).
+         */expiredTrash: [TombstoneEntry], 
+        /**
+         * `tombstones` entries from the first page (empty on later pages).
+         */tombstones: [TombstoneEntry], 
+        /**
+         * Cursor for the next page, `None` on the last page.
+         */nextCursor: String?) {
+        self.notesJson = notesJson
+        self.expiredTrash = expiredTrash
+        self.tombstones = tombstones
+        self.nextCursor = nextCursor
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SyncDownloadPage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncDownloadPage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncDownloadPage {
+        return
+            try SyncDownloadPage(
+                notesJson: FfiConverterString.read(from: &buf), 
+                expiredTrash: FfiConverterSequenceTypeTombstoneEntry.read(from: &buf), 
+                tombstones: FfiConverterSequenceTypeTombstoneEntry.read(from: &buf), 
+                nextCursor: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SyncDownloadPage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.notesJson, into: &buf)
+        FfiConverterSequenceTypeTombstoneEntry.write(value.expiredTrash, into: &buf)
+        FfiConverterSequenceTypeTombstoneEntry.write(value.tombstones, into: &buf)
+        FfiConverterOptionString.write(value.nextCursor, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncDownloadPage_lift(_ buf: RustBuffer) throws -> SyncDownloadPage {
+    return try FfiConverterTypeSyncDownloadPage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSyncDownloadPage_lower(_ value: SyncDownloadPage) -> RustBuffer {
+    return FfiConverterTypeSyncDownloadPage.lower(value)
+}
+
+
+/**
  * A synced note as returned by `GET /api/notes` (sync v2 wire shape).
  */
 public struct SyncNote: Equatable, Hashable {
@@ -1978,6 +2069,75 @@ public func FfiConverterTypeTombstone_lift(_ buf: RustBuffer) throws -> Tombston
 #endif
 @Sendable public func FfiConverterTypeTombstone_lower(_ value: Tombstone) -> RustBuffer {
     return FfiConverterTypeTombstone.lower(value)
+}
+
+
+/**
+ * Normalized tombstone from `GET /api/notes` (`tombstones[]` or `expiredTrash[]`).
+ */
+public struct TombstoneEntry: Equatable, Hashable {
+    public var id: String
+    public var deletedAtMs: Int64
+    /**
+     * `"tombstone"` for permanent deletes, `"expired_trash"` for trash rows
+     * past the 30-day window.
+     */
+    public var kind: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, deletedAtMs: Int64, 
+        /**
+         * `"tombstone"` for permanent deletes, `"expired_trash"` for trash rows
+         * past the 30-day window.
+         */kind: String) {
+        self.id = id
+        self.deletedAtMs = deletedAtMs
+        self.kind = kind
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TombstoneEntry: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTombstoneEntry: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TombstoneEntry {
+        return
+            try TombstoneEntry(
+                id: FfiConverterString.read(from: &buf), 
+                deletedAtMs: FfiConverterInt64.read(from: &buf), 
+                kind: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TombstoneEntry, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterInt64.write(value.deletedAtMs, into: &buf)
+        FfiConverterString.write(value.kind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTombstoneEntry_lift(_ buf: RustBuffer) throws -> TombstoneEntry {
+    return try FfiConverterTypeTombstoneEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTombstoneEntry_lower(_ value: TombstoneEntry) -> RustBuffer {
+    return FfiConverterTypeTombstoneEntry.lower(value)
 }
 
 
@@ -2306,14 +2466,40 @@ fileprivate struct FfiConverterSequenceTypeTombstone: FfiConverterRustBuffer {
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTombstoneEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [TombstoneEntry]
+
+    public static func write(_ value: [TombstoneEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTombstoneEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TombstoneEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TombstoneEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTombstoneEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
 /**
- * Applies a `GET /api/notes` page to a local note list: tombstones (410 /
- * `tombstones[]`, within 90 days) and `expiredTrash` rows are removed from
- * the local set, newer server notes replace local ones, and the next-page
- * cursor is returned (`None` when the last page was reached).
+ * Applies a `GET /api/notes` page to a local note list: wire rows are
+ * normalized via [`normalize_sync_page`]; active tombstones (within the
+ * 90-day window), `expiredTrash` rows and notes past the 30-day trash window
+ * are removed from the local set; newer server notes replace local ones; the
+ * next-page cursor is passed through (`None` on the last page).
  *
- * `local_notes_json` and the returned `remaining_notes_json` are JSON arrays
- * of `Note` (the wire rows the server returns).
+ * `local_notes_json` is a JSON array of local `Note` objects. A malformed
+ * server row returns [`LattisError::Sync`] instead of being silently dropped.
  */
 public func applySyncDownload(localNotesJson: String, pageJson: String, nowMs: Int64)throws  -> SyncPageResult  {
     return try  FfiConverterTypeSyncPageResult_lift(try rustCallWithError(FfiConverterTypeLattisError_lift) {
@@ -2471,6 +2657,22 @@ public func keyFingerprint(keyPairJson: String)throws  -> String  {
         uniffiCallStatus in
     uniffi_lattis_uniffi_fn_func_key_fingerprint(
         FfiConverterString.lower(keyPairJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * Normalizes one `GET /api/notes` page for the local client: wire rows become
+ * local `Note`s (string timestamps, `version`, sealed `lattis-pq-v1:`
+ * envelopes) and the first page's `expiredTrash` / `tombstones` rows are
+ * returned as typed entries. A malformed note row fails the call with
+ * [`LattisError::Sync`] instead of being silently dropped.
+ */
+public func normalizeSyncPage(pageJson: String, nowMs: Int64)throws  -> SyncDownloadPage  {
+    return try  FfiConverterTypeSyncDownloadPage_lift(try rustCallWithError(FfiConverterTypeLattisError_lift) {
+        uniffiCallStatus in
+    uniffi_lattis_uniffi_fn_func_normalize_sync_page(
+        FfiConverterString.lower(pageJson),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
     )
 })
 }

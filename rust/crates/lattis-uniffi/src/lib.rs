@@ -421,17 +421,37 @@ pub fn import_backup(passphrase: String, envelope_json: String) -> Result<Backup
     let ciphertext = pq::base64_to_bytes(&envelope.ciphertext).map_err(|error| LattisError::Backup {
         reason: error.to_string(),
     })?;
+    if salt.len() != BACKUP_SALT_LEN {
+        return Err(LattisError::Backup {
+            reason: "Backup salt has the wrong length.".into(),
+        });
+    }
     if nonce.len() != BACKUP_NONCE_LEN {
         return Err(LattisError::Backup {
             reason: "Backup nonce has the wrong length.".into(),
         });
     }
-    let mut key = derive_backup_key(
-        &passphrase,
-        &salt,
+    // The envelope is untrusted input: never let a crafted file request
+    // unbounded Argon2 memory/time (a 32-bit KiB count would be terabytes).
+    let (kdf_memory_kib, kdf_iterations, kdf_parallelism) = (
         envelope.kdf_memory_kib,
         envelope.kdf_iterations,
         envelope.kdf_parallelism,
+    );
+    if !(64..=1_048_576).contains(&kdf_memory_kib)
+        || !(1..=32).contains(&kdf_iterations)
+        || !(1..=8).contains(&kdf_parallelism)
+    {
+        return Err(LattisError::Backup {
+            reason: "Backup KDF parameters are outside the accepted range.".into(),
+        });
+    }
+    let mut key = derive_backup_key(
+        &passphrase,
+        &salt,
+        kdf_memory_kib,
+        kdf_iterations,
+        kdf_parallelism,
     )?;
     let cipher = XChaCha20Poly1305::new(&key.into());
     let plaintext = cipher
@@ -721,22 +741,18 @@ impl TombstoneRegistry {
     }
 
     /// Replaces the registry with the tombstones from the first sync page
-    /// (`tombstones_json`: JSON array of `{"id", "deletedAt"}` rows).
-    pub fn load_from_page(&self, tombstones_json: String) -> Result<(), LattisError> {
-        let rows: Vec<PageTombstone> = serde_json::from_str(&tombstones_json).map_err(|error| {
-            LattisError::Sync {
-                reason: format!("Invalid tombstones JSON: {error}"),
-            }
-        })?;
+    /// (`normalize_sync_page` returns the typed `TombstoneEntry` list; entries
+    /// with `kind == "expired_trash"` are ignored).
+    pub fn load(&self, entries: Vec<TombstoneEntry>) {
         let mut guard = self.tombstones.lock().expect("tombstone lock poisoned");
-        *guard = rows
+        *guard = entries
             .into_iter()
-            .map(|row| Tombstone {
-                note_id: row.id,
-                deleted_at: row.deleted_at,
+            .filter(|entry| entry.kind == "tombstone")
+            .map(|entry| Tombstone {
+                note_id: entry.id,
+                deleted_at: entry.deleted_at_ms,
             })
             .collect();
-        Ok(())
     }
 
     /// `true` when `note_id` was permanently deleted and its tombstone is
@@ -763,12 +779,358 @@ impl TombstoneRegistry {
     }
 }
 
-/// Row shape of the `tombstones` array in the `GET /api/notes` response.
-#[derive(Clone, Debug, Deserialize)]
-struct PageTombstone {
-    id: String,
-    #[serde(rename = "deletedAt", default)]
-    deleted_at: i64,
+/// Normalized tombstone from `GET /api/notes` (`tombstones[]` or `expiredTrash[]`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TombstoneEntry {
+    pub id: String,
+    pub deleted_at_ms: i64,
+    /// `"tombstone"` for permanent deletes, `"expired_trash"` for trash rows
+    /// past the 30-day window.
+    pub kind: String,
+}
+
+/// A downloaded `GET /api/notes` page after wire-to-local normalization.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SyncDownloadPage {
+    /// Normalized notes from this page (`Note` JSON array in the local shape).
+    pub notes_json: String,
+    /// `expiredTrash` entries from the first page (empty on later pages).
+    pub expired_trash: Vec<TombstoneEntry>,
+    /// `tombstones` entries from the first page (empty on later pages).
+    pub tombstones: Vec<TombstoneEntry>,
+    /// Cursor for the next page, `None` on the last page.
+    pub next_cursor: Option<String>,
+}
+
+/// Accepts a millisecond integer or an RFC 3339 timestamp string (the server
+/// returns serialized `Date` strings for `createdAt` / `updatedAt` /
+/// `deletedAt` / tombstone `deletedAt`).
+fn wire_timestamp(value: Option<&serde_json::Value>) -> Option<i64> {
+    match value? {
+        serde_json::Value::Number(number) => number.as_i64(),
+        serde_json::Value::String(text) => parse_rfc3339_millis(text),
+        _ => None,
+    }
+}
+
+/// Minimal RFC 3339 parser for the UTC `...Z` timestamps Postgres returns via
+/// `Date.toISOString()`; numeric offsets are applied.
+fn parse_rfc3339_millis(raw: &str) -> Option<i64> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || (bytes[10] != b'T' && bytes[10] != b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let parse = |from: usize, to: usize| raw.get(from..to)?.parse::<i64>().ok();
+    let year = parse(0, 4)?;
+    let month = parse(5, 7)?;
+    let day = parse(8, 10)?;
+    let hour = parse(11, 13)?;
+    let minute = parse(14, 16)?;
+    let second = parse(17, 19)?;
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    // Days since the Unix epoch (Howard Hinnant's civil calendar algorithm).
+    let (mut y, mut m) = (year, month);
+    if m <= 2 {
+        y -= 1;
+        m += 12;
+    }
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m - 3) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let mut millis = (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000;
+    let mut rest = &raw[19..];
+    if let Some(stripped) = rest.strip_prefix('.') {
+        let digits: String = stripped.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() || digits.len() > 9 {
+            return None;
+        }
+        let mut fraction = digits.clone();
+        while fraction.len() < 3 {
+            fraction.push('0');
+        }
+        millis += fraction[..3].parse::<i64>().ok()?;
+        rest = &stripped[digits.len()..];
+    }
+    if rest.is_empty() || rest == "Z" || rest == "z" {
+        return Some(millis);
+    }
+    let sign = match rest.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let offset_hours = rest.get(1..3)?.parse::<i64>().ok()?;
+    let offset_minutes = rest.get(4..6)?.parse::<i64>().ok()?;
+    if offset_hours > 23 || offset_minutes > 59 {
+        return None;
+    }
+    Some(millis - sign * (offset_hours * 3600 + offset_minutes * 60) * 1000)
+}
+
+/// Decodes the sealed `lattis-pq-v1:` envelope carried in the wire `content`
+/// field into `NoteSecurityMeta` fields (mirrors `decodeSealedNote` in
+/// `core/noteSync.ts` and `decode_sealed_note` in `lattis-cli`).
+fn decode_wire_envelope(content: &str) -> Option<NoteSecurityMeta> {
+    const PREFIX: &str = "lattis-pq-v1:";
+    let payload = content.strip_prefix(PREFIX)?;
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let cipher_payload = value.get("cipherPayload")?.as_str()?.to_string();
+    let iv_base64 = value.get("ivBase64")?.as_str()?.to_string();
+    let kem_ciphertext = value.get("kemCiphertext")?.as_str()?.to_string();
+    let kem_key_id = value.get("kemKeyId")?.as_str()?.to_string();
+    if cipher_payload.is_empty()
+        || iv_base64.is_empty()
+        || kem_ciphertext.is_empty()
+        || kem_key_id.is_empty()
+    {
+        return None;
+    }
+    Some(NoteSecurityMeta {
+        sealed: true,
+        locked: None,
+        cipher_payload: Some(cipher_payload),
+        iv_base64: Some(iv_base64),
+        kem_ciphertext: Some(kem_ciphertext),
+        kem_key_id: Some(kem_key_id),
+        content_digest: None,
+        merkle_batch_id: value
+            .get("merkleBatchId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        sealed_at: value.get("sealedAt").and_then(serde_json::Value::as_i64),
+    })
+}
+
+fn parse_wire_category(raw: Option<&str>) -> lattis_core::NoteCategory {
+    use lattis_core::NoteCategory;
+    match raw {
+        Some("Architecture") => NoteCategory::Architecture,
+        Some("Tasks") => NoteCategory::Tasks,
+        Some("Ideas") => NoteCategory::Ideas,
+        Some("Code") => NoteCategory::Code,
+        Some("Meetings") => NoteCategory::Meetings,
+        Some("Reference") => NoteCategory::Reference,
+        _ => NoteCategory::Uncategorized,
+    }
+}
+
+/// Normalizes one `GET /api/notes` wire row into the local `Note` shape
+/// (port of `parseCloudNote` in `core/noteSync.ts`): string timestamps,
+/// top-level `version` / `sealed` / `contentDigest`, the sealed
+/// `lattis-pq-v1:` envelope in `content`, `contentUnavailable`, and the
+/// locked placeholder for sealed notes (plaintext only after [`unseal_note`]).
+fn normalize_wire_note(row: &serde_json::Value, now_ms: i64) -> Result<Note, LattisError> {
+    let object = row.as_object().ok_or_else(|| LattisError::Sync {
+        reason: "Sync row is not a JSON object.".into(),
+    })?;
+    let id = object
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| LattisError::Sync {
+            reason: "Sync row is missing its id.".into(),
+        })?
+        .to_string();
+    let sealed = object
+        .get("sealed")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let content = object
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let envelope = if sealed {
+        decode_wire_envelope(content)
+    } else {
+        None
+    };
+    let legacy_unencrypted = sealed
+        && envelope.is_none()
+        && object
+            .get("legacyUnencrypted")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+    let readable = !sealed || legacy_unencrypted;
+    let version = object
+        .get("version")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|version| *version >= 1);
+
+    let title = if readable {
+        object
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    } else {
+        "Locked note".to_string()
+    };
+    let body = if readable {
+        content.to_string()
+    } else {
+        String::new()
+    };
+    let summary = if readable {
+        object
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    } else {
+        String::new()
+    };
+    let category = if readable {
+        parse_wire_category(object.get("category").and_then(serde_json::Value::as_str))
+    } else {
+        lattis_core::NoteCategory::Uncategorized
+    };
+    let tags: Vec<String> = if readable {
+        object
+            .get("tags")
+            .and_then(serde_json::Value::as_array)
+            .map(|tags| {
+                tags.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .take(12)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let ai_status = match object.get("aiStatus").and_then(serde_json::Value::as_str) {
+        Some("raw") => "raw",
+        Some("pending_review") => "pending_review",
+        _ => "organized",
+    };
+    let undecodable_sealed = sealed && envelope.is_none();
+    let security = NoteSecurityMeta {
+        sealed,
+        locked: if !readable || undecodable_sealed { Some(true) } else { None },
+        content_digest: if !sealed {
+            object
+                .get("contentDigest")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        } else {
+            None
+        },
+        ..envelope.unwrap_or_default()
+    };
+    Ok(Note {
+        id,
+        title: if undecodable_sealed { "Locked note".to_string() } else { title },
+        content: if undecodable_sealed { String::new() } else { body },
+        summary,
+        category,
+        tags,
+        pinned: object
+            .get("pinned")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        created_at: wire_timestamp(object.get("createdAt")).unwrap_or(now_ms),
+        updated_at: wire_timestamp(object.get("updatedAt")).unwrap_or(now_ms),
+        deleted_at: wire_timestamp(object.get("deletedAt")),
+        sort_rank: object.get("sortRank").and_then(serde_json::Value::as_f64),
+        sync_version: version,
+        sync_account_uid: None,
+        sync_content_incomplete: if object
+            .get("contentUnavailable")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            Some(true)
+        } else {
+            None
+        },
+        ai_status: ai_status.to_string(),
+        security,
+    })
+}
+
+fn parse_tombstone_row(row: &serde_json::Value, kind: &str) -> Option<TombstoneEntry> {
+    let object = row.as_object()?;
+    let id = object.get("id").and_then(serde_json::Value::as_str)?.to_string();
+    let deleted_at_ms =
+        wire_timestamp(object.get("deletedAt").or_else(|| object.get("updatedAt")))?;
+    Some(TombstoneEntry {
+        id,
+        deleted_at_ms,
+        kind: kind.to_string(),
+    })
+}
+
+/// Normalizes one `GET /api/notes` page for the local client: wire rows become
+/// local `Note`s (string timestamps, `version`, sealed `lattis-pq-v1:`
+/// envelopes) and the first page's `expiredTrash` / `tombstones` rows are
+/// returned as typed entries. A malformed note row fails the call with
+/// [`LattisError::Sync`] instead of being silently dropped.
+#[uniffi::export]
+pub fn normalize_sync_page(page_json: String, now_ms: i64) -> Result<SyncDownloadPage, LattisError> {
+    let page: serde_json::Value = serde_json::from_str(&page_json).map_err(|error| {
+        LattisError::Sync {
+            reason: format!("Invalid sync page JSON: {error}"),
+        }
+    })?;
+    let rows = page
+        .get("notes")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut notes = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let note = normalize_wire_note(row, now_ms).map_err(|error| LattisError::Sync {
+            reason: format!("Malformed sync note row: {error}"),
+        })?;
+        notes.push(note);
+    }
+    let expired_trash = page
+        .get("expiredTrash")
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| parse_tombstone_row(row, "expired_trash"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let tombstones = page
+        .get("tombstones")
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| parse_tombstone_row(row, "tombstone"))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(SyncDownloadPage {
+        notes_json: serde_json::to_string(&notes).map_err(|error| LattisError::Sync {
+            reason: format!("Notes serialization failed: {error}"),
+        })?,
+        expired_trash,
+        tombstones,
+        next_cursor: page
+            .get("nextCursor")
+            .and_then(serde_json::Value::as_str)
+            .filter(|cursor| !cursor.is_empty())
+            .map(str::to_string),
+    })
 }
 
 /// `true` when a tombstone recorded at `deleted_at_ms` is older than the
@@ -822,26 +1184,14 @@ pub struct SyncNote {
     pub note_json: String,
 }
 
-/// Minimal `GET /api/notes` page as a client consumes it.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct SyncPage {
-    #[serde(default)]
-    notes: Vec<serde_json::Value>,
-    #[serde(default, rename = "nextCursor")]
-    next_cursor: Option<String>,
-    #[serde(default, rename = "expiredTrash")]
-    expired_trash: Vec<serde_json::Value>,
-    #[serde(default)]
-    tombstones: Vec<serde_json::Value>,
-}
-
-/// Applies a `GET /api/notes` page to a local note list: tombstones (410 /
-/// `tombstones[]`, within 90 days) and `expiredTrash` rows are removed from
-/// the local set, newer server notes replace local ones, and the next-page
-/// cursor is returned (`None` when the last page was reached).
+/// Applies a `GET /api/notes` page to a local note list: wire rows are
+/// normalized via [`normalize_sync_page`]; active tombstones (within the
+/// 90-day window), `expiredTrash` rows and notes past the 30-day trash window
+/// are removed from the local set; newer server notes replace local ones; the
+/// next-page cursor is passed through (`None` on the last page).
 ///
-/// `local_notes_json` and the returned `remaining_notes_json` are JSON arrays
-/// of `Note` (the wire rows the server returns).
+/// `local_notes_json` is a JSON array of local `Note` objects. A malformed
+/// server row returns [`LattisError::Sync`] instead of being silently dropped.
 #[uniffi::export]
 pub fn apply_sync_download(
     local_notes_json: String,
@@ -853,52 +1203,45 @@ pub fn apply_sync_download(
             reason: format!("Invalid local notes JSON array: {error}"),
         }
     })?;
-    let page: SyncPage = serde_json::from_str(&page_json).map_err(|error| LattisError::Sync {
-        reason: format!("Invalid sync page JSON: {error}"),
+    let page = normalize_sync_page(page_json, now_ms)?;
+    let remote: Vec<Note> = serde_json::from_str(&page.notes_json).map_err(|error| LattisError::Sync {
+        reason: format!("Normalized notes failed to decode: {error}"),
     })?;
 
-    let mut removed: Vec<String> = Vec::new();
-    for row in &page.tombstones {
-        if let Ok(tombstone) = serde_json::from_value::<PageTombstone>(row.clone()) {
-            if !is_tombstone_expired(tombstone.deleted_at, now_ms) {
-                removed.push(tombstone.id);
-            }
-        }
-    }
-    for row in &page.expired_trash {
-        if let Some(id) = row.get("id").and_then(serde_json::Value::as_str) {
-            removed.push(id.to_string());
-        }
-    }
-    // Also treat `deletedAt` rows older than the 30-day trash retention as removed.
     let trash_cutoff = now_ms.saturating_sub(TRASH_RETENTION_DAYS as i64 * 86_400_000);
-    for row in &page.notes {
-        if let Some(deleted_at) = row.get("deletedAt").and_then(serde_json::Value::as_i64) {
+    let mut removed: Vec<String> = Vec::new();
+    for tombstone in &page.tombstones {
+        if !is_tombstone_expired(tombstone.deleted_at_ms, now_ms) {
+            removed.push(tombstone.id.clone());
+        }
+    }
+    for entry in &page.expired_trash {
+        removed.push(entry.id.clone());
+    }
+    for note in &remote {
+        if let Some(deleted_at) = note.deleted_at {
             if deleted_at <= trash_cutoff {
-                if let Some(id) = row.get("id").and_then(serde_json::Value::as_str) {
-                    removed.push(id.to_string());
-                }
+                removed.push(note.id.clone());
             }
         }
     }
+    removed.sort();
+    removed.dedup();
 
     let mut remaining: Vec<Note> = local
         .into_iter()
         .filter(|note| !removed.iter().any(|id| id == &note.id))
         .collect();
 
-    for row in &page.notes {
-        let Ok(remote) = serde_json::from_value::<Note>(row.clone()) else {
-            continue;
-        };
-        if let Some(deleted_at) = remote.deleted_at {
+    for note in remote {
+        if let Some(deleted_at) = note.deleted_at {
             if deleted_at <= trash_cutoff {
                 continue;
             }
         }
-        match remaining.iter_mut().find(|note| note.id == remote.id) {
-            Some(existing) => *existing = remote,
-            None => remaining.push(remote),
+        match remaining.iter_mut().find(|existing| existing.id == note.id) {
+            Some(existing) => *existing = note,
+            None => remaining.push(note),
         }
     }
 
@@ -1192,11 +1535,17 @@ mod tests {
     #[test]
     fn tombstone_registry_loads_page_and_filters_expired() {
         let registry = TombstoneRegistry::new();
-        let rows = r#"[
-            {"id":"old","deletedAt":1000},
-            {"id":"fresh","deletedAt":1700000000000}
-        ]"#;
-        registry.load_from_page(rows.into()).unwrap();
+        let page = serde_json::json!({
+            "notes": [],
+            "tombstones": [
+                {"id": "old", "deletedAt": "1970-01-01T00:00:01.000Z"},
+                {"id": "fresh", "deletedAt": "2023-11-14T22:13:20.000Z"}
+            ]
+        });
+        let normalized = normalize_sync_page(page.to_string(), 1_700_000_000_000).unwrap();
+        assert_eq!(normalized.tombstones.len(), 2);
+        assert_eq!(normalized.tombstones[1].deleted_at_ms, 1_700_000_000_000);
+        registry.load(normalized.tombstones);
         let now = 1_700_000_000_000 + 10 * 86_400_000;
         assert_eq!(registry.tombstones().len(), 2);
         assert_eq!(registry.active_count(now), 1);
@@ -1208,6 +1557,76 @@ mod tests {
     }
 
     #[test]
+    fn normalize_sync_page_converts_server_wire_rows() {
+        // Shape returned by server.ts / src/db/repository.ts: string dates,
+        // top-level version/sealed/contentDigest, sealed lattis-pq-v1: content.
+        let now = 1_700_000_000_000i64;
+        let envelope = serde_json::json!({
+            "sealed": true,
+            "cipherPayload": "AAAA",
+            "ivBase64": "BBBB",
+            "kemCiphertext": "mlkem768.fips203.CCCC",
+            "kemKeyId": "kem768_test"
+        });
+        let page = serde_json::json!({
+            "notes": [
+                {
+                    "id": "plain-1", "title": "Plain", "content": "body", "summary": "sum",
+                    "category": "Tasks", "tags": ["a"], "pinned": true,
+                    "createdAt": "2023-11-14T22:13:20.000Z", "updatedAt": "2023-11-14T22:13:20.000Z",
+                    "version": 4, "sealed": false, "contentDigest": "abc", "aiStatus": "raw"
+                },
+                {
+                    "id": "sealed-1", "title": "should not leak", "content": format!("lattis-pq-v1:{}", envelope),
+                    "summary": "", "category": "Uncategorized", "tags": [], "pinned": false,
+                    "createdAt": "2023-11-14T22:13:20.000Z", "updatedAt": "2023-11-14T22:13:20.000Z",
+                    "version": 2, "sealed": true, "contentUnavailable": false, "aiStatus": "organized"
+                }
+            ],
+            "expiredTrash": [{"id": "gone", "updatedAt": "2023-09-01T00:00:00.000Z"}],
+            "tombstones": [{"id": "tomb", "deletedAt": "2023-12-01T00:00:00.000Z"}],
+            "nextCursor": "cursor-2"
+        });
+        let normalized = normalize_sync_page(page.to_string(), now).unwrap();
+        assert_eq!(normalized.next_cursor.as_deref(), Some("cursor-2"));
+        let notes: Vec<Note> = serde_json::from_str(&normalized.notes_json).unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].id, "plain-1");
+        assert_eq!(notes[0].created_at, now);
+        assert_eq!(notes[0].sync_version, Some(4));
+        assert_eq!(notes[0].category, NoteCategory::Tasks);
+        assert_eq!(notes[0].ai_status, "raw");
+        assert_eq!(notes[0].security.content_digest.as_deref(), Some("abc"));
+
+        let sealed = &notes[1];
+        assert_eq!(sealed.id, "sealed-1");
+        assert_eq!(sealed.title, "Locked note");
+        assert_eq!(sealed.content, "");
+        assert_eq!(sealed.sync_version, Some(2));
+        assert!(sealed.security.sealed);
+        assert_eq!(sealed.security.locked, Some(true));
+        assert_eq!(sealed.security.kem_key_id.as_deref(), Some("kem768_test"));
+        assert_eq!(sealed.security.cipher_payload.as_deref(), Some("AAAA"));
+        assert_eq!(sealed.security.iv_base64.as_deref(), Some("BBBB"));
+
+        assert_eq!(normalized.expired_trash.len(), 1);
+        assert_eq!(normalized.expired_trash[0].id, "gone");
+        assert_eq!(normalized.expired_trash[0].kind, "expired_trash");
+        assert_eq!(normalized.tombstones.len(), 1);
+        assert_eq!(normalized.tombstones[0].id, "tomb");
+        assert_eq!(normalized.tombstones[0].deleted_at_ms, 1_701_388_800_000);
+    }
+
+    #[test]
+    fn normalize_sync_page_rejects_malformed_rows_instead_of_dropping_them() {
+        let page = serde_json::json!({"notes": [{"title": "no id"}]});
+        let error = normalize_sync_page(page.to_string(), 1_700_000_000_000).unwrap_err();
+        assert!(matches!(error, LattisError::Sync { .. }));
+        let not_json = normalize_sync_page("not json".into(), 0).unwrap_err();
+        assert!(matches!(not_json, LattisError::Sync { .. }));
+    }
+
+    #[test]
     fn apply_sync_download_prunes_tombstones_and_expired_trash() {
         let now = 1_700_000_000_000i64;
         let mut local = vec![
@@ -1216,12 +1635,16 @@ mod tests {
             make_note("trash", "Expired trash", "body"),
         ];
         local[2].deleted_at = Some(now - 31 * 86_400_000);
-        let remote = make_note("server", "Server note", "from cloud");
         let page = serde_json::json!({
-            "notes": [remote],
+            "notes": [{
+                "id": "server", "title": "Server note", "content": "from cloud", "summary": "",
+                "category": "Ideas", "tags": [], "pinned": false,
+                "createdAt": "2023-11-14T22:13:20.000Z", "updatedAt": "2023-11-14T22:13:20.000Z",
+                "version": 3, "sealed": false, "aiStatus": "organized"
+            }],
             "nextCursor": "cursor-2",
-            "expiredTrash": [{"id": "trash", "updatedAt": now - 31 * 86_400_000}],
-            "tombstones": [{"id": "tomb", "deletedAt": now - 86_400_000}],
+            "expiredTrash": [{"id": "trash", "updatedAt": "2023-10-01T00:00:00.000Z"}],
+            "tombstones": [{"id": "tomb", "deletedAt": "2023-12-29T00:00:00.000Z"}],
         });
         let result = apply_sync_download(note_json(&local), page.to_string(), now).unwrap();
         assert_eq!(result.next_cursor.as_deref(), Some("cursor-2"));
@@ -1230,7 +1653,8 @@ mod tests {
         let remaining: Vec<Note> = serde_json::from_str(&result.remaining_notes_json).unwrap();
         assert_eq!(remaining.len(), 2);
         assert!(remaining.iter().any(|n| n.id == "keep"));
-        assert!(remaining.iter().any(|n| n.id == "server"));
+        let server = remaining.iter().find(|n| n.id == "server").unwrap();
+        assert_eq!(server.sync_version, Some(3));
 
         let last_page = serde_json::json!({"notes": []});
         let last = apply_sync_download(result.remaining_notes_json, last_page.to_string(), now).unwrap();
@@ -1249,6 +1673,29 @@ mod tests {
         assert_eq!(conflict.server_version, 12);
         assert_eq!(conflict.conflict_copy_suffix, " (Conflict Copy)");
         assert!(conflict.server_note_json.is_some());
+    }
+
+    #[test]
+    fn import_backup_rejects_bad_salt_and_unbounded_kdf_parameters() {
+        let envelope = export_backup(
+            "long enough pass".into(),
+            String::new(),
+            note_json(&[make_note("n1", "Note", "Body")]),
+        )
+        .unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&envelope).unwrap();
+        let original_salt = value["salt"].as_str().unwrap().to_string();
+        value["salt"] = serde_json::Value::String("AAAA".into());
+        let error = import_backup("long enough pass".into(), value.to_string()).unwrap_err();
+        assert!(matches!(error, LattisError::Backup { .. }));
+        value["salt"] = serde_json::Value::String(original_salt);
+        value["kdfMemoryKiB"] = serde_json::json!(4_000_000_000u32);
+        let error = import_backup("long enough pass".into(), value.to_string()).unwrap_err();
+        assert!(matches!(error, LattisError::Backup { .. }));
+        value["kdfMemoryKiB"] = serde_json::json!(19 * 1024);
+        value["kdfIterations"] = serde_json::json!(0);
+        let error = import_backup("long enough pass".into(), value.to_string()).unwrap_err();
+        assert!(matches!(error, LattisError::Backup { .. }));
     }
 
     #[test]

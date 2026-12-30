@@ -379,9 +379,9 @@ uint32_t uniffi_lattis_uniffi_fn_method_tombstoneregistry_active_count(uint64_t 
 int8_t uniffi_lattis_uniffi_fn_method_tombstoneregistry_is_tombstoned(uint64_t ptr, RustBuffer note_id, int64_t now_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_FN_METHOD_TOMBSTONEREGISTRY_LOAD_FROM_PAGE
-#define UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_FN_METHOD_TOMBSTONEREGISTRY_LOAD_FROM_PAGE
-void uniffi_lattis_uniffi_fn_method_tombstoneregistry_load_from_page(uint64_t ptr, RustBuffer tombstones_json, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_FN_METHOD_TOMBSTONEREGISTRY_LOAD
+#define UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_FN_METHOD_TOMBSTONEREGISTRY_LOAD
+void uniffi_lattis_uniffi_fn_method_tombstoneregistry_load(uint64_t ptr, RustBuffer entries, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_FN_METHOD_TOMBSTONEREGISTRY_TOMBSTONES
@@ -455,6 +455,11 @@ RustBuffer uniffi_lattis_uniffi_fn_func_kem768_encapsulate(RustBuffer public_key
 #ifndef UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_FN_FUNC_KEY_FINGERPRINT
 #define UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_FN_FUNC_KEY_FINGERPRINT
 RustBuffer uniffi_lattis_uniffi_fn_func_key_fingerprint(RustBuffer key_pair_json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_FN_FUNC_NORMALIZE_SYNC_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_FN_FUNC_NORMALIZE_SYNC_PAGE
+RustBuffer uniffi_lattis_uniffi_fn_func_normalize_sync_page(RustBuffer page_json, int64_t now_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_FN_FUNC_NOW_MILLIS
@@ -839,6 +844,12 @@ uint16_t uniffi_lattis_uniffi_checksum_func_key_fingerprint(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_CHECKSUM_FUNC_NORMALIZE_SYNC_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_CHECKSUM_FUNC_NORMALIZE_SYNC_PAGE
+uint16_t uniffi_lattis_uniffi_checksum_func_normalize_sync_page(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_CHECKSUM_FUNC_NOW_MILLIS
 #define UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_CHECKSUM_FUNC_NOW_MILLIS
 uint16_t uniffi_lattis_uniffi_checksum_func_now_millis(void
@@ -989,9 +1000,9 @@ uint16_t uniffi_lattis_uniffi_checksum_method_tombstoneregistry_is_tombstoned(vo
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_CHECKSUM_METHOD_TOMBSTONEREGISTRY_LOAD_FROM_PAGE
-#define UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_CHECKSUM_METHOD_TOMBSTONEREGISTRY_LOAD_FROM_PAGE
-uint16_t uniffi_lattis_uniffi_checksum_method_tombstoneregistry_load_from_page(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_CHECKSUM_METHOD_TOMBSTONEREGISTRY_LOAD
+#define UNIFFI_FFIDEF_UNIFFI_LATTIS_UNIFFI_CHECKSUM_METHOD_TOMBSTONEREGISTRY_LOAD
+uint16_t uniffi_lattis_uniffi_checksum_method_tombstoneregistry_load(void
     
 );
 #endif

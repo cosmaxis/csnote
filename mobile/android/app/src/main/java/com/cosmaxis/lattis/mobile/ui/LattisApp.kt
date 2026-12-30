@@ -32,10 +32,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +48,6 @@ import com.cosmaxis.lattis.mobile.data.LattisCoreBridge
 import com.cosmaxis.lattis.mobile.data.Note
 import com.cosmaxis.lattis.mobile.vault.BiometricUnlock
 import androidx.fragment.app.FragmentActivity
-import kotlinx.coroutines.launch
 import java.util.UUID
 
 private enum class Tab(val label: String) { Notes("Notes"), SmartView("Smart View"), Vault("Vault") }
@@ -59,14 +59,27 @@ fun LattisApp() {
     val activity = context as? FragmentActivity
     val bridge = remember { LattisCoreBridge(context) }
     val unlock = remember { activity?.let { BiometricUnlock(it) } }
-    var unlocked by remember { mutableStateOf(unlock?.isUnlocked == true || unlock == null) }
+    // Fail closed: without a biometric controller (wrong host activity) the
+    // vault stays locked and shows an error instead of opening.
+    var unlocked by remember { mutableStateOf(false) }
     var unlockError by remember { mutableStateOf<String?>(null) }
     var tab by remember { mutableStateOf(Tab.Notes) }
     val notes = remember { mutableStateListOf<Note>().apply { addAll(Note.sample()) } }
     var query by remember { mutableStateOf("") }
+    var debouncedQuery by remember { mutableStateOf("") }
     var captureOpen by remember { mutableStateOf(false) }
     var fingerprint by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
+    var noteError by remember { mutableStateOf<String?>(null) }
+    var indexVersion by remember { mutableStateOf(0) }
+    // One Rust SearchEngine per note-set version, reused across keystrokes.
+    val searchIndex = remember(indexVersion) { bridge.createIndex(notes.toList()) }
+    androidx.compose.runtime.DisposableEffect(searchIndex) {
+        onDispose { searchIndex.destroy() }
+    }
+    LaunchedEffect(query) {
+        delay(200)
+        debouncedQuery = query
+    }
 
     fun refreshFingerprint() {
         fingerprint = try { bridge.keyFingerprint() } catch (error: Exception) { "" }
@@ -86,7 +99,7 @@ fun LattisApp() {
             Spacer(Modifier.height(16.dp))
             Button(onClick = {
                 if (unlock == null) {
-                    unlocked = true
+                    unlockError = "Biometric authentication is unavailable on this screen."
                 } else {
                     unlock.unlock { ok, message ->
                         unlocked = ok
@@ -100,11 +113,11 @@ fun LattisApp() {
         return
     }
 
-    val visibleNotes = remember(notes.toList(), query) {
-        val trimmed = query.trim()
+    val visibleNotes = remember(indexVersion, debouncedQuery) {
+        val trimmed = debouncedQuery.trim()
         when {
             trimmed.isEmpty() -> notes.sortedByDescending { it.updatedAt }
-            else -> bridge.search(notes.toList(), trimmed).ifEmpty {
+            else -> runCatching { bridge.searchWithIndex(searchIndex, trimmed) }.getOrNull().orEmpty().ifEmpty {
                 notes.filter { it.displayTitle.contains(trimmed, ignoreCase = true) || it.content.contains(trimmed, ignoreCase = true) }
             }
         }
@@ -155,6 +168,13 @@ fun LattisApp() {
                         placeholder = { Text("Search notes, cat:, tag:, is:pinned") },
                         singleLine = true,
                     )
+                    noteError?.let { message ->
+                        Text(
+                            message,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
@@ -166,8 +186,8 @@ fun LattisApp() {
                                 onToggleSeal = {
                                     val index = notes.indexOfFirst { it.id == note.id }
                                     if (index >= 0) {
-                                        notes[index] = try {
-                                            if (note.security.sealed) {
+                                        try {
+                                            notes[index] = if (note.security.sealed) {
                                                 val plain = bridge.unseal(note)
                                                 note.copy(
                                                     title = plain.title,
@@ -180,8 +200,10 @@ fun LattisApp() {
                                             } else {
                                                 bridge.seal(note)
                                             }
+                                            noteError = null
+                                            indexVersion += 1
                                         } catch (error: Exception) {
-                                            note
+                                            noteError = error.message ?: "Seal/unseal failed"
                                         }
                                     }
                                 },
@@ -203,6 +225,7 @@ fun LattisApp() {
                             val restored = bridge.importBackup(passphrase, envelope)
                             notes.clear()
                             notes.addAll(restored)
+                            indexVersion += 1
                             restored.size
                         },
                     )
@@ -229,6 +252,7 @@ fun LattisApp() {
                     updatedAt = now,
                 )
                 notes.add(0, note)
+                indexVersion += 1
                 captureOpen = false
             },
         )

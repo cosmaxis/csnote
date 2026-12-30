@@ -129,7 +129,8 @@ jobs:
           # simulator SDK hunts `module.modulemap` next to the header.
           cd mobile/ios/LattisMobile/Generated
           mkdir -p build/lattis_uniffiFFI
-          cp lattis_uniffiFFI.h lattis_uniffiFFI.modulemap build/lattis_uniffiFFI/module.modulemap
+          cp lattis_uniffiFFI.h build/lattis_uniffiFFI/
+          cp lattis_uniffiFFI.modulemap build/lattis_uniffiFFI/module.modulemap
           xcrun --sdk iphonesimulator swiftc -typecheck -module-name LattisUniffi \
             -I build -target arm64-apple-ios17.0-simulator LattisUniffi.swift
           echo "Swift bindings typechecked"

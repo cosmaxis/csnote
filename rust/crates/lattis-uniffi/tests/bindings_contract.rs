@@ -65,6 +65,7 @@ const EXPORTED_FUNCTIONS: &[&str] = &[
     "isTombstoneExpired",
     "classifyUploadStatus",
     "applySyncDownload",
+    "normalizeSyncPage",
     "resolveConflict",
     "nowMillis",
     "sha256Hex",
@@ -89,6 +90,8 @@ const EXPORTED_TYPES: &[&str] = &[
     "Tombstone",
     "SyncPageResult",
     "SyncNote",
+    "SyncDownloadPage",
+    "TombstoneEntry",
     "SyncUploadOutcome",
 ];
 
@@ -136,7 +139,7 @@ fn generated_swift_and_kotlin_cover_every_exported_symbol() {
     assert!(kotlin.contains("class LattisException"), "Kotlin bindings missing LattisException");
 
     // Object methods are part of the surface too.
-    for method in ["seal_note", "unseal_note", "export_backup", "import_backup", "apply_sync_download"] {
+    for method in ["seal_note", "unseal_note", "export_backup", "import_backup", "apply_sync_download", "normalize_sync_page"] {
         assert!(
             header.contains(&format!("uniffi_lattis_uniffi_fn_func_{method}")),
             "C header missing FFI symbol for {method}"

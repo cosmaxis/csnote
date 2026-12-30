@@ -2,9 +2,14 @@ package com.cosmaxis.lattis.mobile.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -61,7 +66,7 @@ fun VaultScreen(
             onClick = {
                 try {
                     envelope = onExport(passphrase)
-                    status = "Backup exported (${envelope.length} chars)"
+                    status = "Backup exported (${envelope.length} chars). Copy it to a safe place."
                     error = ""
                 } catch (e: Exception) {
                     error = e.message ?: "Backup export failed"
@@ -69,16 +74,33 @@ fun VaultScreen(
             },
             enabled = passphrase.length >= 8,
         ) { Text("Export encrypted backup") }
-        if (envelope.isNotEmpty()) {
-            Button(onClick = {
-                try {
-                    val count = onImport(passphrase, envelope)
-                    status = "Imported $count notes"
-                    error = ""
-                } catch (e: Exception) {
-                    error = e.message ?: "Backup import failed"
-                }
-            }) { Text("Import backup envelope") }
+        // The encrypted envelope is shown in an editable field so it can be
+        // copied out, stored, and pasted back on any device to restore.
+        OutlinedTextField(
+            value = envelope,
+            onValueChange = { envelope = it },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+            label = { Text("Backup envelope (export output or paste one to import)") },
+            minLines = 3,
+            maxLines = 6,
+        )
+        val clipboard = LocalClipboardManager.current
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { clipboard.setText(AnnotatedString(envelope)) }, enabled = envelope.isNotEmpty()) {
+                Text("Copy envelope")
+            }
+            Button(
+                onClick = {
+                    try {
+                        val count = onImport(passphrase, envelope.trim())
+                        status = "Imported $count notes"
+                        error = ""
+                    } catch (e: Exception) {
+                        error = e.message ?: "Backup import failed"
+                    }
+                },
+                enabled = passphrase.length >= 8 && envelope.isNotBlank(),
+            ) { Text("Import backup envelope") }
         }
         if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
         if (error.isNotEmpty()) Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)

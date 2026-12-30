@@ -785,6 +785,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_lattis_uniffi_checksum_func_key_fingerprint(
     ): Int
+    external fun uniffi_lattis_uniffi_checksum_func_normalize_sync_page(
+    ): Int
     external fun uniffi_lattis_uniffi_checksum_func_now_millis(
     ): Int
     external fun uniffi_lattis_uniffi_checksum_func_resolve_conflict(
@@ -835,7 +837,7 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_lattis_uniffi_checksum_method_tombstoneregistry_is_tombstoned(
     ): Int
-    external fun uniffi_lattis_uniffi_checksum_method_tombstoneregistry_load_from_page(
+    external fun uniffi_lattis_uniffi_checksum_method_tombstoneregistry_load(
     ): Int
     external fun uniffi_lattis_uniffi_checksum_method_tombstoneregistry_tombstones(
     ): Int
@@ -922,7 +924,7 @@ internal object UniffiLib {
     ): Int
     external fun uniffi_lattis_uniffi_fn_method_tombstoneregistry_is_tombstoned(`ptr`: Long,`noteId`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_lattis_uniffi_fn_method_tombstoneregistry_load_from_page(`ptr`: Long,`tombstonesJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_lattis_uniffi_fn_method_tombstoneregistry_load(`ptr`: Long,`entries`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_lattis_uniffi_fn_method_tombstoneregistry_tombstones(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -951,6 +953,8 @@ internal object UniffiLib {
     external fun uniffi_lattis_uniffi_fn_func_kem768_encapsulate(`publicKeyBase64`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lattis_uniffi_fn_func_key_fingerprint(`keyPairJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_lattis_uniffi_fn_func_normalize_sync_page(`pageJson`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lattis_uniffi_fn_func_now_millis(uniffi_out_err: Pointer, 
     ): Long
@@ -2390,9 +2394,10 @@ public interface TombstoneRegistryInterface {
     
     /**
      * Replaces the registry with the tombstones from the first sync page
-     * (`tombstones_json`: JSON array of `{"id", "deletedAt"}` rows).
+     * (`normalize_sync_page` returns the typed `TombstoneEntry` list; entries
+     * with `kind == "expired_trash"` are ignored).
      */
-    fun `loadFromPage`(`tombstonesJson`: kotlin.String)
+    fun `load`(`entries`: List<TombstoneEntry>)
     
     /**
      * All tombstones, including expired ones (the server purges them).
@@ -2559,16 +2564,16 @@ open class TombstoneRegistry: Disposable, AutoCloseable, TombstoneRegistryInterf
     
     /**
      * Replaces the registry with the tombstones from the first sync page
-     * (`tombstones_json`: JSON array of `{"id", "deletedAt"}` rows).
-     */
-    @Throws(LattisException::class)override fun `loadFromPage`(`tombstonesJson`: kotlin.String)
+     * (`normalize_sync_page` returns the typed `TombstoneEntry` list; entries
+     * with `kind == "expired_trash"` are ignored).
+     */override fun `load`(`entries`: List<TombstoneEntry>)
         = 
     callWithHandle {
-    uniffiRustCallWithError(LattisException) { _status ->
-    UniffiLib.uniffi_lattis_uniffi_fn_method_tombstoneregistry_load_from_page(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_lattis_uniffi_fn_method_tombstoneregistry_load(
         it,
         
-        FfiConverterString.lower(`tombstonesJson`),_status)
+        FfiConverterSequenceTypeTombstoneEntry.lower(`entries`),_status)
 }
     }
     
@@ -2891,6 +2896,69 @@ public object FfiConverterTypeSyncConflict: FfiConverterRustBuffer<SyncConflict>
 
 
 /**
+ * A downloaded `GET /api/notes` page after wire-to-local normalization.
+ */
+data class SyncDownloadPage (
+    /**
+     * Normalized notes from this page (`Note` JSON array in the local shape).
+     */
+    var `notesJson`: kotlin.String
+    , 
+    /**
+     * `expiredTrash` entries from the first page (empty on later pages).
+     */
+    var `expiredTrash`: List<TombstoneEntry>
+    , 
+    /**
+     * `tombstones` entries from the first page (empty on later pages).
+     */
+    var `tombstones`: List<TombstoneEntry>
+    , 
+    /**
+     * Cursor for the next page, `None` on the last page.
+     */
+    var `nextCursor`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSyncDownloadPage: FfiConverterRustBuffer<SyncDownloadPage> {
+    override fun read(buf: ByteBuffer): SyncDownloadPage {
+        return SyncDownloadPage(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeTombstoneEntry.read(buf),
+            FfiConverterSequenceTypeTombstoneEntry.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SyncDownloadPage) = (
+            FfiConverterString.allocationSize(value.`notesJson`) +
+            FfiConverterSequenceTypeTombstoneEntry.allocationSize(value.`expiredTrash`) +
+            FfiConverterSequenceTypeTombstoneEntry.allocationSize(value.`tombstones`) +
+            FfiConverterOptionalString.allocationSize(value.`nextCursor`)
+    )
+
+    override fun write(value: SyncDownloadPage, buf: ByteBuffer) {
+            FfiConverterString.write(value.`notesJson`, buf)
+            FfiConverterSequenceTypeTombstoneEntry.write(value.`expiredTrash`, buf)
+            FfiConverterSequenceTypeTombstoneEntry.write(value.`tombstones`, buf)
+            FfiConverterOptionalString.write(value.`nextCursor`, buf)
+    }
+}
+
+
+
+/**
  * A synced note as returned by `GET /api/notes` (sync v2 wire shape).
  */
 data class SyncNote (
@@ -3078,6 +3146,56 @@ public object FfiConverterTypeTombstone: FfiConverterRustBuffer<Tombstone> {
     override fun write(value: Tombstone, buf: ByteBuffer) {
             FfiConverterString.write(value.`noteId`, buf)
             FfiConverterLong.write(value.`deletedAt`, buf)
+    }
+}
+
+
+
+/**
+ * Normalized tombstone from `GET /api/notes` (`tombstones[]` or `expiredTrash[]`).
+ */
+data class TombstoneEntry (
+    var `id`: kotlin.String
+    , 
+    var `deletedAtMs`: kotlin.Long
+    , 
+    /**
+     * `"tombstone"` for permanent deletes, `"expired_trash"` for trash rows
+     * past the 30-day window.
+     */
+    var `kind`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTombstoneEntry: FfiConverterRustBuffer<TombstoneEntry> {
+    override fun read(buf: ByteBuffer): TombstoneEntry {
+        return TombstoneEntry(
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TombstoneEntry) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterLong.allocationSize(value.`deletedAtMs`) +
+            FfiConverterString.allocationSize(value.`kind`)
+    )
+
+    override fun write(value: TombstoneEntry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterLong.write(value.`deletedAtMs`, buf)
+            FfiConverterString.write(value.`kind`, buf)
     }
 }
 
@@ -3410,14 +3528,43 @@ public object FfiConverterSequenceTypeTombstone: FfiConverterRustBuffer<List<Tom
         }
     }
 }
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeTombstoneEntry: FfiConverterRustBuffer<List<TombstoneEntry>> {
+    override fun read(buf: ByteBuffer): List<TombstoneEntry> {
+        val len = buf.getInt()
+        return List<TombstoneEntry>(len) {
+            FfiConverterTypeTombstoneEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<TombstoneEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeTombstoneEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<TombstoneEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeTombstoneEntry.write(it, buf)
+        }
+    }
+}
         /**
-         * Applies a `GET /api/notes` page to a local note list: tombstones (410 /
-         * `tombstones[]`, within 90 days) and `expiredTrash` rows are removed from
-         * the local set, newer server notes replace local ones, and the next-page
-         * cursor is returned (`None` when the last page was reached).
+         * Applies a `GET /api/notes` page to a local note list: wire rows are
+         * normalized via [`normalize_sync_page`]; active tombstones (within the
+         * 90-day window), `expiredTrash` rows and notes past the 30-day trash window
+         * are removed from the local set; newer server notes replace local ones; the
+         * next-page cursor is passed through (`None` on the last page).
          *
-         * `local_notes_json` and the returned `remaining_notes_json` are JSON arrays
-         * of `Note` (the wire rows the server returns).
+         * `local_notes_json` is a JSON array of local `Note` objects. A malformed
+         * server row returns [`LattisError::Sync`] instead of being silently dropped.
          */
     @Throws(LattisException::class) fun `applySyncDownload`(`localNotesJson`: kotlin.String, `pageJson`: kotlin.String, `nowMs`: kotlin.Long): SyncPageResult {
             return FfiConverterTypeSyncPageResult.lift(
@@ -3620,6 +3767,26 @@ public object FfiConverterSequenceTypeTombstone: FfiConverterRustBuffer<List<Tom
     
         
         FfiConverterString.lower(`keyPairJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Normalizes one `GET /api/notes` page for the local client: wire rows become
+         * local `Note`s (string timestamps, `version`, sealed `lattis-pq-v1:`
+         * envelopes) and the first page's `expiredTrash` / `tombstones` rows are
+         * returned as typed entries. A malformed note row fails the call with
+         * [`LattisError::Sync`] instead of being silently dropped.
+         */
+    @Throws(LattisException::class) fun `normalizeSyncPage`(`pageJson`: kotlin.String, `nowMs`: kotlin.Long): SyncDownloadPage {
+            return FfiConverterTypeSyncDownloadPage.lift(
+    uniffiRustCallWithError(LattisException) { _status ->
+    UniffiLib.uniffi_lattis_uniffi_fn_func_normalize_sync_page(
+    
+        
+        FfiConverterString.lower(`pageJson`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     )
     }

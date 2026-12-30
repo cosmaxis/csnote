@@ -13,7 +13,7 @@ struct SmartViewScreen: View {
                     if openTasks.isEmpty {
                         Text("Nothing open. Capture a task with - [ ] in Quick Capture.").foregroundStyle(.secondary)
                     }
-                    ForEach(openTasks, id: \.noteId) { task in
+                    ForEach(openTasks, id: \.id) { task in
                         HStack {
                             Image(systemName: "circle")
                             Text(task.text)
@@ -54,10 +54,20 @@ struct SmartViewScreen: View {
         }
     }
 
-    private var openTasks: [(noteId: String, text: String)] {
-        store.notes.flatMap { note -> [(String, String)] in
-            SmartViewDocument.parse(note.content).blocks.compactMap { block in
-                if case .task(let text, let done) = block, !done { return (note.id, text) }
+    /// Open tasks with a per-task identity (note id + block index) so
+    /// multiple tasks in one note stay distinct in the ForEach.
+    private struct OpenTask: Identifiable {
+        let id: String
+        let noteId: String
+        let text: String
+    }
+
+    private var openTasks: [OpenTask] {
+        store.notes.flatMap { note -> [OpenTask] in
+            SmartViewDocument.parse(note.content).blocks.enumerated().compactMap { index, block in
+                if case .task(let text, let done) = block, !done {
+                    return OpenTask(id: "\(note.id)#\(index)", noteId: note.id, text: text)
+                }
                 return nil
             }
         }
