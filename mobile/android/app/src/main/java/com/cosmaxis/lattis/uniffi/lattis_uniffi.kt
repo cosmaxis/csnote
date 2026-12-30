@@ -3164,6 +3164,14 @@ data class TombstoneEntry (
      * past the 30-day window.
      */
     var `kind`: kotlin.String
+    , 
+    /**
+     * For `expired_trash`: the server revision time (`updatedAt`) of the
+     * trashed row. A local copy updated after this instant is a newer restore
+     * or edit and must be kept (mirrors `removeExpiredCloudNotes` in
+     * `core/noteSync.ts`). `None` for tombstones.
+     */
+    var `revisesAtMs`: kotlin.Long?
     
 ){
     
@@ -3183,19 +3191,22 @@ public object FfiConverterTypeTombstoneEntry: FfiConverterRustBuffer<TombstoneEn
             FfiConverterString.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalLong.read(buf),
         )
     }
 
     override fun allocationSize(value: TombstoneEntry) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterLong.allocationSize(value.`deletedAtMs`) +
-            FfiConverterString.allocationSize(value.`kind`)
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterOptionalLong.allocationSize(value.`revisesAtMs`)
     )
 
     override fun write(value: TombstoneEntry, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterLong.write(value.`deletedAtMs`, buf)
             FfiConverterString.write(value.`kind`, buf)
+            FfiConverterOptionalLong.write(value.`revisesAtMs`, buf)
     }
 }
 

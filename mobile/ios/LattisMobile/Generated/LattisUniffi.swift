@@ -2083,6 +2083,13 @@ public struct TombstoneEntry: Equatable, Hashable {
      * past the 30-day window.
      */
     public var kind: String
+    /**
+     * For `expired_trash`: the server revision time (`updatedAt`) of the
+     * trashed row. A local copy updated after this instant is a newer restore
+     * or edit and must be kept (mirrors `removeExpiredCloudNotes` in
+     * `core/noteSync.ts`). `None` for tombstones.
+     */
+    public var revisesAtMs: Int64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -2090,10 +2097,17 @@ public struct TombstoneEntry: Equatable, Hashable {
         /**
          * `"tombstone"` for permanent deletes, `"expired_trash"` for trash rows
          * past the 30-day window.
-         */kind: String) {
+         */kind: String, 
+        /**
+         * For `expired_trash`: the server revision time (`updatedAt`) of the
+         * trashed row. A local copy updated after this instant is a newer restore
+         * or edit and must be kept (mirrors `removeExpiredCloudNotes` in
+         * `core/noteSync.ts`). `None` for tombstones.
+         */revisesAtMs: Int64?) {
         self.id = id
         self.deletedAtMs = deletedAtMs
         self.kind = kind
+        self.revisesAtMs = revisesAtMs
     }
 
     
@@ -2114,7 +2128,8 @@ public struct FfiConverterTypeTombstoneEntry: FfiConverterRustBuffer {
             try TombstoneEntry(
                 id: FfiConverterString.read(from: &buf), 
                 deletedAtMs: FfiConverterInt64.read(from: &buf), 
-                kind: FfiConverterString.read(from: &buf)
+                kind: FfiConverterString.read(from: &buf), 
+                revisesAtMs: FfiConverterOptionInt64.read(from: &buf)
         )
     }
 
@@ -2122,6 +2137,7 @@ public struct FfiConverterTypeTombstoneEntry: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterInt64.write(value.deletedAtMs, into: &buf)
         FfiConverterString.write(value.kind, into: &buf)
+        FfiConverterOptionInt64.write(value.revisesAtMs, into: &buf)
     }
 }
 

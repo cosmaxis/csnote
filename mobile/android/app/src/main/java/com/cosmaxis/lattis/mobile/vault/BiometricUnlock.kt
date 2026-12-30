@@ -1,5 +1,6 @@
 package com.cosmaxis.lattis.mobile.vault
 
+import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -13,11 +14,23 @@ class BiometricUnlock(private val activity: FragmentActivity) {
     var isUnlocked: Boolean = false
         private set
 
+    /**
+     * BIOMETRIC_STRONG | DEVICE_CREDENTIAL is only supported from Android 11
+     * (API 30); Android 9-10 (API 28-29) reject it in PromptInfo.Builder.build().
+     * On API 28-29 fall back to BIOMETRIC_WEAK, which BiometricPrompt supports
+     * together with the framework device-credential fallback.
+     */
+    private fun supportedAuthenticators(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK
+        }
+
     fun availabilityLabel(): String {
         val manager = BiometricManager.from(activity)
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        return when (manager.canAuthenticate(authenticators)) {
+        return when (manager.canAuthenticate(supportedAuthenticators())) {
             BiometricManager.BIOMETRIC_SUCCESS -> "biometrics"
             else -> "device credential"
         }
@@ -43,14 +56,16 @@ class BiometricUnlock(private val activity: FragmentActivity) {
                 }
             }
         )
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock Lattis")
-            .setSubtitle("Authenticate to open your post-quantum vault")
-            .setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            )
-            .build()
+        val info = try {
+            BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock Lattis")
+                .setSubtitle("Authenticate to open your post-quantum vault")
+                .setAllowedAuthenticators(supportedAuthenticators())
+                .build()
+        } catch (error: IllegalArgumentException) {
+            onResult(false, "Biometric authentication is unavailable on this device.")
+            return
+        }
         prompt.authenticate(info)
     }
 

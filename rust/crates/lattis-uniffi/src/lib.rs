@@ -787,6 +787,11 @@ pub struct TombstoneEntry {
     /// `"tombstone"` for permanent deletes, `"expired_trash"` for trash rows
     /// past the 30-day window.
     pub kind: String,
+    /// For `expired_trash`: the server revision time (`updatedAt`) of the
+    /// trashed row. A local copy updated after this instant is a newer restore
+    /// or edit and must be kept (mirrors `removeExpiredCloudNotes` in
+    /// `core/noteSync.ts`). `None` for tombstones.
+    pub revises_at_ms: Option<i64>,
 }
 
 /// A downloaded `GET /api/notes` page after wire-to-local normalization.
@@ -1074,6 +1079,11 @@ fn parse_tombstone_row(row: &serde_json::Value, kind: &str) -> Option<TombstoneE
         id,
         deleted_at_ms,
         kind: kind.to_string(),
+        revises_at_ms: if kind == "expired_trash" {
+            wire_timestamp(object.get("updatedAt")).or(Some(deleted_at_ms))
+        } else {
+            None
+        },
     })
 }
 
@@ -1209,30 +1219,65 @@ pub fn apply_sync_download(
     })?;
 
     let trash_cutoff = now_ms.saturating_sub(TRASH_RETENTION_DAYS as i64 * 86_400_000);
+    let mut remaining: Vec<Note> = local;
+
+    // Active tombstones are authoritative regardless of clock skew: the server
+    // rejects writes to tombstoned ids with 410 Gone until the 90-day window
+    // ends (mirrors `removeTombstonedNotes` in `core/noteSync.ts`).
     let mut removed: Vec<String> = Vec::new();
     for tombstone in &page.tombstones {
-        if !is_tombstone_expired(tombstone.deleted_at_ms, now_ms) {
+        if is_tombstone_expired(tombstone.deleted_at_ms, now_ms) {
+            continue;
+        }
+        let before = remaining.len();
+        remaining.retain(|note| note.id != tombstone.id);
+        if remaining.len() != before {
             removed.push(tombstone.id.clone());
         }
     }
+
+    // Expired trash: only drop the local copy when it was not updated after the
+    // server revision that was trashed (a newer local restore/edit survives).
+    let mut expired_cutoff: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
     for entry in &page.expired_trash {
-        removed.push(entry.id.clone());
+        let revision = entry.revises_at_ms.unwrap_or(entry.deleted_at_ms);
+        expired_cutoff
+            .entry(entry.id.as_str())
+            .and_modify(|current| *current = (*current).max(revision))
+            .or_insert(revision);
     }
     for note in &remote {
         if let Some(deleted_at) = note.deleted_at {
             if deleted_at <= trash_cutoff {
-                removed.push(note.id.clone());
+                let revision = expired_cutoff.entry(note.id.as_str()).or_insert(deleted_at);
+                *revision = (*revision).max(note.updated_at);
             }
         }
     }
-    removed.sort();
-    removed.dedup();
+    expired_cutoff.retain(|_, revision| *revision >= 0);
+    if !expired_cutoff.is_empty() {
+        let before = remaining.len();
+        remaining.retain(|note| match expired_cutoff.get(note.id.as_str()) {
+            // Keep locally if it is newer than the server revision that expired.
+            Some(server_revision) => note.updated_at > *server_revision,
+            None => true,
+        });
+        if remaining.len() != before {
+            let kept: std::collections::HashSet<&str> =
+                remaining.iter().map(|note| note.id.as_str()).collect();
+            for id in expired_cutoff.keys() {
+                if !kept.contains(id) && !removed.iter().any(|removed_id| removed_id == id) {
+                    removed.push((*id).to_string());
+                }
+            }
+        }
+    }
 
-    let mut remaining: Vec<Note> = local
-        .into_iter()
-        .filter(|note| !removed.iter().any(|id| id == &note.id))
-        .collect();
-
+    // Merge downloaded notes: a delayed older revision never rolls back a newer
+    // local copy; equal versions merge only when they recover a locked
+    // placeholder or a truncated body (mirrors `should_replace_local` /
+    // `merge_remote_note` in `lattis-cli` and `mergeRemoteNoteIdempotent` in
+    // `core/noteSync.ts`).
     for note in remote {
         if let Some(deleted_at) = note.deleted_at {
             if deleted_at <= trash_cutoff {
@@ -1240,7 +1285,11 @@ pub fn apply_sync_download(
             }
         }
         match remaining.iter_mut().find(|existing| existing.id == note.id) {
-            Some(existing) => *existing = note,
+            Some(existing) => {
+                if should_replace_local(existing, &note) {
+                    *existing = merge_remote_note(existing, note);
+                }
+            }
             None => remaining.push(note),
         }
     }
@@ -1254,6 +1303,69 @@ pub fn apply_sync_download(
         removed_ids: removed,
         next_cursor: page.next_cursor,
     })
+}
+
+/// `true` when the downloaded `remote` note may replace the `local` copy:
+/// same note lineage, a higher sync version wins regardless of clock skew, an
+/// equal version only when it recovers a locked placeholder or truncated body,
+/// and without versions only when the server copy is at least as new.
+fn should_replace_local(local: &Note, remote: &Note) -> bool {
+    let same_lineage = match (&local.sync_account_uid, &remote.sync_account_uid) {
+        (Some(local_uid), Some(remote_uid)) => local_uid == remote_uid,
+        _ => true,
+    };
+    if let (Some(local_version), Some(remote_version)) = (local.sync_version, remote.sync_version) {
+        if same_lineage {
+            if remote_version < local_version {
+                return false;
+            }
+            if remote_version == local_version {
+                let recovers_locked =
+                    local.security.locked == Some(true) && remote.security.locked != Some(true);
+                let recovers_incomplete = local.sync_content_incomplete == Some(true)
+                    && remote.sync_content_incomplete != Some(true);
+                return recovers_locked || recovers_incomplete;
+            }
+            return true;
+        }
+    }
+    remote.updated_at > local.updated_at
+}
+
+/// Merges a replacing `remote` note into the `local` copy, keeping the
+/// local plaintext when the server row is a locked placeholder for the same
+/// sealed envelope or a truncated (`contentUnavailable`) body.
+fn merge_remote_note(local: &Note, remote: Note) -> Note {
+    let same_envelope = local.security.cipher_payload.is_some()
+        && (remote.security.cipher_payload.is_none()
+            || (local.security.cipher_payload == remote.security.cipher_payload
+                && local.security.iv_base64 == remote.security.iv_base64
+                && local.security.kem_ciphertext == remote.security.kem_ciphertext));
+    let keep_sealed_content = remote.security.locked == Some(true)
+        && local.security.locked != Some(true)
+        && local.security.sealed
+        && same_envelope;
+    let keep_plaintext_body = remote.sync_content_incomplete == Some(true)
+        && local.sync_content_incomplete != Some(true)
+        && local.security.locked != Some(true);
+    if keep_sealed_content || keep_plaintext_body {
+        let remote_body_unavailable = (keep_sealed_content
+            && remote.security.cipher_payload.is_none())
+            || keep_plaintext_body;
+        let mut merged = remote;
+        merged.title = local.title.clone();
+        merged.content = local.content.clone();
+        merged.summary = local.summary.clone();
+        merged.category = local.category;
+        merged.tags = local.tags.clone();
+        merged.security = local.security.clone();
+        if remote_body_unavailable {
+            merged.sync_version = local.sync_version;
+            merged.sync_account_uid = local.sync_account_uid.clone();
+        }
+        return merged;
+    }
+    remote
 }
 
 /// Result of [`apply_sync_download`].
@@ -1612,9 +1724,71 @@ mod tests {
         assert_eq!(normalized.expired_trash.len(), 1);
         assert_eq!(normalized.expired_trash[0].id, "gone");
         assert_eq!(normalized.expired_trash[0].kind, "expired_trash");
+        assert!(normalized.expired_trash[0].revises_at_ms.is_some());
         assert_eq!(normalized.tombstones.len(), 1);
         assert_eq!(normalized.tombstones[0].id, "tomb");
         assert_eq!(normalized.tombstones[0].deleted_at_ms, 1_701_388_800_000);
+        assert!(normalized.tombstones[0].revises_at_ms.is_none());
+    }
+
+    #[test]
+    fn apply_sync_download_never_rolls_back_a_newer_local_revision() {
+        let now = 1_700_000_000_000i64;
+        let mut local = make_note("n1", "Local newer", "edited locally");
+        local.sync_version = Some(5);
+        local.updated_at = now;
+        let page = serde_json::json!({
+            "notes": [{
+                "id": "n1", "title": "Old server", "content": "stale", "summary": "",
+                "category": "Uncategorized", "tags": [], "pinned": false,
+                "createdAt": "2023-11-14T22:13:20.000Z", "updatedAt": "2023-11-14T22:13:20.000Z",
+                "version": 4, "sealed": false, "aiStatus": "organized"
+            }]
+        });
+        let result = apply_sync_download(note_json(&[local.clone()]), page.to_string(), now).unwrap();
+        let remaining: Vec<Note> = serde_json::from_str(&result.remaining_notes_json).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].title, "Local newer");
+        assert_eq!(remaining[0].sync_version, Some(5));
+
+        // A higher server version does replace the local copy.
+        let newer_page = serde_json::json!({
+            "notes": [{
+                "id": "n1", "title": "Server v6", "content": "fresh", "summary": "",
+                "category": "Uncategorized", "tags": [], "pinned": false,
+                "createdAt": "2023-11-14T22:13:20.000Z", "updatedAt": "2023-11-14T22:13:20.000Z",
+                "version": 6, "sealed": false, "aiStatus": "organized"
+            }]
+        });
+        let replaced = apply_sync_download(note_json(&[local]), newer_page.to_string(), now).unwrap();
+        let replaced_notes: Vec<Note> = serde_json::from_str(&replaced.remaining_notes_json).unwrap();
+        assert_eq!(replaced_notes[0].title, "Server v6");
+        assert_eq!(replaced_notes[0].sync_version, Some(6));
+    }
+
+    #[test]
+    fn apply_sync_download_keeps_newer_local_restore_over_expired_trash() {
+        let now = 1_700_000_000_000i64;
+        let server_revision = parse_rfc3339_millis("2023-10-01T00:00:00.000Z").unwrap();
+        // Local copy restored/edited after the server trashed it -> keep.
+        let mut restored = make_note("restored", "Restored", "new edit");
+        restored.updated_at = server_revision + 86_400_000;
+        // Local copy untouched since before the server trashed it -> drop.
+        let mut stale = make_note("stale", "Old", "old");
+        stale.updated_at = server_revision - 86_400_000;
+        let page = serde_json::json!({
+            "notes": [],
+            "expiredTrash": [
+                {"id": "restored", "updatedAt": "2023-10-01T00:00:00.000Z"},
+                {"id": "stale", "updatedAt": "2023-10-01T00:00:00.000Z"}
+            ]
+        });
+        let result = apply_sync_download(note_json(&[restored, stale]), page.to_string(), now).unwrap();
+        let remaining: Vec<Note> = serde_json::from_str(&result.remaining_notes_json).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "restored");
+        assert!(result.removed_ids.contains(&"stale".to_string()));
+        assert!(!result.removed_ids.contains(&"restored".to_string()));
     }
 
     #[test]
@@ -1629,12 +1803,14 @@ mod tests {
     #[test]
     fn apply_sync_download_prunes_tombstones_and_expired_trash() {
         let now = 1_700_000_000_000i64;
+        let old_revision = parse_rfc3339_millis("2023-10-01T00:00:00.000Z").unwrap();
         let mut local = vec![
             make_note("keep", "Keep", "body"),
             make_note("tomb", "Deleted elsewhere", "body"),
             make_note("trash", "Expired trash", "body"),
         ];
         local[2].deleted_at = Some(now - 31 * 86_400_000);
+        local[2].updated_at = old_revision - 86_400_000;
         let page = serde_json::json!({
             "notes": [{
                 "id": "server", "title": "Server note", "content": "from cloud", "summary": "",
