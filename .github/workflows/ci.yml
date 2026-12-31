@@ -105,8 +105,8 @@ jobs:
             -cp /tmp/jna.jar -d /tmp/lattis-uniffi-bindings.jar
           echo "Kotlin bindings compiled"
 
-  mobile-ios-typecheck:
-    name: Swift Typecheck of the generated UniFFI bindings (macOS)
+  mobile-ios-typecheck-github:
+    name: Swift Typecheck of the generated UniFFI bindings (macOS) (GitHub)
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -144,3 +144,82 @@ jobs:
           xcrun --sdk iphonesimulator swiftc -parse -target arm64-apple-ios17.0-simulator \
             $(find . -name '*.swift' -not -path './Generated/*')
           echo "SwiftUI shell parsed"
+
+  # RelayRunner fallback (CX-88): router `public-macos` is created Avrea-only
+  # until a live Blacksmith macOS job succeeds; do not rely on Blacksmith here.
+  # Pinned to the full commit SHA of relayrunner/actions (tag v1).
+
+  relay-mobile-ios-typecheck:
+    name: relay Swift Typecheck of the generated UniFFI bindings (macOS)
+    needs: mobile-ios-typecheck-github
+    if: ${{ !cancelled() && (needs.mobile-ios-typecheck-github.result == 'cancelled' || needs.mobile-ios-typecheck-github.result == 'abandoned') }}
+    uses: relayrunner/actions/.github/workflows/relay.yml@7b67179434ccf65574f051237122c7b8b90fd4c7 # v1
+    with:
+      os: macos
+      arch: arm64
+      router: public-macos
+
+  mobile-ios-typecheck-relay:
+    name: Swift Typecheck of the generated UniFFI bindings (macOS) (RelayRunner)
+    needs: [mobile-ios-typecheck-github, relay-mobile-ios-typecheck]
+    if: ${{ !cancelled() && (needs.mobile-ios-typecheck-github.result == 'cancelled' || needs.mobile-ios-typecheck-github.result == 'abandoned') }}
+    runs-on: ${{ needs.relay-mobile-ios-typecheck.outputs.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Check the committed Swift bindings match the Rust sources
+        run: |
+          rust/crates/lattis-uniffi/scripts/generate-bindings.sh "$RUNNER_TEMP/uniffi-out"
+          diff -q "$RUNNER_TEMP/uniffi-out/LattisUniffi.swift" mobile/ios/LattisMobile/Generated/LattisUniffi.swift
+
+      - name: swiftc -typecheck the generated Swift bindings
+        run: |
+          # The C header module is exposed to Swift as a Clang module; the
+          # simulator SDK hunts `module.modulemap` next to the header.
+          cd mobile/ios/LattisMobile/Generated
+          mkdir -p build/lattis_uniffiFFI
+          cp lattis_uniffiFFI.h build/lattis_uniffiFFI/
+          cp lattis_uniffiFFI.modulemap build/lattis_uniffiFFI/module.modulemap
+          xcrun --sdk iphonesimulator swiftc -typecheck -module-name LattisUniffi \
+            -I build -target arm64-apple-ios17.0-simulator LattisUniffi.swift
+          echo "Swift bindings typechecked"
+
+      - name: Parse-check the SwiftUI app shell sources
+        run: |
+          # The shell compiles against SwiftUI/UIKit/LAContext on Xcode; on CI
+          # we verify every shell source parses (the full compile gate needs
+          # the LattisFFI XCFramework from a macOS Rust build).
+          cd mobile/ios/LattisMobile
+          xcrun --sdk iphonesimulator swiftc -parse -target arm64-apple-ios17.0-simulator \
+            $(find . -name '*.swift' -not -path './Generated/*')
+          echo "SwiftUI shell parsed"
+
+  # Required check: passes only on real work (see CX-88).
+  mobile-ios-typecheck:
+    name: Swift Typecheck of the generated UniFFI bindings (macOS)
+    needs: [mobile-ios-typecheck-github, mobile-ios-typecheck-relay]
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: verify the macOS Swift typecheck ran and succeeded
+        env:
+          HOSTED: ${{ needs.mobile-ios-typecheck-github.result }}
+          FALLBACK: ${{ needs.mobile-ios-typecheck-relay.result }}
+        run: |
+          set -euo pipefail
+          echo "hosted=$HOSTED fallback=$FALLBACK"
+          case "$HOSTED" in
+            success) exit 0 ;;
+            # GitHub reports 'abandoned' when a hosted runner was never acquired (macOS capacity),
+            # and 'cancelled' for an explicit cancel. Both must be covered by a successful fallback.
+            cancelled|abandoned) [ "$FALLBACK" = "success" ] || { echo "::error::hosted job was $HOSTED and its RelayRunner fallback did not succeed"; exit 1; } ;;
+            *) echo "::error::hosted job did not succeed ($HOSTED)"; exit 1 ;;
+          esac
