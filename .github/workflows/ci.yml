@@ -145,11 +145,15 @@ jobs:
             $(find . -name '*.swift' -not -path './Generated/*')
           echo "SwiftUI shell parsed"
 
+  # RelayRunner fallback (CX-88): router `public-macos` is created Avrea-only
+  # until a live Blacksmith macOS job succeeds; do not rely on Blacksmith here.
+  # Pinned to the full commit SHA of relayrunner/actions (tag v1).
+
   relay-mobile-ios-typecheck:
     name: relay Swift Typecheck of the generated UniFFI bindings (macOS)
     needs: mobile-ios-typecheck-github
     if: ${{ !cancelled() && needs.mobile-ios-typecheck-github.result == 'cancelled' }}
-    uses: relayrunner/actions/.github/workflows/relay.yml@v1
+    uses: relayrunner/actions/.github/workflows/relay.yml@7b67179434ccf65574f051237122c7b8b90fd4c7 # v1
     with:
       os: macos
       arch: arm64
