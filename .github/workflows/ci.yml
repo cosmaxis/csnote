@@ -5,15 +5,52 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Queue entries are independent merge groups; never cancel a queue run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}', github.event.merge_group.head_ref) || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Changed paths (PR feedback only)
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      mobile: ${{ steps.full.outputs.mobile || steps.paths.outputs.mobile }}
+    steps:
+      - name: Check out pull request files
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Detect mobile-related changes on pull requests
+        id: paths
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha }}
+          AFTER: ${{ github.event.pull_request.head.sha }}
+        run: |
+          files=$(mktemp)
+          trap 'rm -f "$files"' EXIT
+          changed=$(git diff --name-only "${BEFORE}...${AFTER}") || exit 1
+          printf '%s\n' "$changed" > "$files"
+          if grep -Eq '^(rust/|mobile/|\.github/workflows/ci\.yml$|(^|/)(Cargo\.toml|Cargo\.lock|package\.json|package-lock\.json))' "$files" || grep -Eq '\.(swift|kt)$' "$files"; then
+            echo "mobile=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "mobile=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set full suite for non-PR runs
+        id: full
+        if: ${{ github.event_name != 'pull_request' }}
+        run: echo "mobile=true" >> "$GITHUB_OUTPUT"
+
   verify:
     name: Typecheck, Tests & Production Build
     runs-on: ubuntu-24.04-arm
@@ -107,6 +144,8 @@ jobs:
 
   mobile-ios-typecheck:
     name: Swift Typecheck of the generated UniFFI bindings (macOS)
+    needs: changes
+    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.mobile == 'true' }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
