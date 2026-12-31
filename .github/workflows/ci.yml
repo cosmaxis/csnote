@@ -8,9 +8,9 @@ on:
   merge_group:
 
 concurrency:
-  # Superseded PR/main runs cancel; separate merge-queue commits must not cancel each other.
-  group: ${{ github.workflow }}-${{ github.event_name == 'merge_group' && github.sha || github.ref }}
-  cancel-in-progress: true
+  # Queue entries are independent merge groups; never cancel a queue run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}', github.event.merge_group.head_ref) || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 permissions:
   contents: read
@@ -20,10 +20,10 @@ jobs:
     name: Changed paths (PR feedback only)
     runs-on: ubuntu-24.04-arm
     outputs:
-      mobile: ${{ steps.paths.outputs.mobile }}
+      mobile: ${{ steps.full.outputs.mobile || steps.paths.outputs.mobile }}
     steps:
       - name: Check out pull request files
-        if: github.event_name == 'pull_request'
+        if: ${{ github.event_name == 'pull_request' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -31,23 +31,25 @@ jobs:
 
       - name: Detect mobile-related changes on pull requests
         id: paths
+        if: ${{ github.event_name == 'pull_request' }}
         env:
           BEFORE: ${{ github.event.pull_request.base.sha }}
           AFTER: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "mobile=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           files=$(mktemp)
           trap 'rm -f "$files"' EXIT
           changed=$(git diff --name-only "${BEFORE}...${AFTER}") || exit 1
           printf '%s\n' "$changed" > "$files"
-          if grep -Eq '^(rust/|mobile/|\.github/workflows/ci\.yml$|(^|/)(Cargo\.toml|Cargo\.lock|package\.json|package-lock\.json))' "$files" || git diff --name-only "${BEFORE}...${AFTER}" | grep -Eq '\.(swift|kt)$'; then
+          if grep -Eq '^(rust/|mobile/|\.github/workflows/ci\.yml$|(^|/)(Cargo\.toml|Cargo\.lock|package\.json|package-lock\.json))' "$files" || grep -Eq '\.(swift|kt)$' "$files"; then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
           else
             echo "mobile=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Set full suite for non-PR runs
+        id: full
+        if: ${{ github.event_name != 'pull_request' }}
+        run: echo "mobile=true" >> "$GITHUB_OUTPUT"
 
   verify:
     name: Typecheck, Tests & Production Build
